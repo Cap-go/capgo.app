@@ -12,7 +12,7 @@ import { simpleError200 } from './hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { onPremiseAppResponse } from './rateLimitInfo.ts'
 import { isStaleSnippetEdgeReplay } from './snippetEdgeAnswer.ts'
-import { logSkippedSupabaseWrite, shouldSkipSupabaseStatsFallback } from './supabase_write_guard.ts'
+import { isAnswerOnly, logSkippedSupabaseWrite, shouldSkipSupabaseStatsFallback } from './supabase_write_guard.ts'
 import { backgroundTask, isInternalVersionName } from './utils.ts'
 
 /**
@@ -115,6 +115,8 @@ function getStatsLogDimensions(c: Context, device: DeviceWithoutCreatedAt, colle
 }
 
 export function createStatsMau(c: Context, device_id: string, app_id: string, org_id: string, platform: string, version_build?: string | null): Promise<void> {
+  if (isAnswerOnly(c))
+    return Promise.resolve()
   const lowerDeviceId = device_id
   if (c.env?.DEVICE_USAGE)
     return Promise.resolve(trackDeviceUsageCF(c, lowerDeviceId, app_id, org_id, platform, version_build)).then(() => undefined)
@@ -243,7 +245,7 @@ export function createStatsBandwidth(c: Context, device_id: string, app_id: stri
 }
 
 export function createStatsVersion(c: Context, version_name: string, app_id: string, action: VersionAction, channel?: VersionUsageChannel | string | null) {
-  if (isInternalVersionName(version_name))
+  if (isAnswerOnly(c) || isInternalVersionName(version_name))
     return Promise.resolve()
   if (c.env?.VERSION_USAGE)
     return trackVersionUsageCF(c, version_name, app_id, action, channel)
@@ -355,6 +357,8 @@ export function createStatsDevices(c: Context, device: DeviceWithoutCreatedAt, c
 }
 
 export function sendStatsAndDevice(c: Context, device: DeviceWithoutCreatedAt, statsActions: StatsActions[], isFailedStat = false, collection?: DeviceDataCollection) {
+  if (isAnswerOnly(c))
+    return Promise.resolve([])
   const flags = collection ?? c.get('deviceDataCollection') ?? DEFAULT_DEVICE_DATA_COLLECTION
   const storedDevice = applyDeviceDataCollectionToDevice(device, flags) as DeviceWithoutCreatedAt
   const dimensions = getStatsLogDimensions(c, storedDevice, flags)

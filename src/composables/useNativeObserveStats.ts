@@ -8,6 +8,8 @@ export function useNativeObserveStats<T>(
   appId: MaybeRefOrGetter<string>,
   params: () => Record<string, unknown>,
   logContext: string,
+  // Sent instead when the API is older than the console and rejects the view.
+  olderApiParams?: () => Record<string, unknown>,
 ) {
   const capgo = useConsole()
   const { t } = useI18n()
@@ -47,25 +49,38 @@ export function useNativeObserveStats<T>(
         return
       }
 
-      const response = await fetch(`${getConsoleApiHost()}/private/native_observe_stats`, {
+      const accessToken = sessionData.session.access_token
+      const send = (body: Record<string, unknown>) => fetch(`${getConsoleApiHost()}/private/native_observe_stats`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'authorization': `Bearer ${sessionData.session.access_token}`,
+          'authorization': `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           app_id: currentAppId,
-          ...params(),
+          ...body,
         }),
       })
 
+      const readError = async (failed: Response) => await failed.json().catch(() => ({})) as { error?: string }
+      let response = await send(params())
       if (requestId !== latestRequest)
         return
 
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}))
+      let errorData = response.ok ? null : await readError(response)
+      if (requestId !== latestRequest)
+        return
+
+      if (olderApiParams && errorData?.error === 'invalid_view') {
+        response = await send(olderApiParams())
         if (requestId !== latestRequest)
           return
+        errorData = response.ok ? null : await readError(response)
+        if (requestId !== latestRequest)
+          return
+      }
+
+      if (!response.ok) {
         console.error(`Failed to fetch ${logContext}:`, errorData)
         const message = t('failed-to-fetch-native-observe-stats')
         statsError.value = message

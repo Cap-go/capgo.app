@@ -6,6 +6,7 @@ export const appVersionsRef = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT id, app_id, name, owner_org, user_id, created_at, updated_at, deleted, deleted_at, external_url, checksum,\n  session_key, storage_provider, min_update_version, r2_path, link, manifest_count, key_id, cli_version,\n  created_by_apikey_rbac_id\nFROM public.app_versions\n",
   params: [],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT id, app_id, name, owner_org, user_id, created_at, updated_at, deleted, deleted_at, external_url, checksum,\n  session_key, storage_provider, min_update_version, r2_path, link, manifest_count, key_id, cli_version,\n  created_by_apikey_rbac_id\nFROM public.app_versions",
   order: [],
   marks: [],

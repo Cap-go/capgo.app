@@ -98,13 +98,20 @@ export function isConsoleImageUrl(raw: string) {
   }
 }
 
+const LEGACY_SIGN_CONCURRENCY = 6
+
 async function fetchImageToken(userId: string) {
-  const { data: response } = await useConsole().functions.invoke<{ data: { token: string, expiresAt: number } | null }>('private/console/images/token', { body: {} })
-  const issued = response?.data
-  if (!issued?.token)
+  try {
+    const { data: response } = await useConsole().functions.invoke<{ data: { token: string, expiresAt: number } | null }>('private/console/images/token', { body: {} })
+    const issued = response?.data
+    if (!issued?.token)
+      return null
+    imageToken = { userId, token: issued.token, expiresAt: issued.expiresAt }
+    return issued.token
+  }
+  catch {
     return null
-  imageToken = { userId, token: issued.token, expiresAt: issued.expiresAt }
-  return issued.token
+  }
 }
 
 /**
@@ -113,8 +120,14 @@ async function fetchImageToken(userId: string) {
  * elements cannot send the session bearer header, so it rides in the URL.
  */
 async function getImageToken(forceRefresh: boolean) {
-  const { data } = await useConsole().auth.getSession()
-  const userId = data.session?.user?.id
+  let userId: string | undefined
+  try {
+    const { data } = await useConsole().auth.getSession()
+    userId = data.session?.user?.id
+  }
+  catch {
+    return null
+  }
   if (!userId) {
     imageToken = null
     return null
@@ -139,9 +152,24 @@ function buildImageReadUrl(path: string, token: string) {
   return url.href
 }
 
+interface LegacySignResult {
+  url: string
+  transientFailure: boolean
+}
+
+function isPermanentMissingStorageError(error: unknown): boolean {
+  if (!error || typeof error !== 'object')
+    return false
+  const record = error as { status?: unknown, statusCode?: unknown, message?: unknown, context?: { status?: unknown, statusCode?: unknown } }
+  const status = Number(record.status ?? record.statusCode ?? record.context?.status ?? record.context?.statusCode)
+  if (status === 400 || status === 403 || status === 404)
+    return true
+  return typeof record.message === 'string' && /\b(?:404|not\s+found)\b/i.test(record.message)
+}
+
 // Legacy values stored as full storage URLs need the API to verify their origin
 // and extract the object path, so they still go through the sign endpoint.
-async function signLegacyStorageUrl(normalized: string, forceRefresh: boolean) {
+async function signLegacyStorageUrlWithStatus(normalized: string, forceRefresh: boolean): Promise<LegacySignResult> {
   const cacheKey = `images:${normalized}`
   if (forceRefresh) {
     signedUrlCache.delete(cacheKey)
@@ -149,29 +177,42 @@ async function signLegacyStorageUrl(normalized: string, forceRefresh: boolean) {
   else {
     const cached = signedUrlCache.get(cacheKey)
     if (cached && cached.expiresAt > Date.now())
-      return cached.url
+      return { url: cached.url, transientFailure: false }
     if (cached)
       signedUrlCache.delete(cacheKey)
   }
 
-  const { data, error } = await useConsole()
-    .storage
-    .from('images')
-    .createSignedUrl(normalized, SIGNED_URL_TTL_SECONDS)
+  try {
+    const { data, error } = await useConsole()
+      .storage
+      .from('images')
+      .createSignedUrl(normalized, SIGNED_URL_TTL_SECONDS)
 
-  if (error || !data?.signedUrl)
-    return ''
+    if (error || !data?.signedUrl) {
+      return {
+        url: '',
+        transientFailure: error ? !isPermanentMissingStorageError(error) : true,
+      }
+    }
 
-  signedUrlCache.set(cacheKey, {
-    url: data.signedUrl,
-    expiresAt: Date.now() + Math.min(SIGNED_URL_TTL_SECONDS * 1000, SIGNED_URL_CACHE_MAX_AGE_MS),
-  })
-  if (signedUrlCache.size > MAX_CACHE_ENTRIES) {
-    const oldestKey = signedUrlCache.keys().next().value
-    if (oldestKey)
-      signedUrlCache.delete(oldestKey)
+    signedUrlCache.set(cacheKey, {
+      url: data.signedUrl,
+      expiresAt: Date.now() + Math.min(SIGNED_URL_TTL_SECONDS * 1000, SIGNED_URL_CACHE_MAX_AGE_MS),
+    })
+    if (signedUrlCache.size > MAX_CACHE_ENTRIES) {
+      const oldestKey = signedUrlCache.keys().next().value
+      if (oldestKey)
+        signedUrlCache.delete(oldestKey)
+    }
+    return { url: data.signedUrl, transientFailure: false }
   }
-  return data.signedUrl
+  catch {
+    return { url: '', transientFailure: true }
+  }
+}
+
+async function signLegacyStorageUrl(normalized: string, forceRefresh: boolean) {
+  return (await signLegacyStorageUrlWithStatus(normalized, forceRefresh)).url
 }
 
 export async function createSignedImageUrl(path?: string | null, options: { forceRefresh?: boolean } = {}) {
@@ -187,6 +228,94 @@ export async function createSignedImageUrl(path?: string | null, options: { forc
 
   const token = await getImageToken(options.forceRefresh ?? false)
   return token ? buildImageReadUrl(normalized, token) : ''
+}
+
+/**
+ * Signs a batch of image paths while fetching the shared user image token at
+ * most once for all relative paths (even when `forceRefresh` is true) and
+ * signing any legacy full storage URLs concurrently with bounded concurrency.
+ */
+export async function createSignedImageUrls(
+  paths: readonly (string | null | undefined)[],
+  options: {
+    forceRefresh?: boolean
+    onPartial?: (results: string[]) => void
+    onStatus?: (status: { hasTransientFailure: boolean, hasTokenTransientFailure: boolean, hasLegacyTransientFailure: boolean }) => void
+  } = {},
+): Promise<string[]> {
+  if (paths.length === 0) {
+    options.onStatus?.({ hasTransientFailure: false, hasTokenTransientFailure: false, hasLegacyTransientFailure: false })
+    return []
+  }
+
+  const forceRefresh = options.forceRefresh ?? false
+  const results = Array.from<string>({ length: paths.length }).fill('')
+  const relativeEntries: Array<{ index: number, normalized: string }> = []
+  const legacyEntries: Array<{ index: number, normalized: string }> = []
+  let hasTokenTransientFailure = false
+  let hasLegacyTransientFailure = false
+
+  for (let index = 0; index < paths.length; index++) {
+    const { normalized, shouldSign } = resolveImagePath(paths[index])
+    if (!normalized)
+      continue
+    if (!shouldSign) {
+      results[index] = normalized
+      continue
+    }
+    if (normalized.includes('://'))
+      legacyEntries.push({ index, normalized })
+    else
+      relativeEntries.push({ index, normalized })
+  }
+
+  const tasks: Promise<void>[] = []
+
+  if (relativeEntries.length > 0) {
+    tasks.push((async () => {
+      const token = await getImageToken(forceRefresh)
+      if (!token) {
+        hasTokenTransientFailure = true
+        return
+      }
+      for (const entry of relativeEntries)
+        results[entry.index] = buildImageReadUrl(entry.normalized, token)
+      if (legacyEntries.length > 0)
+        options.onPartial?.(results.slice())
+    })())
+  }
+
+  if (legacyEntries.length > 0) {
+    const workerCount = Math.min(LEGACY_SIGN_CONCURRENCY, legacyEntries.length)
+    let cursor = 0
+    for (let worker = 0; worker < workerCount; worker++) {
+      tasks.push((async () => {
+        while (cursor < legacyEntries.length) {
+          const entry = legacyEntries[cursor++]!
+          try {
+            const signed = await signLegacyStorageUrlWithStatus(entry.normalized, forceRefresh)
+            results[entry.index] = signed.url
+            if (signed.transientFailure)
+              hasLegacyTransientFailure = true
+          }
+          catch {
+            results[entry.index] = ''
+            hasLegacyTransientFailure = true
+          }
+        }
+      })())
+    }
+  }
+
+  if (tasks.length > 0)
+    await Promise.allSettled(tasks)
+
+  options.onStatus?.({
+    hasTransientFailure: hasTokenTransientFailure || hasLegacyTransientFailure,
+    hasTokenTransientFailure,
+    hasLegacyTransientFailure,
+  })
+  return results
 }
 
 registerImageUrlRefresher(async (expiredUrl) => {

@@ -43,7 +43,6 @@ import type { RemoteIosAppsResult, RemoteIosCredentialsInfo } from '../../creden
 import { detectProjectIosSignableBundleIds, fetchRemoteIosApps, lookupRemoteIosCredentials, needsRemoteProfileSetup, setupRemoteIosSigning } from '../../credentials-remote.js'
 import { loadSavedCredentials, updateSavedCredentials } from '../../credentials.js'
 import { writeReleaseBundleId } from '../../pbxproj-parser.js'
-import { handleCustomMsg } from '../../qr.js'
 import { requestBuildInternal } from '../../request.js'
 import { isAiAnalysisTooTall, resolveAiResultRoute } from '../ai-fit.js'
 import { getWorkflowDiffTelemetry, trackBuildOnboardingWorkflowEvent } from '../analytics.js'
@@ -54,7 +53,7 @@ import { trackCreatedIosCertificateResult, trackImportedIosCertificateSaveResult
 import { trackCreatedIosProfileResult, trackImportedIosProfileResult } from './ios-profile-action.js'
 import { classifyCertAvailability, computeCertSha1, createCertificate, createProfile, createProfileIndexCache, deleteProfile, ensureBundleId, findCertIdBySha1, generateJwt, listApps, listBundleIds, listDistributionCerts, revokeCertificate, verifyApiKey } from '../apple-api.js'
 import { runAscKeyHelper } from '../asc-key/helper.js'
-import { sanitizeBuildLogLines } from '../build-log.js'
+import { useBuildOutput } from './build-output.js'
 import { detectIosBundleIds } from '../bundle-id-detector.js'
 import { createCiSecretEntries, detectCiSecretTargets, getCiSecretRepoLabelAsync, getCiSecretTargetLabel, listExistingCiSecretKeysAsync, uploadCiSecretsAsync } from '../ci-secrets.js'
 import { createP12, generateCsr } from '../csr.js'
@@ -856,7 +855,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
   const [certData, setCertData] = useState<CertificateData | null>(initialProgress?.completedSteps.certificateCreated || null)
   const [profileData, setProfileData] = useState<ProfileData | null>(initialProgress?.completedSteps.profileCreated || null)
   const [buildUrl, setBuildUrl] = useState('')
-  const [buildOutput, setBuildOutput] = useState<string[]>([])
+  const { buildOutput, createBuildLogger, resetBuildOutput } = useBuildOutput()
   const [supportBundlePath, setSupportBundlePath] = useState<string | null>(null)
   // ── Contact-support confirmation gate. `supportConfirmMessage` holds the
   // platform-aware copy passed up by contactSupport(); the Select resolves
@@ -2263,7 +2262,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
     }
 
     if (step === 'build-complete') {
-      setBuildOutput([])
+      resetBuildOutput()
       // Report a successful outcome + the durable summary to the shell/caller, so
       // it can reprint the build URL + generated file paths to the PRIMARY buffer
       // (the alt-screen final frame is wiped on exit). This is the ONLY place that
@@ -2989,6 +2988,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         envExportTargetPath,
       }
 
+      const logger = createBuildLogger(() => cancelled)
       const deps: IosEffectDeps = {
         appId,
         onInternalLog: line => appendInternalLog(line),
@@ -3025,44 +3025,8 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
           requestBuildInternal(id, { useStoredCredentials: useStoredCredentialsForBuildRef.current, ...options, apiHost, builderJourneyId: journeyId }, silent, logger),
 
         // ── streaming / telemetry / preload sinks (forwarded into the shared tail) ──
-        // The rich streaming BuildLogger requesting-build forwards into
-        // requestBuildInternal (4th arg) — every build line streams into the
-        // FullscreenBuildOutput pane via setBuildOutput, byte-for-byte the bespoke
-        // logger (info/error/warn/success/buildLog sanitize/uploadProgress dedup/
-        // customMsg → handleCustomMsg). Only requesting-build consumes it.
-        logger: {
-          info: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, msg]) },
-          error: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, `✖ ${msg}`]) },
-          warn: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, `⚠ ${msg}`]) },
-          success: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, `✔ ${msg}`]) },
-          buildLog: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, ...sanitizeBuildLogLines(msg)]) },
-          uploadProgress: (percent: number) => {
-            if (cancelled)
-              return
-            setBuildOutput((prev) => {
-              const idx = prev.findIndex(l => l.startsWith('Uploading:'))
-              const line = `Uploading: ${percent.toFixed(0)}%`
-              if (idx >= 0) {
-                const next = [...prev]
-                next[idx] = line
-                return next
-              }
-              return [...prev, line]
-            })
-          },
-          customMsg: async (kind: string, data: Record<string, unknown>) => {
-            await handleCustomMsg(
-              kind,
-              data,
-              (line: string) => { if (!cancelled) setBuildOutput(prev => [...prev, line]) },
-              (line: string) => { if (!cancelled) setBuildOutput(prev => [...prev, line]) },
-            )
-          },
-        },
-        onBuildOutput: (line) => {
-          if (!cancelled)
-            setBuildOutput(prev => [...prev, line])
-        },
+        logger,
+        onBuildOutput: logger.info,
         resolveApikey: resolveCapgoKey,
         onCiSecretUploadProgress: (current, total, keyName) => {
           if (!cancelled)
@@ -3109,12 +3073,9 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         signal: abort.signal,
       }
 
-      // requesting-build resets the build VIEWER to empty BEFORE the engine streams
-      // in, so the engine's appended header (onBuildOutput) reproduces the bespoke
-      // `setBuildOutput([header])` REPLACE — wiping a prior build's output on the AI
-      // retry re-entry instead of appending under it.
+      // Reset before the engine appends its header, including on an AI retry.
       if (step === 'requesting-build')
-        setBuildOutput([])
+        resetBuildOutput()
 
       try {
         const result = await runIosEffect(step, tailProgress, deps)
@@ -3222,8 +3183,8 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         else if (step === 'requesting-build') {
           // The engine catches build-request throws internally (→ build-complete),
           // so this is defensive parity with the bespoke catch.
-          setBuildOutput(prev => [...prev, `⚠ ${message}`])
-          setBuildOutput(prev => [...prev, `Your credentials are saved. Run \`${buildRequestCommand}\` to try again.`])
+          logger.warn(message)
+          logger.info(`Your credentials are saved. Run \`${buildRequestCommand}\` to try again.`)
           setStep('build-complete')
         }
         else if (step === 'exporting-env' || step === 'overwrite-and-export-env') {

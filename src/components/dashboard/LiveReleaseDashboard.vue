@@ -108,8 +108,9 @@ interface NativeOverviewResponse {
 }
 const { stats: nativeStats, statsLoading: nativeLoading, fetchStats: fetchNativeStats } = useNativeObserveStats<NativeOverviewResponse>(
   () => props.appId,
-  () => ({ days: days.value, version_group: 'version' }),
+  () => ({ days: days.value, view: 'issues' }),
   'live release native stats',
+  () => ({ days: days.value, version_group: 'version' }),
 )
 
 // Unresolved compatibility occurrences, grouped like the Compatibility tab.

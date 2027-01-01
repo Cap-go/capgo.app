@@ -32,6 +32,7 @@ export const callHas2faEnabled = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.has_2fa_enabled(user_id => :userId::uuid) AS has_2fa_enabled\n",
   params: ["userId"],
   cardinality: "one",
+  readOnly: true,
   text: "SELECT public.has_2fa_enabled(user_id => $1::uuid) AS has_2fa_enabled",
   order: ["userId"],
   marks: [[41,43]],
@@ -1153,6 +1154,7 @@ export const getUserOrgIdsRpc = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT *\nFROM public.get_user_org_ids()\n",
   params: [],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT *\nFROM public.get_user_org_ids()",
   order: [],
   marks: [],
@@ -1202,6 +1204,7 @@ export const getUserProfileById = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT id, email, first_name, last_name, country, discord_username, format_locale, enable_notifications, opt_for_newsletters, email_preferences, image_url, created_at\nFROM public.users\nWHERE id = :userId\n",
   params: ["userId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT id, email, first_name, last_name, country, discord_username, format_locale, enable_notifications, opt_for_newsletters, email_preferences, image_url, created_at\nFROM public.users\nWHERE id = $1",
   order: ["userId"],
   marks: [[196,198]],
@@ -1739,6 +1742,39 @@ export declare namespace listAppBuildCredentials {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "platform"; decode(value: string): "ios" | "android" }, { readonly name: "ciphertext"; decode(value: string): string }, { readonly name: "key_version"; decode(value: string): string }, { readonly name: "summary"; decode(value: string): Json }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }] } }
 }
 
+export const listAppBuildCredentialsSummary = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n    platform,\n    summary,\n    created_at,\n    updated_at\nFROM public.app_build_credentials\nWHERE app_id = :appId\n",
+  params: ["appId"],
+  cardinality: "many",
+  readOnly: true,
+  text: "SELECT\n    platform,\n    summary,\n    created_at,\n    updated_at\nFROM public.app_build_credentials\nWHERE app_id = $1",
+  order: ["appId"],
+  marks: [[114,116]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["platform","text"],["summary","json"],["created_at","timestamptz"],["updated_at","timestamptz"]],
+  readers: { json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "platform": v[0], "summary": v[1], "created_at": v[2], "updated_at": v[3] }),
+  key: ["platform"],
+  outer: {},
+  source: "backend/functions/_backend/public/queries/builds/list_app_build_credentials_summary.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listAppBuildCredentialsSummary.Params, listAppBuildCredentialsSummary.Row, "many", "postgres", listAppBuildCredentialsSummary.QueryError> & QueryColumns<listAppBuildCredentialsSummary.Row> & {
+  readonly source: string;
+  readonly "~standard": listAppBuildCredentialsSummary.StandardQuery;
+};
+export declare namespace listAppBuildCredentialsSummary {
+  type Params = { appId: string };
+  type Row = {
+    platform: "ios" | "android";
+    /** Non-secret facts only: credential key names, iOS distribution, team id, upload method. Never secret values. */
+    summary: Json;
+    created_at: string;
+    updated_at: string;
+  };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "platform"; decode(value: string): "ios" | "android" }, { readonly name: "summary"; decode(value: string): Json }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }] } }
+}
+
 export const listAppSimulatorSessions = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT s.id, s.platform, s.status, s.url, s.started_at, s.finished_at,\n       l.build_time_unit, l.billable_seconds\nFROM public.simulator_sessions s\nLEFT JOIN public.build_logs l ON l.build_id = s.id::varchar AND l.org_id = s.owner_org\nWHERE s.owner_org = :orgId AND s.app_id = :appId\nORDER BY s.created_at DESC\nLIMIT 50\n",
   params: ["orgId","appId"],
@@ -2084,6 +2120,7 @@ export const listStatsAppsAccess = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT apps.app_id, apps.owner_org\n  FROM public.apps\n  WHERE apps.app_id = ANY(:appIds::varchar[])\n),\norg_access AS (\n  SELECT orgs.owner_org, public.request_has_org_read_access(orgs.owner_org) AS org_read\n  FROM (SELECT DISTINCT input.owner_org FROM input WHERE input.owner_org IS NOT NULL) AS orgs\n)\nSELECT\n  input.app_id,\n  input.owner_org,\n  COALESCE(org_access.org_read, false) AS org_read,\n  CASE WHEN input.owner_org IS NULL THEN false\n    ELSE public.request_has_app_read_access(input.owner_org, input.app_id)\n  END AS app_read\nFROM input\nLEFT JOIN org_access ON org_access.owner_org = input.owner_org\n",
   params: ["appIds"],
   cardinality: "many",
+  readOnly: true,
   text: "WITH input AS (\n  SELECT apps.app_id, apps.owner_org\n  FROM public.apps\n  WHERE apps.app_id = ANY($1::varchar[])\n),\norg_access AS (\n  SELECT orgs.owner_org, public.request_has_org_read_access(orgs.owner_org) AS org_read\n  FROM (SELECT DISTINCT input.owner_org FROM input WHERE input.owner_org IS NOT NULL) AS orgs\n)\nSELECT\n  input.app_id,\n  input.owner_org,\n  COALESCE(org_access.org_read, false) AS org_read,\n  CASE WHEN input.owner_org IS NULL THEN false\n    ELSE public.request_has_app_read_access(input.owner_org, input.app_id)\n  END AS app_read\nFROM input\nLEFT JOIN org_access ON org_access.owner_org = input.owner_org",
   order: ["appIds"],
   marks: [[98,100]],

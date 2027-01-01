@@ -46,6 +46,7 @@ INSERT INTO secdef_client_allowlist (signature, anon_allowed) VALUES
   ('public.get_account_removal_date()', false),
   ('public.get_app_access_rbac(uuid)', false),
   ('public.get_app_cicd_encryption_policy(character varying)', false),
+  ('public.get_app_list_org_ids()', true),
   ('public.get_app_metrics(uuid)', false),
   ('public.get_app_metrics(uuid, character varying, date, date)', true),
   ('public.get_app_metrics(uuid, date, date)', true),
@@ -160,6 +161,7 @@ INSERT INTO secdef_client_allowlist (signature, anon_allowed) VALUES
   ('rbac_internal.deploy_history_allowed_org_ids()', false),
   ('rbac_internal.deploy_history_channel_candidates()', false),
   ('rbac_internal.deploy_history_denied_channel_ids()', false),
+  ('rbac_internal.is_app_version_in_readable_apps(bigint, character varying[])', true),
   ('rbac_internal.role_binding_principal_allowed_for_org(text, uuid, uuid, text)', false);
 
 CREATE TEMP VIEW secdef_in_scope AS

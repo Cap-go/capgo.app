@@ -145,4 +145,79 @@ describe('createSignedImageUrl', () => {
     expect(mockCreateSignedUrl).toHaveBeenCalledWith(legacy, 60 * 60 * 24 * 7)
     expect(mockInvoke).not.toHaveBeenCalled()
   })
+
+  it('batch-signs 50 relative paths with a single token request on forceRefresh and zero requests while fresh', async () => {
+    mockInvoke
+      .mockResolvedValueOnce(issuedToken('tok-initial', nowSeconds + 7 * 24 * 3600))
+      .mockResolvedValueOnce(issuedToken('tok-forced', nowSeconds + 7 * 24 * 3600))
+
+    const { createSignedImageUrls } = await import('../src/services/storage.ts')
+    const paths = Array.from({ length: 50 }, (_, index) => `org/org-${index}/logo/logo.png`)
+
+    const firstBatch = await createSignedImageUrls(paths)
+    expect(mockInvoke).toHaveBeenCalledTimes(1)
+    expect(firstBatch).toHaveLength(50)
+    expect(firstBatch.every((url, index) => url.includes(`org-${index}`) && url.includes('t=tok-initial'))).toBe(true)
+
+    // Routine check while 7-day token is still fresh makes 0 requests and returns identical URLs.
+    const routineBatch = await createSignedImageUrls(paths, { forceRefresh: false })
+    expect(mockInvoke).toHaveBeenCalledTimes(1)
+    expect(routineBatch).toEqual(firstBatch)
+
+    // Explicit forceRefresh mints exactly 1 new token for all 50 paths.
+    const forcedBatch = await createSignedImageUrls(paths, { forceRefresh: true })
+    expect(mockInvoke).toHaveBeenCalledTimes(2)
+    expect(forcedBatch.every(url => url.includes('t=tok-forced'))).toBe(true)
+  })
+
+  it('handles dropped connections gracefully without throwing or wiping cached tokens', async () => {
+    mockInvoke
+      .mockResolvedValueOnce(issuedToken('tok-good', nowSeconds + 7 * 24 * 3600))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const { createSignedImageUrls } = await import('../src/services/storage.ts')
+    const paths = Array.from({ length: 50 }, (_, index) => `org/org-${index}/logo/logo.png`)
+
+    const initial = await createSignedImageUrls(paths)
+    expect(initial[0]).toContain('t=tok-good')
+
+    // Dropped connection on forceRefresh makes 1 attempt, returns empty strings, and does not throw.
+    const failed = await createSignedImageUrls(paths, { forceRefresh: true })
+    expect(mockInvoke).toHaveBeenCalledTimes(2)
+    expect(failed.every(url => url === '')).toBe(true)
+
+    // Previous valid cached token is still intact for subsequent non-forced reads.
+    const recovered = await createSignedImageUrls(paths)
+    expect(mockInvoke).toHaveBeenCalledTimes(2)
+    expect(recovered).toEqual(initial)
+  })
+
+  it('signs mixed relative, public, and legacy storage URLs concurrently without letting one failure abort the batch', async () => {
+    mockInvoke.mockResolvedValueOnce(issuedToken('tok-mix', nowSeconds + 7 * 24 * 3600))
+    mockCreateSignedUrl
+      .mockResolvedValueOnce({ data: { signedUrl: 'https://api.example.com/private/console/images/read?path=legacy1.png&t=l1' }, error: null })
+      .mockRejectedValueOnce(new Error('network drop'))
+
+    const { createSignedImageUrls } = await import('../src/services/storage.ts')
+    const legacyOk = 'https://db.example.com/storage/v1/object/sign/images/legacy1.png?token=old1'
+    const legacyFail = 'https://db.example.com/storage/v1/object/sign/images/legacy2.png?token=old2'
+
+    const results = await createSignedImageUrls([
+      'org/org-1/logo/logo.png',
+      'https://cdn.example.org/public.png',
+      legacyOk,
+      legacyFail,
+      null,
+    ])
+
+    expect(results).toEqual([
+      'https://api.example.com/private/console/images/read?path=org%2Forg-1%2Flogo%2Flogo.png&t=tok-mix',
+      'https://cdn.example.org/public.png',
+      'https://api.example.com/private/console/images/read?path=legacy1.png&t=l1',
+      '',
+      '',
+    ])
+    expect(mockInvoke).toHaveBeenCalledTimes(1)
+    expect(mockCreateSignedUrl).toHaveBeenCalledTimes(2)
+  })
 })

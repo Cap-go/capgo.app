@@ -58,6 +58,7 @@ import type { CapgoHostOptions, Organization } from './utils'
 import { buildCliRequestHeaders } from './analytics/cli-headers'
 import { checkAppExistsAndHasPermissionOrgErr } from './api/app'
 import { getActiveAppVersions } from './api/versions'
+import { probeInternal } from './probe'
 import { addAppInternal } from './app/add'
 import { deleteAppInternal } from './app/delete'
 import { getInfoInternal } from './app/info'
@@ -703,6 +704,7 @@ export class CapgoSDK {
       const versions = await getActiveAppVersions(apikey, appId, {
         apikey,
         apiHost: this.apiHost,
+        sdkList: true,
       })
 
       const bundles: BundleInfo[] = versions.map(bundle => ({
@@ -710,7 +712,7 @@ export class CapgoSDK {
         version: bundle.name,
         uploadedAt: new Date(bundle.created_at || ''),
         size: 0, // Size not available in current schema
-        encrypted: bundle.session_key !== null,
+        encrypted: 'encrypted' in bundle ? bundle.encrypted : bundle.session_key !== null,
       }))
 
       return {
@@ -1581,7 +1583,6 @@ export class CapgoSDK {
 
   async probe(options: ProbeOptions): Promise<SDKResult<ProbeInternalResult>> {
     try {
-      const { probeInternal } = await import('./probe')
       const result = await probeInternal({ platform: options.platform })
       if (result.error) {
         return { success: false, error: result.error }
