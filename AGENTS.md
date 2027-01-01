@@ -141,6 +141,38 @@ always-on `QueueDispatcher` loop is the only exception). Emergency
 stop: remove the `QUEUE_DISPATCHER` binding and deploy (see the Emergency stop
 section of docs/durable-objects.md).
 
+## MUST: test real customer traffic in production after every deploy (HARD RULE)
+
+PR #4760 shipped with green CI, reviews and 28 minutes of "zero Worker errors"
+monitoring, and still broke bundle downloads on every customer custom domain and
+on the China updater host for more than a day (fixed by #5018). Customers could
+check for updates but could not download the file. Error counts did not show it:
+the 404s came back fast, as "successful" Worker responses on the wrong Worker.
+
+After any deploy that touches the plugin path (snippets, snippet rules, Worker
+routes, `capgo_plugin-*`, `capgo_files-*`, or the plugin/files code), you MUST
+run all of these against production and check the status code, the body and the
+`x-worker-source` header. A deploy is not verified until every row passes:
+
+| # | Check | Pass |
+|---|-------|------|
+| 1 | `POST /updates` on `plugin.capgo.app` | 200 with a real update answer (or the expected `no_new_version_available`) |
+| 2 | `POST /stats` on `plugin.capgo.app` | 200 |
+| 3 | Bundle download `/files/read/attachments/...` on the normal URL (`plugin.capgo.app`) | 200/206, served by `capgo_files-prod*` |
+| 4 | The same `/updates`, `/stats` and download on the China URL (`updater.capgo.com.cn`) | Same as above |
+| 5 | The same `/updates`, `/stats` and download on a **real active customer custom domain** (pick one from `org_custom_domains`) | Same as above |
+
+Rules:
+
+- Use a real download URL returned by `/updates`, not a hand-written path. A
+  404 from `capgo_plugin-*` on `/files` means routing is broken.
+- Run the checks again 5 and 30 minutes after the deploy, not only at the end.
+- Watch the 404 rate per hostname, not only 5xx and Worker errors.
+- Never put the customer hostname you tested in a commit, PR, issue or
+  comment (this repository is public). Say "a customer custom domain".
+- If a check fails, roll back or hotfix right away; do not wait for the
+  monitoring window to end.
+
 ### Plugin endpoint security triage (HARD RULE)
 
 `/channel_self`, `/updates`, and `/stats` are public plugin endpoints in `plugins/`. They take no API key, JWT, or device secret — the client asserts `device_id`. That is the product.
