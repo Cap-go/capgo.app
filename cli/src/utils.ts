@@ -4,6 +4,7 @@ import type {
   SemVer,
 } from '@std/semver'
 import type { Buffer } from 'node:buffer'
+import type { CurrentBundleResponse } from './api/channels'
 import type { UploadSpinner } from './bundle/reporter'
 import type { CapacitorConfig, ExtConfigPairs } from './config'
 import type { Compatibility, CompatibilityDetails, IncompatibilityReason, NativePackage } from './schemas/common'
@@ -3018,22 +3019,22 @@ export async function getRemoteChecksums(
   appId: string,
   channel: string,
   httpOptions: CliHttpOptions = {},
+  /** Keeps the full answer, so the compatibility check does not ask for it again. */
+  answers?: Map<string, CurrentBundleResponse>,
 ) {
   const params = new URLSearchParams({
     app_id: appId,
     channel,
   })
-  const { data, error } = await invokeCapgoCliApi<{
-    bundle_name?: string | null
-    bundle_id?: number | null
-    checksum?: string | null
-  }>(`channel/current-bundle?${params.toString()}`, {
+  const { data, error } = await invokeCapgoCliApi<CurrentBundleResponse>(`channel/current-bundle?${params.toString()}`, {
     apikey,
     method: 'GET',
     body: undefined,
     apiHost: httpOptions.apiHost,
   })
 
+  if (data && !error)
+    answers?.set(channel, data)
   if (error || !data?.bundle_name)
     return null
   // The API returns the linked bundle checksum; older self-hosted backends need a bundle lookup.
