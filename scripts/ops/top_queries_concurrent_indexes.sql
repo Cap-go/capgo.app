@@ -327,7 +327,7 @@ FROM (
     ('idx_stats_app_id_action', 'idx_stats_app_id_action_created_at'),
     ('idx_stats_app_id_version_name', 'idx_stats_app_id_version_name_created_at'),
     ('idx_audit_logs_table_name', 'idx_audit_logs_table_record_created_at'),
-    ('idx_build_requests_org', 'idx_build_requests_owner_org_created_at')
+    ('idx_build_requests_org', 'idx_build_requests_owner_org_created_at'),
     -- 20270101084000_index_webhook_deliveries_and_deploy_history.sql: leading-prefix duplicates.
     ('webhook_deliveries_webhook_id_idx', 'idx_webhook_deliveries_webhook_created_at'),
     ('deploy_history_app_id_idx', 'idx_deploy_history_app_deployed_at_id'),
