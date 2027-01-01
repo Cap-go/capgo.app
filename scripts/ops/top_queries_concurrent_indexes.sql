@@ -2,7 +2,7 @@
 -- 20261225120000_optimize_top_postgres_queries.sql,
 -- 20261229171500_fix_channel_devices_normalized_index.sql,
 -- 20261231001000_delta_unfinished_upload_index.sql,
--- 20270101073000_optimize_get_orgs_v7.sql,
+-- 20270101083000_optimize_get_orgs_v7.sql,
 -- 20270101030700_cron_stat_org_and_preview_ilike.sql,
 -- 20270101070000_pgmq_cleanup_and_bounded_waker.sql,
 -- 20261230073000_index_version_and_bandwidth_usage.sql.
