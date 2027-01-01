@@ -43,7 +43,7 @@ app.post('/', middlewareAuth, billingGate, async (c) => {
     throw simpleError('app_access_denied', 'You can\'t access this app', { app_id: body.app_id })
 
   // Authenticated context - RLS will enforce access based on JWT
-  let bundle: { id: number, r2_path: string | null, checksum: string | null, owner_created_by: string | null } | null = null
+  let bundle: { id: number, r2_path: string | null, checksum: string | null, manifest_checksum: string | null, owner_created_by: string | null } | null = null
   let getBundleError: unknown = null
   try {
     const row = await withRlsContext(c, authPrincipal(c), client => getDownloadBundle.run(client, {
@@ -89,8 +89,8 @@ app.post('/', middlewareAuth, billingGate, async (c) => {
     if (getManifestError) {
       throw simpleError('cannot_get_manifest', 'Cannot get manifest', { getManifestError })
     }
-    const manifestEntries = getManifestUrl(c, bundle.id, manifest, userId)
-    return c.json({ manifest: manifestEntries })
+    const manifestEntries = getManifestUrl(c, bundle.id, manifest, userId, !!bundle.manifest_checksum)
+    return c.json({ manifest: manifestEntries, manifest_checksum: bundle.manifest_checksum ?? undefined })
   }
   else {
     const url = await getBundleUrl(c, bundle.r2_path, userId, bundle.checksum ?? '')
