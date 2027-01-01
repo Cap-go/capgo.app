@@ -2,7 +2,7 @@
 -- 20261225120000_optimize_top_postgres_queries.sql,
 -- 20261229171500_fix_channel_devices_normalized_index.sql,
 -- 20261231001000_delta_unfinished_upload_index.sql, and
--- 20261230121000_drop_dead_onboarding_idx_and_email_indexes.sql.
+-- 20270101100000_drop_dead_onboarding_idx_and_email_indexes.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
