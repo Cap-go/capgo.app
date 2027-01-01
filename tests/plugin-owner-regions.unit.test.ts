@@ -7,7 +7,7 @@ import { parseServingPolicy, SERVING_REGIONS } from '../backend/functions/_backe
 import { encodeMockQueryResult } from './support/reylo-mock-client.ts'
 
 const appId = 'com.example.regions'
-const params = { appId, checkMau: true, checkStorage: true }
+const params = { appId, checkMau: true, checkStorage: true, todayDate: new Date().toISOString().slice(0, 10) }
 const queries = [
   { name: 'owner', sql: getAppOwner.sql, params: getAppOwner['~standard'].query.encode(params) },
   { name: 'trial', sql: getAppOwnerWithTrial.sql, params: getAppOwnerWithTrial['~standard'].query.encode(params) },

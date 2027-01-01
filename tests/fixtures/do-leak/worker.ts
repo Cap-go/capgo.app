@@ -1,18 +1,21 @@
 // Test worker for tests/do-leak-workerd.unit.test.ts, bundled with esbuild and
 // run in real workerd (Miniflare).
 //
-// It exports the real QueueMessage, QueueConsumer and QueueDispatcher classes,
-// each wrapped only to (1) attribute what its calls open to the object and
+// It exports the real QueueMessage, QueueConsumer, QueueDispatcher and
+// AttachmentUploadHandler classes, each wrapped only to (1) attribute what its calls open to the object and
 // (2) answer GET /__leaks with what the object still holds. The queue code runs
-// unchanged, against a fake Postgres server for the database.
-import type { DurableObjectNamespace, DurableObjectState } from '@cloudflare/workers-types'
+// unchanged, against a fake Postgres server for the database. The upload code
+// runs unchanged against Miniflare's R2, where a test can make parts fail or hang.
+import type { DurableObjectNamespace, DurableObjectState, R2Bucket, R2MultipartUpload } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import type { LeakEntry } from './ledger.ts'
 // First import: wraps timers, AbortSignal.timeout and fetch before any other module runs.
-import { leaksOf, openedCount, runAs, trackSubrequest } from './ledger.ts'
+import { forget, leaksOf, openedCount, runAs, speedUpTimers, trackSubrequest } from './ledger.ts'
 import { connect as drizzleConnect } from 'drizzle-orm/postgres/client'
 import { createQueueMessage, QueueConsumer as RealQueueConsumer } from '../../../cloudflare_workers/api/queue_do.ts'
 import { QueueDispatcher as RealQueueDispatcher } from '../../../cloudflare_workers/api/queue_dispatcher.ts'
+import { filesTestUtils } from '../../../backend/functions/_backend/files/files.ts'
+import { AttachmentUploadHandler as RealUploadHandler } from '../../../backend/functions/_backend/files/uploadHandler.ts'
 import { createAllCatch, createHono } from '../../../backend/functions/_backend/utils/hono.ts'
 import { closeClient, getPgClient } from '../../../backend/functions/_backend/utils/pg.ts'
 import { s3 } from '../../../backend/functions/_backend/utils/s3.ts'
@@ -22,6 +25,8 @@ type Env = Record<string, unknown> & { FAKE_PG_URL: string }
 
 export interface LeakReport {
   owner: string
+  /** Changes when the object was reset. */
+  instance: string
   leaks: LeakEntry[]
   /** Sockets this object ever opened through the tracking shim. */
   socketsOpened: number
@@ -77,6 +82,33 @@ function trackEnv(env: Env, omit: readonly string[] = []): Env {
   return tracked
 }
 
+/** What R2 does with a part number: '1:stuck,2:fail'. By object, set with POST /__r2?parts=. */
+const r2Plans = new Map<string, Map<number, string>>()
+
+function controlledBucket(bucket: R2Bucket, owner: string): R2Bucket {
+  const controlled = (upload: R2MultipartUpload) => ({
+    uploadId: upload.uploadId,
+    abort: () => upload.abort(),
+    complete: (...args: Parameters<R2MultipartUpload['complete']>) => upload.complete(...args),
+    uploadPart: (partNumber: number, value: ArrayBuffer) => trackSubrequest(`R2 uploadPart ${partNumber}`, async () => {
+      const plan = r2Plans.get(owner)?.get(partNumber)
+      if (plan === 'stuck')
+        return await new Promise<never>(() => {})
+      if (plan === 'fail')
+        throw new Error('uploadPart: We encountered an internal error. Please try again. (10001)')
+      return await upload.uploadPart(partNumber, value)
+    }),
+  }) as unknown as R2MultipartUpload
+  return {
+    head: bucket.head.bind(bucket),
+    get: bucket.get.bind(bucket),
+    put: bucket.put.bind(bucket),
+    delete: bucket.delete.bind(bucket),
+    createMultipartUpload: async (...args: Parameters<R2Bucket['createMultipartUpload']>) => controlled(await bucket.createMultipartUpload(...args)),
+    resumeMultipartUpload: (...args: Parameters<R2Bucket['resumeMultipartUpload']>) => controlled(bucket.resumeMultipartUpload(...args)),
+  } as unknown as R2Bucket
+}
+
 interface DurableObjectLike {
   fetch(request: Request): Promise<Response>
   alarm?(): Promise<void>
@@ -91,26 +123,37 @@ type DurableObjectClass = new (ctx: DurableObjectState, env: Env) => DurableObje
  * with POST /__alarm instead of racing a 1 s loop; the real alarm() still
  * runs, and still arms the next one.
  */
-function instrumented(Base: DurableObjectClass, className: string, options: { omitEnv?: readonly string[] } = {}) {
+function instrumented(Base: DurableObjectClass, className: string, options: { omitEnv?: readonly string[], timerSpeed?: number, bucket?: string } = {}) {
   return class implements DurableObjectLike {
     readonly owner: string
+    readonly instance = crypto.randomUUID()
     readonly state: DurableObjectState
     readonly inner: DurableObjectLike
 
     constructor(ctx: DurableObjectState, env: Env) {
       this.state = ctx
       this.owner = `${className}:${ctx.id.toString()}`
-      this.inner = runAs(this.owner, () => new Base(ctx, trackEnv(env, options.omitEnv)))
+      forget(this.owner)
+      speedUpTimers(this.owner, options.timerSpeed ?? 1)
+      const tracked = trackEnv(env, options.omitEnv)
+      if (options.bucket)
+        tracked.ATTACHMENT_BUCKET = controlledBucket(env[options.bucket] as R2Bucket, this.owner)
+      this.inner = runAs(this.owner, () => new Base(ctx, tracked))
     }
 
     async fetch(request: Request): Promise<Response> {
-      const { pathname } = new URL(request.url)
+      const { pathname, searchParams } = new URL(request.url)
       if (pathname === '/__leaks') {
-        const report: LeakReport = { owner: this.owner, leaks: leaksOf(this.owner), socketsOpened: openedCount(this.owner, 'socket'), alarm: await this.state.storage.getAlarm(), now: Date.now() }
+        const report: LeakReport = { owner: this.owner, instance: this.instance, leaks: leaksOf(this.owner), socketsOpened: openedCount(this.owner, 'socket'), alarm: await this.state.storage.getAlarm(), now: Date.now() }
         return Response.json(report)
       }
       if (pathname === '/__alarm') {
         await runAs(this.owner, () => this.inner.alarm?.())
+        return Response.json({ status: 'ok' })
+      }
+      if (pathname === '/__r2') {
+        const parts = searchParams.get('parts')?.split(',').map(part => part.split(':')) ?? []
+        r2Plans.set(this.owner, new Map(parts.map(([part, plan]) => [Number(part), plan ?? ''])))
         return Response.json({ status: 'ok' })
       }
       if (pathname === '/__arm') {
@@ -198,6 +241,8 @@ export const QueueConsumer = instrumented(RealQueueConsumer as unknown as Durabl
 export const QueueDispatcher = instrumented(RealQueueDispatcher as unknown as DurableObjectClass, 'QueueDispatcher')
 // The same dispatcher in an environment whose QUEUE_DISPATCHER binding was removed (the emergency stop).
 export const QueueDispatcherUnbound = instrumented(RealQueueDispatcher as unknown as DurableObjectClass, 'QueueDispatcherUnbound', { omitEnv: ['QUEUE_DISPATCHER'] })
+// Its waits are 60 s, 10 s and 2 s in production.
+export const AttachmentUploadHandler = instrumented(RealUploadHandler as unknown as DurableObjectClass, 'AttachmentUploadHandler', { timerSpeed: 20, bucket: 'UPLOAD_BUCKET' })
 export const ConstructorLeakControl = instrumented(LeakyConstructor, 'ConstructorLeakControl')
 
 const NAMESPACES: Record<string, string> = {
@@ -205,6 +250,9 @@ const NAMESPACES: Record<string, string> = {
   'queue-consumer': 'QUEUE_CONSUMER',
   'queue-dispatcher': 'QUEUE_DISPATCHER',
   'queue-dispatcher-unbound': 'QUEUE_DISPATCHER_UNBOUND_DO',
+  'upload': 'ATTACHMENT_UPLOAD_HANDLER',
+  // Straight to the object, like a files worker that is gone once it has its answer.
+  'upload-direct': 'ATTACHMENT_UPLOAD_HANDLER',
   'constructor-leak': 'CONSTRUCTOR_LEAK_CONTROL',
 }
 
@@ -217,8 +265,16 @@ export default {
     const namespace = binding ? env[binding] : undefined
     if (!name || !isNamespace(namespace))
       return Response.json({ error: 'not_found' }, { status: 404 })
-    const stub = namespace.get(namespace.idFromName(decodeURIComponent(name)))
+    const id = namespace.idFromName(decodeURIComponent(name))
+    const stub = namespace.get(id)
     const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer()
-    return stub.fetch(`https://do.internal/${rest.join('/')}${url.search}`, { method: request.method, headers: request.headers, body }) as unknown as Promise<Response>
+    const init = { method: request.method, headers: request.headers, body }
+    const target = `https://do.internal/${rest.join('/')}${url.search}`
+    if (kind === 'upload' && !rest[0]?.startsWith('__')) {
+      const context = { get: () => undefined } as unknown as Parameters<typeof filesTestUtils.fetchUploadHandlerWithRetry>[0]
+      const handler = { fetch: (input: Request) => namespace.get(id).fetch(input as never) }
+      return await filesTestUtils.fetchUploadHandlerWithRetry(context, handler as never, new Request(target, init))
+    }
+    return stub.fetch(target, init) as unknown as Promise<Response>
   },
 }

@@ -3,11 +3,10 @@ import type { Json } from '../utils/supabase.types.ts'
 import { z } from 'zod'
 import { getBentoSubscriberEmailByUuid, isBentoConfigured, unsubscribeBento } from '../utils/bento.ts'
 import { bentoVisitorIdRateLimitKey, isBentoVisitorId, normalizeBentoVisitorId } from '../utils/bento_visitor_id.ts'
-import { CacheHelper } from '../utils/cache.ts'
 import { verifyCaptchaToken } from '../utils/captcha.ts'
 import { BRES, createHono, parseBody, simpleErrorWithStatus, simpleRateLimit, useCors } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
-import { getClientIP } from '../utils/rate_limit.ts'
+import { getClientIP, incrementFixedWindowLimit } from '../utils/rate_limit.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { limit, where } from '../utils/reylo_clauses.ts'
 import { usersRef } from '../utils/shared_queries/identity.generated.ts'
@@ -60,6 +59,7 @@ const uuidQuerySchema = z.object({
 
 const RATE_LIMIT_PATH = '/rate-limit/email-preferences'
 const RATE_LIMIT_EMAIL_PATH = '/rate-limit/email-preferences-email'
+const RATE_LIMIT_LOOKUP_EMAIL_PATH = '/rate-limit/email-preferences-lookup-email'
 const RATE_LIMIT_TTL_SECONDS = 60 * 15
 const RATE_LIMIT_MAX_PER_IP = 20
 const RATE_LIMIT_MAX_PER_EMAIL = 10
@@ -160,26 +160,40 @@ async function bumpRateLimit(
   keyParams: Record<string, string>,
   max: number,
 ) {
-  const cacheHelper = new CacheHelper(c)
-  const cacheKey = cacheHelper.buildRequest(path, keyParams)
-  const data = await cacheHelper.matchJson<{ count: number }>(cacheKey)
-  const count = (data?.count ?? 0) + 1
-  await cacheHelper.putJson(cacheKey, { count }, RATE_LIMIT_TTL_SECONDS)
-  return count > max
+  const { alreadyLimited } = await incrementFixedWindowLimit(c, {
+    path,
+    params: keyParams,
+    limit: max,
+    windowSeconds: RATE_LIMIT_TTL_SECONDS,
+  })
+  return alreadyLimited
 }
 
-async function isEmailPreferencesRateLimited(
+async function isEmailPreferencesIpRateLimited(
   c: Parameters<typeof getClientIP>[0],
-  email: string,
 ): Promise<boolean> {
   const ip = getClientIP(c)
-  if (ip !== 'unknown') {
-    if (await bumpRateLimit(c, RATE_LIMIT_PATH, { ip }, RATE_LIMIT_MAX_PER_IP))
-      return true
-  }
+  if (ip === 'unknown')
+    return false
+  return await bumpRateLimit(c, RATE_LIMIT_PATH, { ip }, RATE_LIMIT_MAX_PER_IP)
+}
 
-  const emailKey = await hashRateLimitKey(email)
-  return await bumpRateLimit(c, RATE_LIMIT_EMAIL_PATH, { email: emailKey }, RATE_LIMIT_MAX_PER_EMAIL)
+async function isEmailPreferencesTargetRateLimited(
+  c: Parameters<typeof getClientIP>[0],
+  target: string,
+  path: string = RATE_LIMIT_EMAIL_PATH,
+): Promise<boolean> {
+  const emailKey = await hashRateLimitKey(target)
+  return await bumpRateLimit(c, path, { email: emailKey }, RATE_LIMIT_MAX_PER_EMAIL)
+}
+
+async function isEmailPreferencesLookupRateLimited(
+  c: Parameters<typeof getClientIP>[0],
+  target: string,
+): Promise<boolean> {
+  if (await isEmailPreferencesIpRateLimited(c))
+    return true
+  return await isEmailPreferencesTargetRateLimited(c, target, RATE_LIMIT_LOOKUP_EMAIL_PATH)
 }
 
 async function resolvePreferenceEmail(
@@ -212,7 +226,7 @@ app.get('/', async (c) => {
     return simpleErrorWithStatus(c, 400, 'invalid_payload', 'Invalid email preferences payload')
   }
 
-  if (await isEmailPreferencesRateLimited(c, bentoVisitorIdRateLimitKey(parsed.data.uuid)))
+  if (await isEmailPreferencesLookupRateLimited(c, bentoVisitorIdRateLimitKey(parsed.data.uuid)))
     return simpleRateLimit({ reason: 'email_preferences_rate_limit' })
 
   const email = await getBentoSubscriberEmailByUuid(c, parsed.data.uuid)
@@ -239,8 +253,8 @@ app.post('/', async (c) => {
     return c.json({ error: 'invalid_payload', status: 'Error', message: 'Invalid email preferences payload' }, 400)
   }
 
-  const rateLimitKey = parsed.data.email ? normalizeEmail(parsed.data.email) : bentoVisitorIdRateLimitKey(parsed.data.uuid!)
-  if (await isEmailPreferencesRateLimited(c, rateLimitKey))
+  // Enforce per-IP throttling before Turnstile verification to shield captcha checks from IP floods.
+  if (await isEmailPreferencesIpRateLimited(c))
     return simpleRateLimit({ reason: 'email_preferences_rate_limit' })
 
   const captchaSecret = getEnv(c, 'CAPTCHA_SECRET_KEY')
@@ -250,6 +264,11 @@ app.post('/', async (c) => {
     }
     await verifyCaptchaToken(c, parsed.data.captcha_token, captchaSecret)
   }
+
+  // Enforce per-email/UUID throttling after captcha so unverified callers cannot lock out a victim's opt-out.
+  const rateLimitKey = parsed.data.email ? normalizeEmail(parsed.data.email) : bentoVisitorIdRateLimitKey(parsed.data.uuid!)
+  if (await isEmailPreferencesTargetRateLimited(c, rateLimitKey))
+    return simpleRateLimit({ reason: 'email_preferences_rate_limit' })
 
   const unsubscribeAll = parsed.data.unsubscribe_all === true
   const preferenceOptOuts = sanitizeOptOutPreferences(parsed.data.preferences)

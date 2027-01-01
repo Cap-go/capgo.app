@@ -169,6 +169,7 @@ vi.mock('~/services/console', () => ({
       gtValue: null as unknown,
     }
     const query = {
+      abortSignal: () => query,
       eq: () => query,
       gt: (_col: string, value: unknown) => {
         state.hasGtFilter = true

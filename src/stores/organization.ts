@@ -1,13 +1,14 @@
-import type { ComputedRef, Ref } from 'vue'
+import type { ComputedRef, Ref, ShallowRef } from 'vue'
 import type { AuthChangeEvent } from '~/services/consoleClient'
 import type { Database } from '~/types/database.types'
 import { defineStore } from 'pinia'
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { getAllDashboard, stripeEnabled, useConsole } from '~/services/console'
 import { readAllConsoleRows } from '~/services/consoleRows'
 import { addUtcDays, normalizeToUtcStartOfDay } from '~/services/date'
 import { invalidatePermissionCache } from '~/services/permissions'
 import { clearSimulatorSessions } from '~/services/simulatorSessions'
+import * as storageService from '~/services/storage'
 import { createSignedImageUrl, getImmediateImageUrl, resolveImagePath } from '~/services/storage'
 import { clearWebsitePaidUserCookie, syncWebsitePaidUserCookieFromOrganizations } from '~/services/websiteAuthCookie'
 import { dashboardPlanFit, planFitBillingKey } from '~/utils/organizationBilling'
@@ -192,8 +193,8 @@ export const useOrganizationStore = defineStore('organization', () => {
   const main = useMainStore()
   const _organizations: Ref<Map<string, Organization>> = ref(new Map())
   const _organizationsByAppId: Ref<Map<string, Organization>> = ref(new Map())
-  const _appsByOrgId: Ref<Map<string, OrganizationApp[]>> = ref(new Map())
-  const _appsByAppId: Ref<Map<string, OrganizationApp>> = ref(new Map())
+  const _appsByOrgId: ShallowRef<Map<string, OrganizationApp[]>> = shallowRef(new Map())
+  const _appsByAppId: ShallowRef<Map<string, OrganizationApp>> = shallowRef(new Map())
   const initialLoad = createResettableDeferred<boolean>()
   const appsCatalogError = ref<string | null>(null)
   const appsCatalogLoading = ref(false)
@@ -287,57 +288,135 @@ export const useOrganizationStore = defineStore('organization', () => {
       onSignedImages(signedImages)
   }
 
-  const updateOrganizationLogoState = (orgId: string, patch: Partial<Organization>, run: number) => {
-    if (run !== organizationLogoLoadRun)
-      return
-
-    const organization = _organizations.value.get(orgId)
-    if (!organization)
-      return
-
-    const hasChanges = Object.entries(patch).some(([key, value]) => organization[key as keyof Organization] !== value)
-    if (!hasChanges)
-      return
-
-    const nextOrganization = {
-      ...organization,
-      ...patch,
+  const signImagePathsBatch = async (
+    paths: readonly (string | null | undefined)[],
+    options: {
+      forceRefresh?: boolean
+      onPartial?: (results: string[]) => void
+      onStatus?: (status: { hasTransientFailure: boolean, hasTokenTransientFailure: boolean, hasLegacyTransientFailure: boolean }) => void
+    } = {},
+  ): Promise<string[]> => {
+    if (paths.length === 0) {
+      options.onStatus?.({ hasTransientFailure: false, hasTokenTransientFailure: false, hasLegacyTransientFailure: false })
+      return []
     }
-    const nextOrganizations = new Map(_organizations.value)
-    nextOrganizations.set(orgId, nextOrganization)
-    _organizations.value = nextOrganizations
-
-    if (currentOrganization.value?.gid === orgId)
-      currentOrganization.value = nextOrganization
+    let batchSigner: typeof storageService.createSignedImageUrls | undefined
+    try {
+      batchSigner = storageService.createSignedImageUrls
+    }
+    catch {
+      batchSigner = undefined
+    }
+    if (typeof batchSigner === 'function')
+      return batchSigner(paths, options)
+    // Fallback for test doubles that mock only createSignedImageUrl.
+    const settled = await Promise.allSettled(
+      paths.map(path => createSignedImageUrl(path, options)),
+    )
+    const values = settled.map(result => result.status === 'fulfilled' ? result.value : '')
+    const failed = settled.some(result => result.status === 'rejected') || values.every(value => !value)
+    options.onStatus?.({ hasTransientFailure: failed, hasTokenTransientFailure: failed, hasLegacyTransientFailure: failed })
+    return values
   }
 
-  const loadOrganizationLogo = async (org: Organization, run: number) => {
-    const logoSource = org.logo_storage_path ?? org.logo
-    const { normalized, shouldSign } = resolveImagePath(logoSource)
-    if (!normalized || !shouldSign) {
-      updateOrganizationLogoState(org.gid, { logo_is_loading: false }, run)
+  const commitOrganizationLogoPatches = (patches: Map<string, Partial<Organization>>, run: number) => {
+    if (run !== organizationLogoLoadRun || patches.size === 0)
       return
+
+    let nextOrganizations: Map<string, Organization> | null = null
+    let nextCurrentOrganization: Organization | null = null
+    const currentOrgId = currentOrganization.value?.gid
+
+    for (const [orgId, patch] of patches) {
+      const organization = _organizations.value.get(orgId)
+      if (!organization)
+        continue
+
+      const hasChanges = Object.entries(patch).some(([key, value]) => organization[key as keyof Organization] !== value)
+      if (!hasChanges)
+        continue
+
+      const nextOrganization = {
+        ...organization,
+        ...patch,
+      }
+      if (!nextOrganizations)
+        nextOrganizations = new Map(_organizations.value)
+      nextOrganizations.set(orgId, nextOrganization)
+      if (currentOrgId === orgId)
+        nextCurrentOrganization = nextOrganization
     }
 
-    try {
-      const signedLogo = await createSignedImageUrl(normalized)
-      updateOrganizationLogoState(org.gid, {
-        logo: signedLogo || org.logo,
-        logo_storage_path: normalized,
-        logo_is_loading: false,
-      }, run)
-    }
-    catch (error) {
-      console.warn('Cannot load signed organization logo', { orgId: org.gid, error })
-      updateOrganizationLogoState(org.gid, { logo_is_loading: false }, run)
-    }
+    if (!nextOrganizations)
+      return
+
+    _organizations.value = nextOrganizations
+    if (nextCurrentOrganization && currentOrganization.value?.gid === nextCurrentOrganization.gid)
+      currentOrganization.value = nextCurrentOrganization
   }
 
   const loadOrganizationLogos = async (sourceOrganizations: Organization[], run: number): Promise<void> => {
-    await Promise.all(sourceOrganizations.map(org => loadOrganizationLogo(org, run).catch((error) => {
-      console.warn('Cannot load signed organization logo', { orgId: org.gid, error })
-      updateOrganizationLogoState(org.gid, { logo_is_loading: false }, run)
-    })))
+    if (sourceOrganizations.length === 0)
+      return
+
+    const patches = new Map<string, Partial<Organization>>()
+    const toSign: Array<{ org: Organization, normalized: string }> = []
+
+    for (const org of sourceOrganizations) {
+      const logoSource = org.logo_storage_path ?? org.logo
+      const { normalized, shouldSign } = resolveImagePath(logoSource)
+      if (!normalized || !shouldSign) {
+        if (org.logo_is_loading)
+          patches.set(org.gid, { logo_is_loading: false })
+        continue
+      }
+      toSign.push({ org, normalized })
+    }
+
+    if (toSign.length > 0) {
+      const publishedIndices = new Set<number>()
+      try {
+        const signedLogos = await signImagePathsBatch(toSign.map(item => item.normalized), {
+          onPartial: (partialLogos) => {
+            const partialPatches = new Map<string, Partial<Organization>>(patches)
+            for (let index = 0; index < toSign.length; index++) {
+              const { org, normalized } = toSign[index]!
+              const signedLogo = partialLogos[index]
+              if (signedLogo) {
+                publishedIndices.add(index)
+                partialPatches.set(org.gid, {
+                  logo: signedLogo,
+                  logo_storage_path: normalized,
+                  logo_is_loading: false,
+                })
+              }
+            }
+            commitOrganizationLogoPatches(partialPatches, run)
+          },
+        })
+        for (let index = 0; index < toSign.length; index++) {
+          if (publishedIndices.has(index))
+            continue
+          const { org, normalized } = toSign[index]!
+          const signedLogo = signedLogos[index]
+          patches.set(org.gid, {
+            logo: signedLogo || org.logo,
+            logo_storage_path: normalized,
+            logo_is_loading: false,
+          })
+        }
+      }
+      catch (error) {
+        console.warn('Cannot load signed organization logos', { error })
+        for (let index = 0; index < toSign.length; index++) {
+          if (publishedIndices.has(index))
+            continue
+          patches.set(toSign[index]!.org.gid, { logo_is_loading: false })
+        }
+      }
+    }
+
+    commitOrganizationLogoPatches(patches, run)
   }
 
   const appWithImmediateIcon = (app: {
@@ -349,7 +428,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     onboarding?: Exclude<OrganizationApp['onboarding'], undefined>
   }): OrganizationApp => {
     const { normalized, shouldSign } = resolveImagePath(app.icon_url)
-    return {
+    return shallowReactive({
       app_id: app.app_id,
       name: app.name,
       owner_org: app.owner_org,
@@ -358,42 +437,80 @@ export const useOrganizationStore = defineStore('organization', () => {
       icon_storage_path: normalized || null,
       icon_url_loading: shouldSign,
       onboarding: app.onboarding ?? {},
-    }
-  }
-
-  const updateOrganizationAppIconState = (appId: string, patch: Partial<OrganizationApp>, run: number) => {
-    if (run !== organizationAppIconLoadRun)
-      return
-
-    const app = _appsByAppId.value.get(appId)
-    if (!app)
-      return
-
-    Object.assign(app, patch)
-  }
-
-  const loadOrganizationAppIcon = async (app: OrganizationApp, run: number) => {
-    if (!app.icon_url_loading || !app.icon_storage_path)
-      return
-
-    try {
-      const signedIcon = await createSignedImageUrl(app.icon_storage_path)
-      updateOrganizationAppIconState(app.app_id, {
-        icon_url: signedIcon || '',
-        icon_url_loading: false,
-      }, run)
-    }
-    catch (error) {
-      console.warn('Cannot load signed app icon', { appId: app.app_id, error })
-      updateOrganizationAppIconState(app.app_id, { icon_url_loading: false }, run)
-    }
+    })
   }
 
   const loadOrganizationAppIcons = async (sourceApps: OrganizationApp[], run: number): Promise<void> => {
-    await Promise.all(sourceApps.map(app => loadOrganizationAppIcon(app, run).catch((error) => {
-      console.warn('Cannot load signed app icon', { appId: app.app_id, error })
-      updateOrganizationAppIconState(app.app_id, { icon_url_loading: false }, run)
-    })))
+    if (sourceApps.length === 0)
+      return
+
+    const toSign: OrganizationApp[] = []
+    const toClearLoading: OrganizationApp[] = []
+    for (const app of sourceApps) {
+      if (!app.icon_url_loading)
+        continue
+      if (app.icon_storage_path)
+        toSign.push(app)
+      else
+        toClearLoading.push(app)
+    }
+
+    let signedIcons: string[] = []
+    const publishedIconIndices = new Set<number>()
+    if (toSign.length > 0) {
+      try {
+        signedIcons = await signImagePathsBatch(toSign.map(app => app.icon_storage_path!), {
+          onPartial: (partialIcons) => {
+            if (run !== organizationAppIconLoadRun)
+              return
+            for (const app of toClearLoading) {
+              const liveApp = _appsByAppId.value.get(app.app_id)
+              if (liveApp)
+                liveApp.icon_url_loading = false
+            }
+            for (let index = 0; index < toSign.length; index++) {
+              const app = toSign[index]!
+              const signedIcon = partialIcons[index]
+              if (!signedIcon)
+                continue
+              publishedIconIndices.add(index)
+              const liveApp = _appsByAppId.value.get(app.app_id)
+              if (!liveApp)
+                continue
+              liveApp.icon_url = signedIcon
+              liveApp.icon_url_loading = false
+            }
+          },
+        })
+      }
+      catch (error) {
+        console.warn('Cannot load signed app icons', { error })
+      }
+    }
+
+    if (run !== organizationAppIconLoadRun)
+      return
+
+    // Commit all icon patches in one synchronous pass so Vue flushes any
+    // reactive consumers at most once instead of once per resolved app.
+    for (const app of toClearLoading) {
+      const liveApp = _appsByAppId.value.get(app.app_id)
+      if (liveApp)
+        liveApp.icon_url_loading = false
+    }
+
+    for (let index = 0; index < toSign.length; index++) {
+      if (publishedIconIndices.has(index))
+        continue
+      const app = toSign[index]!
+      const liveApp = _appsByAppId.value.get(app.app_id)
+      if (!liveApp)
+        continue
+      const signedIcon = signedIcons[index]
+      if (signedIcon)
+        liveApp.icon_url = signedIcon
+      liveApp.icon_url_loading = false
+    }
   }
 
   let pendingOrganizationImageLoad: Promise<void> | undefined
@@ -714,7 +831,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     const existing = _appsByAppId.value.get(appId)
     if (!existing)
       return
-    const next = { ...existing, ...patch }
+    const next = shallowReactive({ ...existing, ...patch })
     const locallyUpserted = locallyUpsertedApps.get(appId)
     if (locallyUpserted)
       locallyUpsertedApps.set(appId, { ...locallyUpserted, app: next })
@@ -805,11 +922,11 @@ export const useOrganizationStore = defineStore('organization', () => {
       const existing = _appsByAppId.value.get(row.app_id)
       if (!existing || (existing.need_onboarding === row.need_onboarding && JSON.stringify(existing.onboarding) === JSON.stringify(row.onboarding)))
         continue
-      refreshedApps.set(row.app_id, {
+      refreshedApps.set(row.app_id, shallowReactive({
         ...existing,
         onboarding: row.onboarding,
         need_onboarding: row.need_onboarding,
-      })
+      }))
     }
     publishRefreshedOnboarding(refreshedApps)
   }
@@ -1038,38 +1155,85 @@ export const useOrganizationStore = defineStore('organization', () => {
     currentOrganizationFailed.value = computeOrganizationFailed(currentOrganization.value)
   }
 
-  const refreshOrganizationLogos = async () => {
+  const refreshOrganizationLogos = async (options: { forceRefresh?: boolean } = {}): Promise<boolean> => {
     if (_organizations.value.size === 0)
-      return
+      return true
 
     const invalidationVersion = organizationInvalidationVersion
     const appliedFetchRun = lastAppliedOrganizationListFetchRun
-    const nextOrganizations = new Map(_organizations.value)
-    let updated = false
+    const candidates: Array<{ orgId: string, logoStoragePath: string, signInput: string, isRelative: boolean }> = []
 
-    for (const [orgId, org] of nextOrganizations.entries()) {
+    for (const [orgId, org] of _organizations.value.entries()) {
       const logoSource = org.logo_storage_path ?? org.logo
       if (!logoSource)
         continue
 
-      const logoStoragePath = resolveImagePath(logoSource).normalized
-      const refreshedLogo = await createSignedImageUrl(logoStoragePath || org.logo, { forceRefresh: true })
-      if (invalidationVersion !== organizationInvalidationVersion || appliedFetchRun !== lastAppliedOrganizationListFetchRun)
-        return
-      if (!refreshedLogo || refreshedLogo === org.logo)
+      const { normalized: logoStoragePath, shouldSign } = resolveImagePath(logoSource)
+      candidates.push({
+        orgId,
+        logoStoragePath,
+        signInput: logoStoragePath || org.logo || '',
+        isRelative: shouldSign && !logoStoragePath.includes('://'),
+      })
+    }
+
+    if (candidates.length === 0)
+      return true
+
+    let signedUrls: string[]
+    let hasTokenTransientFailure = false
+    let hasLegacyTransientFailure = false
+    try {
+      signedUrls = await signImagePathsBatch(
+        candidates.map(candidate => candidate.signInput),
+        {
+          forceRefresh: options.forceRefresh ?? false,
+          onStatus: (status) => {
+            hasTokenTransientFailure = status.hasTokenTransientFailure
+            hasLegacyTransientFailure = status.hasLegacyTransientFailure
+          },
+        },
+      )
+    }
+    catch (error) {
+      console.warn('Cannot refresh organization logos', { error })
+      return false
+    }
+
+    if (invalidationVersion !== organizationInvalidationVersion || appliedFetchRun !== lastAppliedOrganizationListFetchRun)
+      return false
+
+    // Shared-token health governs global retry when relative logos exist so a
+    // transient 502 on a single legacy URL never spams new shared tokens on focus.
+    // On legacy-only org lists, permanent 400/403/404s stay non-transient while
+    // genuine transient failures (5xx / network drop) return false to retry.
+    const hasRelativeCandidates = candidates.some(candidate => candidate.isRelative)
+    const refreshSucceeded = hasRelativeCandidates
+      ? !hasTokenTransientFailure
+      : !hasLegacyTransientFailure
+    let nextOrganizations: Map<string, Organization> | null = null
+    for (let index = 0; index < candidates.length; index++) {
+      const { orgId, logoStoragePath } = candidates[index]!
+      const liveOrg = _organizations.value.get(orgId)
+      if (!liveOrg)
         continue
 
+      const refreshedLogo = signedUrls[index]
+      if (!refreshedLogo || (refreshedLogo === liveOrg.logo && !liveOrg.logo_is_loading))
+        continue
+
+      if (!nextOrganizations)
+        nextOrganizations = new Map(_organizations.value)
       nextOrganizations.set(orgId, {
-        ...org,
+        ...liveOrg,
         logo: refreshedLogo,
         logo_storage_path: logoStoragePath || null,
         logo_is_loading: false,
       })
-      updated = true
     }
 
-    if (!updated || invalidationVersion !== organizationInvalidationVersion || appliedFetchRun !== lastAppliedOrganizationListFetchRun)
-      return
+    if (!nextOrganizations)
+      return refreshSucceeded
 
     _organizations.value = nextOrganizations
     if (currentOrganization.value) {
@@ -1077,8 +1241,10 @@ export const useOrganizationStore = defineStore('organization', () => {
       if (refreshedCurrentOrganization) {
         currentOrganization.value.logo = refreshedCurrentOrganization.logo
         currentOrganization.value.logo_storage_path = refreshedCurrentOrganization.logo_storage_path
+        currentOrganization.value.logo_is_loading = refreshedCurrentOrganization.logo_is_loading
       }
     }
+    return refreshSucceeded
   }
 
   const dedupFetchOrganizations = async (options: OrganizationFetchOptions = {}) => {

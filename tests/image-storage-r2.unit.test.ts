@@ -489,9 +489,17 @@ describe('R2 image storage', () => {
   })
 
   it('presigns GET URLs on the images/ key, capped at seven days', async () => {
-    mocks.client.getPresignedUrl.mockResolvedValue('https://r2.example/signed')
-    await expect(storage.presignImageUrl(context(), 'org/x/logo/a.png', 10 * 24 * 3600)).resolves.toBe('https://r2.example/signed')
-    expect(mocks.client.getPresignedUrl).toHaveBeenCalledWith('GET', 'images/org/x/logo/a.png', { expirySeconds: 604800 })
+    const signed = await storage.presignImageUrl(context(), 'org/x/logo/a.png', 10 * 24 * 3600, new Date('2026-10-29T12:00:00Z'))
+    const url = new URL(signed)
+    expect(url.origin).toBe('https://r2.example')
+    expect(url.pathname).toBe('/capgo/images/org/x/logo/a.png')
+    expect(url.searchParams.get('X-Amz-Algorithm')).toBe('AWS4-HMAC-SHA256')
+    expect(url.searchParams.get('X-Amz-Credential')).toBe('test-access-key/20261029/us-east-1/s3/aws4_request')
+    expect(url.searchParams.get('X-Amz-Date')).toBe('20261029T120000Z')
+    expect(url.searchParams.get('X-Amz-Expires')).toBe('604800')
+    expect(url.searchParams.get('X-Amz-SignedHeaders')).toBe('host')
+    expect(url.searchParams.get('X-Amz-Signature')).toMatch(/^[0-9a-f]{64}$/)
+    expect(mocks.client.getPresignedUrl).not.toHaveBeenCalled()
   })
 })
 

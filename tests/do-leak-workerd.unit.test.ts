@@ -1,6 +1,6 @@
 /**
- * Strict runaway / resource-leak tests for the queue Durable Objects, in real
- * workerd (Miniflare). See docs/durable-objects.md.
+ * Strict runaway / resource-leak tests for the queue and upload Durable Objects,
+ * in real workerd (Miniflare). See docs/durable-objects.md.
  *
  * A Durable Object stays billed while anything in it is still pending. These
  * tests run the real QueueMessage, QueueConsumer and QueueDispatcher classes
@@ -12,10 +12,13 @@
  * caller does in production: the reset is a fallback, and a leak it hides is
  * still a leak (Cap-go/capgo.app#4541 left a Postgres socket open in every
  * queue object; only QueueConsumer, which is never reset, showed it on the bill).
+ * The upload object is different: an R2 call that never answers can only be
+ * ended by a reset, so its tests check the reset itself.
  *
  * The database is a fake Postgres server in this process (no Docker).
  */
 import type { LeakReport } from './fixtures/do-leak/worker.ts'
+import { createHash, randomBytes } from 'node:crypto'
 import { Miniflare, Response as MiniflareResponse } from 'miniflare'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { COMPATIBILITY_DATE } from '../cloudflare_workers/shared/cloudflare-config.ts'
@@ -149,6 +152,7 @@ beforeAll(async () => {
           QueueConsumer: { type: 'durable-object', storage: 'sqlite' },
           QueueDispatcher: { type: 'durable-object', storage: 'sqlite' },
           QueueDispatcherUnbound: { type: 'durable-object', storage: 'sqlite' },
+          AttachmentUploadHandler: { type: 'durable-object', storage: 'legacy-kv' },
           ConstructorLeakControl: { type: 'durable-object', storage: 'sqlite' },
         },
         env: {
@@ -156,6 +160,9 @@ beforeAll(async () => {
           QUEUE_CONSUMER: durableObject('QueueConsumer'),
           QUEUE_DISPATCHER: durableObject('QueueDispatcher'),
           QUEUE_DISPATCHER_UNBOUND_DO: durableObject('QueueDispatcherUnbound'),
+          ATTACHMENT_UPLOAD_HANDLER: durableObject('AttachmentUploadHandler'),
+          // Not ATTACHMENT_BUCKET: the queue handlers must keep sizing files over S3.
+          UPLOAD_BUCKET: { type: 'r2', name: 'do-leak' },
           CONSTRUCTOR_LEAK_CONTROL: durableObject('ConstructorLeakControl'),
           // pg.ts only reads connectionString; the Client then dials it with cloudflare:sockets.
           HYPERDRIVE_CAPGO_DIRECT_EU: { type: 'json', value: { connectionString: databaseUrl } },
@@ -413,5 +420,83 @@ describe('QueueDispatcher: one alarm, nothing else left between ticks', () => {
     expect((await call(`/queue-dispatcher-unbound/${object}/__alarm`, { method: 'POST' })).status).toBe(200)
     expect(claims).toEqual([])
     await expectNothingLeft(`queue-dispatcher-unbound/${object}`)
+  })
+})
+
+describe('AttachmentUploadHandler: a part R2 does not answer keeps nothing alive', () => {
+  const PART = 5 * 1024 * 1024
+  const data = randomBytes(6 * PART - 1024)
+  const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+  const headers = { 'Tus-Resumable': '1.0.0' }
+  const key = (object: string) => `orgs/leak/apps/com.leak.test/${object}.zip`
+  const uploadPath = (object: string, route: string) => `/${route}/${object}/files/upload/attachments/${key(object)}`
+  const planR2 = (object: string, parts: string) => call(`/upload/${object}/__r2${parts && `?parts=${parts}`}`, { method: 'POST' })
+  const patch = (object: string, route: string, offset: number) => call(uploadPath(object, route), {
+    method: 'PATCH',
+    headers: { ...headers, 'Content-Type': 'application/offset+octet-stream', 'Upload-Offset': String(offset) },
+    body: data.subarray(offset),
+  })
+
+  async function start(parts: string): Promise<{ object: string, instance: string }> {
+    const object = freshName('upload')
+    const created = await call(`/upload/${object}/files/upload/attachments`, {
+      method: 'POST',
+      headers: { ...headers, 'Upload-Length': String(data.length), 'Upload-Metadata': `filename ${btoa(key(object))}` },
+    })
+    expect(created.status, await created.text()).toBe(201)
+    await planR2(object, parts)
+    return { object, instance: (await report(`upload/${object}`)).instance }
+  }
+
+  /** Resumes like tus-js-client, and compares the stored file. */
+  async function resume(object: string, offset: number) {
+    await planR2(object, '')
+    const head = await call(uploadPath(object, 'upload'), { method: 'HEAD', headers })
+    expect(head.headers.get('Upload-Offset')).toBe(String(offset))
+    expect((await patch(object, 'upload', offset)).status).toBe(204)
+    const stored = await (await mf.getR2Bucket('UPLOAD_BUCKET')).get(key(object))
+    expect(sha256(new Uint8Array(await stored!.arrayBuffer()))).toBe(sha256(data))
+    const found = await settledReport(`upload/${object}`)
+    expect(found.leaks, formatLeaks(found)).toEqual([])
+  }
+
+  it.each([
+    ['one part fails while two are stuck', '1:fail,2:stuck,3:stuck', 0],
+    ['one part is stuck while the others finish', '2:stuck', PART],
+    ['all parts are stuck', '1:stuck,2:stuck,3:stuck', 0],
+    ['the last part is stuck', '6:stuck', 5 * PART],
+  ])('%s: the files worker resets the object before the client gets its answer', async (_, parts, offset) => {
+    const { object, instance } = await start(parts)
+    const response = await patch(object, 'upload', 0)
+    expect(response.status, await response.text()).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('1')
+    expect(response.headers.get('X-Capgo-DO-Reset')).toBeNull()
+    const found = await report(`upload/${object}`)
+    expect(found.instance).not.toBe(instance)
+    expect(found.leaks, formatLeaks(found)).toEqual([])
+    await resume(object, offset)
+  })
+
+  it('resets itself when the files worker is gone', async () => {
+    const { object, instance } = await start('2:stuck')
+    expect((await patch(object, 'upload-direct', 0)).status).toBe(503)
+    // The ledger sees the stuck call until then.
+    const before = await report(`upload/${object}`)
+    expect(before.instance).toBe(instance)
+    expect(before.leaks.map(leak => leak.detail)).toContain('R2 uploadPart 2')
+    // Asking the object keeps it no longer alive than its own timer allows.
+    const after = await settledReport(`upload/${object}`)
+    expect(after.instance).not.toBe(instance)
+    expect(after.leaks, formatLeaks(after)).toEqual([])
+    await resume(object, PART)
+  })
+
+  it('waits for the retries of a part, and keeps the object when nothing is left', async () => {
+    const { object, instance } = await start('1:fail,2:fail,3:fail')
+    expect((await patch(object, 'upload', 0)).status).toBe(503)
+    const found = await report(`upload/${object}`)
+    expect(found.instance).toBe(instance)
+    expect(found.leaks, formatLeaks(found)).toEqual([])
+    await resume(object, 0)
   })
 })
