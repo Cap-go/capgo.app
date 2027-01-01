@@ -48,6 +48,8 @@ const BUILDER_FETCH_CONCURRENCY = 5
 const BUILDER_FETCH_TIMEOUT_MS = 4_000
 const RECONCILE_DEADLINE_MS = 10_000
 const RECONCILE_ROTATION_INTERVAL_MS = 15 * 60_000
+// The finished_only tick runs every 2 minutes, so it must rotate at that cadence too.
+const FINISHED_ONLY_ROTATION_INTERVAL_MS = 2 * 60_000
 // The `finished_only` tick (every 2 minutes) only records builds the builder reports as finished.
 const FINISHED_ONLY_STALE_MS = 45 * 1000
 
@@ -98,6 +100,12 @@ async function updateBuildRequestIfStatus(pg: Awaited<ReturnType<typeof getPgCli
 
 function isMissingBuilderJob(status: number, body: string): boolean {
   return (status === 404 || status === 500) && /job not found/i.test(body)
+}
+
+export const __reconcileTestUtils__ = {
+  rotateBuilderBuilds,
+  FINISHED_ONLY_ROTATION_INTERVAL_MS,
+  RECONCILE_ROTATION_INTERVAL_MS,
 }
 
 export const app = new Hono<MiddlewareKeyVariables>()
@@ -212,12 +220,13 @@ function collectOrphanOnboardingUpdates(sortedOrphans: StaleBuild[], updatedIds:
   return onboardingUpdates
 }
 
-// Rotate the starting offset by one worker wave per 15-minute cron tick so
-// persistently hanging builds at the front of `updated_at ASC` cannot
-// exhaust the 10s deadline on every tick and starve builds behind them.
-function rotateBuilderBuilds<T>(builds: T[], startTime: number): T[] {
+// Rotate the starting offset by one worker wave per cron tick (`intervalMs` is
+// the cadence of the tick that is running) so persistently hanging builds at the
+// front of `updated_at ASC` cannot exhaust the 10s deadline on every tick and
+// starve builds behind them.
+function rotateBuilderBuilds<T>(builds: T[], startTime: number, intervalMs: number): T[] {
   const rotationOffset = builds.length > BUILDER_FETCH_CONCURRENCY
-    ? (Math.floor(startTime / RECONCILE_ROTATION_INTERVAL_MS) * BUILDER_FETCH_CONCURRENCY) % builds.length
+    ? (Math.floor(startTime / intervalMs) * BUILDER_FETCH_CONCURRENCY) % builds.length
     : 0
   return rotationOffset > 0
     ? builds.slice(rotationOffset).concat(builds.slice(0, rotationOffset))
@@ -547,7 +556,11 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
     deferred = builderBuilds.length
   }
   else if (builderBuilds.length > 0) {
-    const orderedBuilderBuilds = rotateBuilderBuilds(builderBuilds, startTime)
+    const orderedBuilderBuilds = rotateBuilderBuilds(
+      builderBuilds,
+      startTime,
+      finishedOnly ? FINISHED_ONLY_ROTATION_INTERVAL_MS : RECONCILE_ROTATION_INTERVAL_MS,
+    )
     const started = await runUntilDeadline(orderedBuilderBuilds, deadlineAt, async (build) => {
       try {
         await reconcileOneBuilderBuild(build)

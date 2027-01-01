@@ -26,7 +26,7 @@ vi.mock('../backend/functions/_backend/utils/builder_onboarding_checklist.ts', a
 }))
 vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: mocks.track }))
 
-const { app } = await import('../backend/functions/_backend/triggers/cron_reconcile_build_status.ts')
+const { app, __reconcileTestUtils__ } = await import('../backend/functions/_backend/triggers/cron_reconcile_build_status.ts')
 const { __queueConsumerTestUtils__ } = await import('../backend/functions/_backend/triggers/queue_consumer.ts')
 
 type Database = Awaited<ReturnType<typeof createMigratedPgliteDatabase>>['database']
@@ -283,5 +283,33 @@ describe('finished_only build reconciliation', () => {
     await finishedTick()
     expect(Object.values(await rows()).map(row => row.status)).toEqual(['succeeded', 'succeeded', 'succeeded'])
     expect(events()).toHaveLength(3)
+  })
+})
+
+describe('builder request rotation', () => {
+  const { rotateBuilderBuilds, FINISHED_ONLY_ROTATION_INTERVAL_MS, RECONCILE_ROTATION_INTERVAL_MS } = __reconcileTestUtils__
+  // 40 builds, more than the 15 that hanging builder requests can burn in one 10s deadline.
+  const builds = Array.from({ length: 40 }, (_, i) => i)
+  const base = 1_000 * RECONCILE_ROTATION_INTERVAL_MS
+
+  it('starts consecutive finished_only ticks at different offsets', () => {
+    const starts = Array.from({ length: 7 }, (_, tick) =>
+      rotateBuilderBuilds(builds, base + tick * FINISHED_ONLY_ROTATION_INTERVAL_MS, FINISHED_ONLY_ROTATION_INTERVAL_MS)[0])
+    expect(new Set(starts).size).toBe(7)
+    // After enough ticks every build has been at the front of a worker wave once.
+    const fronts = new Set<number>()
+    for (let tick = 0; tick < 8; tick++) {
+      const ordered = rotateBuilderBuilds(builds, base + tick * FINISHED_ONLY_ROTATION_INTERVAL_MS, FINISHED_ONLY_ROTATION_INTERVAL_MS)
+      ordered.slice(0, 5).forEach(b => fronts.add(b))
+    }
+    expect(fronts.size).toBe(40)
+  })
+
+  it('keeps the full tick on its 15-minute rotation and never drops or repeats a build', () => {
+    const a = rotateBuilderBuilds(builds, base, RECONCILE_ROTATION_INTERVAL_MS)
+    const b = rotateBuilderBuilds(builds, base + 2 * 60_000, RECONCILE_ROTATION_INTERVAL_MS)
+    expect(b).toEqual(a)
+    expect([...a].sort((x, y) => x - y)).toEqual(builds)
+    expect(rotateBuilderBuilds([1, 2, 3], base, FINISHED_ONLY_ROTATION_INTERVAL_MS)).toEqual([1, 2, 3])
   })
 })
