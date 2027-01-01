@@ -30,7 +30,8 @@ interface LogCaptureFileOperations {
 }
 
 interface CaptureState {
-  pending: Promise<void>
+  pendingLines: string[]
+  draining: Promise<void> | null
   writeError: Error | null
 }
 
@@ -66,7 +67,29 @@ export function createLogCaptureLifecycle(overrides: Partial<LogCaptureFileOpera
   const startCaptureForJob = async (jobId: string): Promise<void> => {
     await fileOperations.mkdir(getBaseDir(), { recursive: true })
     await fileOperations.writeFile(getLogCapturePath(jobId), '', { flag: 'w' })
-    captures.set(jobId, { pending: Promise.resolve(), writeError: null })
+    captures.set(jobId, { pendingLines: [], draining: null, writeError: null })
+  }
+
+  const drainCapture = async (jobId: string, state: CaptureState): Promise<void> => {
+    // Yield one microtask so synchronous bursts coalesce into a single appendFile call.
+    await Promise.resolve()
+    try {
+      while (state.pendingLines.length > 0) {
+        const lines = state.pendingLines
+        state.pendingLines = []
+        try {
+          await fileOperations.appendFile(getLogCapturePath(jobId), lines.join(''))
+        }
+        catch (error) {
+          state.writeError ??= captureError(jobId, 'write', error)
+        }
+      }
+    }
+    finally {
+      state.draining = null
+      if (state.pendingLines.length > 0)
+        state.draining = drainCapture(jobId, state)
+    }
   }
 
   const appendCapturedLine = (jobId: string, line: string): void => {
@@ -74,17 +97,13 @@ export function createLogCaptureLifecycle(overrides: Partial<LogCaptureFileOpera
     if (!state)
       return
 
-    // Serialize appends per job. The queue always resolves so fire-and-forget
-    // callers cannot create unhandled rejections; flushCapturedLogs surfaces
-    // the first write failure at the boundary where the file is consumed.
-    state.pending = state.pending.then(async () => {
-      try {
-        await fileOperations.appendFile(getLogCapturePath(jobId), `${line}\n`)
-      }
-      catch (error) {
-        state.writeError ??= captureError(jobId, 'write', error)
-      }
-    })
+    // Buffer lines per job and drain them in coalesced chunks. The drain loop
+    // always resolves so fire-and-forget callers cannot create unhandled
+    // rejections; flushCapturedLogs surfaces the first write failure at the
+    // boundary where the file is consumed.
+    state.pendingLines.push(`${line}\n`)
+    if (!state.draining)
+      state.draining = drainCapture(jobId, state)
   }
 
   const flushCapturedLogs = async (jobId: string): Promise<void> => {
@@ -92,13 +111,12 @@ export function createLogCaptureLifecycle(overrides: Partial<LogCaptureFileOpera
     if (!state)
       return
 
-    // Appends are synchronous queue operations, but loop in case another line
-    // is queued while the current tail is settling.
-    for (;;) {
-      const pending = state.pending
-      await pending
-      if (pending === state.pending)
-        break
+    // Loop until both any in-flight drain and any lines buffered while it was
+    // settling have completed.
+    while (state.draining || state.pendingLines.length > 0) {
+      if (!state.draining)
+        state.draining = drainCapture(jobId, state)
+      await state.draining
     }
 
     if (state.writeError)
