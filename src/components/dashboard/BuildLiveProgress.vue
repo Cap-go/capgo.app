@@ -428,7 +428,7 @@ watch(() => row.value?.builder_job_id, (jobId) => {
   streamGeneration += 1
   closeSocket()
   reconnects = 0
-  streamJobId = jobId
+  streamJobId = jobId ?? undefined
   Object.assign(live, createBuildLiveState())
   if (jobId)
     void connectStream(jobId, streamGeneration)
