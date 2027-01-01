@@ -2,6 +2,7 @@
 import { Buffer } from 'node:buffer'
 import crypto from 'node:crypto'
 import forge from 'node-forge'
+import { withNativeForgePbkdf2 } from '../../forge-pbkdf2'
 
 export interface KeystoreDname {
   commonName: string
@@ -163,7 +164,7 @@ export function tryUnlockPrivateKey(bytes: Uint8Array, password: string): ProbeK
     const p12Asn1 = forge.asn1.fromDer(binary)
     let p12: forge.pkcs12.Pkcs12Pfx
     try {
-      p12 = forge.pkcs12.pkcs12FromAsn1(p12Asn1, password)
+      p12 = withNativeForgePbkdf2(() => forge.pkcs12.pkcs12FromAsn1(p12Asn1, password))
     }
     catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
@@ -215,7 +216,7 @@ export function listKeystoreAliases(bytes: Uint8Array, password: string): ListAl
     const p12Asn1 = forge.asn1.fromDer(binary)
     let p12: forge.pkcs12.Pkcs12Pfx
     try {
-      p12 = forge.pkcs12.pkcs12FromAsn1(p12Asn1, password)
+      p12 = withNativeForgePbkdf2(() => forge.pkcs12.pkcs12FromAsn1(p12Asn1, password))
     }
     catch (err) {
       const msg = err instanceof Error ? err.message : String(err)

@@ -317,12 +317,16 @@ export async function setChannelInternal(channel: string, appId: string, options
     owner_org: orgId,
     version: undefined as any,
   }
+  const bundleLookupFields = options.ignoreMetadataCheck ? 'summary' as const : undefined
+  let resolvedVersionName: string | undefined
+  let resolvedRolloutVersionName: string | undefined
 
   async function findRemoteBundle(versionName: string) {
     return getVersionData(options.apikey!, appId, versionName, {
       silent,
       apikey: options.apikey!,
       apiHost: options.apiHost,
+      fields: bundleLookupFields,
     })
   }
 
@@ -335,6 +339,7 @@ export async function setChannelInternal(channel: string, appId: string, options
       silent,
       apikey: options.apikey!,
       apiHost: options.apiHost,
+      fields: bundleLookupFields,
     })
 
     if (!options.ignoreMetadataCheck) {
@@ -369,6 +374,7 @@ export async function setChannelInternal(channel: string, appId: string, options
       log.info(`Set ${appId} channel: ${channel} to @${resolvedBundleVersion}`)
 
     channelPayload.version = data.id
+    resolvedVersionName = data.name
     bundleLinkChanged = bundleLinkChanged || existingChannel.version !== data.id
   }
 
@@ -376,6 +382,7 @@ export async function setChannelInternal(channel: string, appId: string, options
     const data = await getLatestAppVersion(options.apikey!, appId, {
       silent,
       apiHost: options.apiHost,
+      fields: bundleLookupFields,
     })
     if (!data) {
       if (!silent)
@@ -408,6 +415,7 @@ export async function setChannelInternal(channel: string, appId: string, options
       log.info(`Set ${appId} channel: ${channel} to @${data.name}`)
 
     channelPayload.version = data.id
+    resolvedVersionName = data.name
     bundleLinkChanged = bundleLinkChanged || existingChannel.version !== data.id
   }
 
@@ -446,6 +454,7 @@ export async function setChannelInternal(channel: string, appId: string, options
       throw new Error('Cannot set rollout target without a stable bundle')
 
     channelPayload.rollout_version = data.id
+    resolvedRolloutVersionName = data.name
     bundleLinkChanged = bundleLinkChanged || existingChannel.rollout_version !== data.id
     if (rolloutEnable == null)
       channelPayload.rollout_enabled = true
@@ -469,6 +478,7 @@ export async function setChannelInternal(channel: string, appId: string, options
     bundleLinkChanged = bundleLinkChanged || existingChannel.rollout_version != null
     channelPayload.rollout_enabled = false
     channelPayload.rollout_version = null
+    resolvedRolloutVersionName = undefined
     channelPayload.rollout_paused_at = null
     channelPayload.rollout_pause_reason = null
   }
@@ -486,6 +496,7 @@ export async function setChannelInternal(channel: string, appId: string, options
   if (rolloutRollback) {
     bundleLinkChanged = bundleLinkChanged || existingChannel.rollout_version != null
     channelPayload.rollout_version = null
+    resolvedRolloutVersionName = undefined
     channelPayload.rollout_enabled = false
     channelPayload.rollout_percentage_bps = 0
     channelPayload.rollout_paused_at = null
@@ -497,6 +508,12 @@ export async function setChannelInternal(channel: string, appId: string, options
     if (!rolloutVersion)
       throw new Error('Cannot promote rollout without a rollout target')
 
+    let promotedVersionName = channelPayload.rollout_version != null
+      ? resolvedRolloutVersionName
+      : existingChannel.rollout_version_info?.id === rolloutVersion
+        ? existingChannel.rollout_version_info.name
+        : undefined
+
     if (channelPayload.rollout_version == null && !options.ignoreMetadataCheck) {
       const data = await getVersionDataById(options.apikey!, appId, rolloutVersion, {
         silent,
@@ -504,6 +521,7 @@ export async function setChannelInternal(channel: string, appId: string, options
       })
       if (!data)
         throw new Error('Cannot find rollout version to promote')
+      promotedVersionName = data.name
 
       const { finalCompatibility, localDependencies } = await checkCompatibilityNativePackages(
         options.apikey!,
@@ -526,8 +544,10 @@ export async function setChannelInternal(channel: string, appId: string, options
     }
 
     channelPayload.version = rolloutVersion
+    resolvedVersionName = promotedVersionName
     bundleLinkChanged = bundleLinkChanged || existingChannel.version !== rolloutVersion
     channelPayload.rollout_version = null
+    resolvedRolloutVersionName = undefined
     channelPayload.rollout_enabled = false
     channelPayload.rollout_percentage_bps = 0
     channelPayload.rollout_paused_at = null
@@ -707,18 +727,24 @@ export async function setChannelInternal(channel: string, appId: string, options
     }
     if (channelPayload.version !== undefined)
       channelBody.version = typeof channelPayload.version === 'number' ? undefined : channelPayload.version
-    // POST channel expects version as version name string; resolve from id when needed
+    // POST channel expects version as version name string; reuse the name already resolved above when available
     if (typeof channelPayload.version === 'number') {
-      const matched = await getVersionDataById(options.apikey!, appId, channelPayload.version, {
-        silent: true,
-        apiHost: options.apiHost,
-      })
-      if (!matched) {
-        if (!silent)
-          log.error('Cannot set channel because no bundle version could be resolved')
-        throw new Error('Cannot set channel without a bundle version')
+      if (resolvedVersionName) {
+        channelBody.version = resolvedVersionName
       }
-      channelBody.version = matched.name
+      else {
+        const matched = await getVersionDataById(options.apikey!, appId, channelPayload.version, {
+          silent: true,
+          apiHost: options.apiHost,
+          fields: 'summary',
+        })
+        if (!matched) {
+          if (!silent)
+            log.error('Cannot set channel because no bundle version could be resolved')
+          throw new Error('Cannot set channel without a bundle version')
+        }
+        channelBody.version = matched.name
+      }
     }
     else if (channelPayload.version === null) {
       channelBody.version = null
@@ -751,16 +777,22 @@ export async function setChannelInternal(channel: string, appId: string, options
       channelBody.allow_prod = channelPayload.allow_prod
     if (channelPayload.rollout_version !== undefined) {
       if (typeof channelPayload.rollout_version === 'number') {
-        const matched = await getVersionDataById(options.apikey!, appId, channelPayload.rollout_version, {
-          silent: true,
-          apiHost: options.apiHost,
-        })
-        if (!matched) {
-          if (!silent)
-            log.error('Cannot set channel because no rollout bundle version could be resolved')
-          throw new Error('Cannot set channel without a rollout bundle version')
+        if (resolvedRolloutVersionName) {
+          channelBody.rolloutVersion = resolvedRolloutVersionName
         }
-        channelBody.rolloutVersion = matched.name
+        else {
+          const matched = await getVersionDataById(options.apikey!, appId, channelPayload.rollout_version, {
+            silent: true,
+            apiHost: options.apiHost,
+            fields: 'summary',
+          })
+          if (!matched) {
+            if (!silent)
+              log.error('Cannot set channel because no rollout bundle version could be resolved')
+            throw new Error('Cannot set channel without a rollout bundle version')
+          }
+          channelBody.rolloutVersion = matched.name
+        }
       }
       else {
         channelBody.rolloutVersion = channelPayload.rollout_version
