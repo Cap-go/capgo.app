@@ -160,6 +160,31 @@ describe('bundle GET handler', () => {
     expect(BUNDLE_SUMMARY_COLUMNS).toContain('manifest_count')
   })
 
+  it('projects only SDK list fields under the same bundle permission and RLS principal', async () => {
+    mockRows([])
+    const c = createContext({ userId: 'user-1' })
+    await get(c, { app_id: 'com.example.app', fields: 'summary', sdk_list: '1', limit: '1000', page: '2' }, apikey)
+    expect(checkPermissionMock).toHaveBeenCalledWith(c, 'app.read_bundles', { appId: 'com.example.app' })
+    expect(withRlsContextMock).toHaveBeenCalledWith({ kind: 'apikey', apikey: 'test-apikey' })
+    expect(queryJsonMock).toHaveBeenCalledTimes(1)
+    expect(lastQuery()).toEqual({
+      text: 'SELECT id, name, created_at, session_key IS NOT NULL AS encrypted FROM public.app_versions WHERE app_id = $1 AND deleted = false ORDER BY created_at DESC LIMIT $2 OFFSET $3',
+      values: ['com.example.app', 1000, 2000],
+    })
+  })
+
+  it.each([
+    [{}, '*'],
+    [{ fields: 'full' }, '*'],
+    [{ fields: 'summary', id: '1' }, BUNDLE_SUMMARY_COLUMNS],
+    [{ fields: 'summary', version: '1.0.0' }, BUNDLE_SUMMARY_COLUMNS],
+    [{ fields: 'summary', sdk_list: '0' }, BUNDLE_SUMMARY_COLUMNS],
+  ] as const)('preserves the regular projection for %o', async (query, columns) => {
+    mockRows([])
+    await get(createContext({ userId: 'user-1' }), { app_id: 'com.example.app', sdk_list: '1', ...query }, apikey)
+    expect(lastQuery().text).toContain(`SELECT ${columns} FROM`)
+  })
+
   it('limit sets the page size and page counts in that size', async () => {
     mockRows([])
 

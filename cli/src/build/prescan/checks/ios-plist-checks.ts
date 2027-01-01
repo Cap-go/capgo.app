@@ -13,8 +13,8 @@
 import type { Finding, PrescanCheck, ScanContext } from '../types'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { readPbxproj } from '../../pbxproj-parser'
 import { readBuildSetting, resolvePlistValue } from '../ios-pbxsettings'
+import { readPbxprojForScan } from '../pbxproj-cache'
 import { willUploadToAppStore } from '../upload-intent'
 import {
   plistArrayStrings,
@@ -46,8 +46,8 @@ function readInfoPlist(projectDir: string): string | null {
 }
 
 /** pbxproj text for the project, or '' when none — '' makes every $() unresolvable (=> skip). */
-function pbx(projectDir: string): string {
-  return readPbxproj(projectDir) ?? ''
+function pbx(ctx: ScanContext): string {
+  return readPbxprojForScan(ctx) ?? ''
 }
 
 const hasInfoPlist = (ctx: ScanContext) => infoPlistPath(ctx.projectDir) !== null
@@ -116,7 +116,7 @@ export const plistBundleIdFormat: PrescanCheck = {
         fix: 'Set a valid reverse-DNS PRODUCT_BUNDLE_IDENTIFIER (no spaces, underscores, or wildcards).',
       }]
     }
-    const r = resolvePlistValue(v, pbx(ctx.projectDir))
+    const r = resolvePlistValue(v, pbx(ctx))
     if (isUnresolvedRef(r))
       return [] // build-variable with no pbxproj match — cannot judge
     if (!BUNDLE_ID_RE.test(r)) {
@@ -143,7 +143,7 @@ export const plistVersionShortFormat: PrescanCheck = {
     const v = plistString(raw, 'CFBundleShortVersionString')
     if (v === null)
       return [] // presence owned by ios/infoplist-sanity (see spec §5)
-    const r = resolvePlistValue(v, pbx(ctx.projectDir))
+    const r = resolvePlistValue(v, pbx(ctx))
     if (isUnresolvedRef(r))
       return []
     if (!MARKETING_VERSION_RE.test(r)) {
@@ -170,7 +170,7 @@ export const plistVersionBuildFormat: PrescanCheck = {
     const v = plistString(raw, 'CFBundleVersion')
     if (v === null)
       return []
-    const r = resolvePlistValue(v, pbx(ctx.projectDir))
+    const r = resolvePlistValue(v, pbx(ctx))
     if (isUnresolvedRef(r))
       return []
     if (!BUILD_VERSION_RE.test(r)) {
@@ -268,7 +268,7 @@ export const plistOrientationsMultitasking: PrescanCheck = {
     // Full-screen-only iPad apps are exempt from the multitasking orientation rule.
     if (plistBool(raw, 'UIRequiresFullScreen') === true)
       return false
-    const family = readBuildSetting(pbx(ctx.projectDir), 'TARGETED_DEVICE_FAMILY')
+    const family = readBuildSetting(pbx(ctx), 'TARGETED_DEVICE_FAMILY')
     if (family === null)
       return false
     // family is a comma list like "1,2"; iPad multitasking only matters when "2" is present.
@@ -338,7 +338,7 @@ export const plistDisplayName: PrescanCheck = {
     const raw = readInfoPlist(ctx.projectDir)
     if (raw === null)
       return []
-    const pbxContent = pbx(ctx.projectDir)
+    const pbxContent = pbx(ctx)
     // A resolved value is "good" only when it is a non-empty literal (not a
     // still-unresolved $() reference).
     const resolved = (key: string): string | null => {

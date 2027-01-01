@@ -6,7 +6,7 @@ import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc.js'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
-import { parseStatsDurationMs, readDevicePlatformChannelByIdsCF, readNativeObservePluginVersionsCF, readUpdateDeliveryTimingEventsCF, resolveUpdateDeliveryTimingDurationMs } from '../utils/cloudflare.ts'
+import { parseStatsDurationMs, readDevicePlatformChannelByIdsCF, readNativeObserveIssueSummaryCF, readNativeObservePluginVersionsCF, readUpdateDeliveryTimingEventsCF, resolveUpdateDeliveryTimingDurationMs } from '../utils/cloudflare.ts'
 import { parseBody, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog } from '../utils/logging.ts'
@@ -29,7 +29,7 @@ dayjs.extend(utc)
 
 const supportedPeriodDays = [1, 3, 7, 30] as const
 type NativeObservePeriodDays = typeof supportedPeriodDays[number]
-type NativeObserveView = 'global' | 'plugins'
+type NativeObserveView = 'global' | 'plugins' | 'issues'
 type NativeObserveVersionGroup = 'version' | 'version_platform' | 'version_platform_channel'
 
 interface NativeObserveStatsRequest {
@@ -169,8 +169,8 @@ function normalizeNativeObservePeriodDays(days: number | undefined = 7): NativeO
 function normalizeNativeObserveView(value: unknown): NativeObserveView | null {
   if (value === undefined || value === 'global')
     return 'global'
-  if (value === 'plugins')
-    return 'plugins'
+  if (value === 'plugins' || value === 'issues')
+    return value
   return null
 }
 
@@ -729,6 +729,9 @@ async function readReleaseMarkers(
 
 const MAX_NATIVE_OBSERVE_EVENTS = 100_000
 const NATIVE_OBSERVE_CHUNK_CONCURRENCY = 4
+// The raw read asks for at least (MAX - rows read) / CONCURRENCY rows per day, so up to
+// MAX / (CONCURRENCY + 1) events it can never cut a day short, wherever they fall.
+const MAX_UNCAPPED_NATIVE_OBSERVE_EVENTS = MAX_NATIVE_OBSERVE_EVENTS / (NATIVE_OBSERVE_CHUNK_CONCURRENCY + 1)
 
 async function enrichNativeObserveSamplesWithDeviceMeta(
   c: Context<MiddlewareKeyVariables>,
@@ -958,6 +961,37 @@ async function readNativeObservePluginStats(c: Context<MiddlewareKeyVariables>, 
   return readNativeObservePluginStatsSB(c, appId)
 }
 
+/** The two numbers of the app overview tile, without downloading raw events. */
+async function readNativeObserveIssueSummary(
+  c: Context<MiddlewareKeyVariables>,
+  appId: string,
+  days: NativeObservePeriodDays,
+) {
+  if (c.env.APP_LOG) {
+    const period = getRollingStatsPeriod(days)
+    const summary = await readNativeObserveIssueSummaryCF(c, {
+      app_id: appId,
+      start_date: period.start,
+      end_date: period.endExclusive,
+      actions: nativeObserveActions,
+      issue_actions: issueActions,
+    }).catch(() => null) // Already logged; the raw read below still answers.
+    // Sampled rows can differ between one query and the per-day raw reads, and the raw
+    // read stops at an event cap: keep its numbers there, so the tile matches the page.
+    if (summary && !summary.sampled && summary.event_count <= MAX_UNCAPPED_NATIVE_OBSERVE_EVENTS) {
+      return {
+        overview: {
+          issue_count: toCount(summary.issue_count),
+          affected_devices: Math.min(toCount(summary.affected_devices), toCount(summary.total_devices)),
+        },
+      }
+    }
+  }
+
+  const { overview } = await readNativeObserveStats(c, appId, days, 'version')
+  return { overview: { issue_count: overview.issue_count, affected_devices: overview.affected_devices } }
+}
+
 export const app = new Hono<MiddlewareKeyVariables>()
 
 // Paywall (no-op without Stripe).
@@ -974,10 +1008,10 @@ app.post('/', middlewareAuth, billingGate, async (c) => {
 
   const view = normalizeNativeObserveView(body.view)
   if (!view)
-    throw simpleError('invalid_view', 'view must be global or plugins')
+    throw simpleError('invalid_view', 'view must be global, plugins, or issues')
 
   const days = normalizeNativeObservePeriodDays(body.days)
-  if (view === 'global' && !days)
+  if (view !== 'plugins' && !days)
     throw simpleError('invalid_days', 'days must be one of 1, 3, 7, or 30')
 
   const versionGroup = normalizeNativeObserveVersionGroup(body.version_group)
@@ -990,6 +1024,8 @@ app.post('/', middlewareAuth, billingGate, async (c) => {
   try {
     if (view === 'plugins')
       return c.json(await readNativeObservePluginStats(c, body.app_id))
+    if (view === 'issues')
+      return c.json(await readNativeObserveIssueSummary(c, body.app_id, days as NativeObservePeriodDays))
 
     return c.json(await readNativeObserveStats(
       c,
