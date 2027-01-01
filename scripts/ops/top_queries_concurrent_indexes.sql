@@ -138,7 +138,7 @@ FROM (
     (17, 'idx_deploy_history_app_deployed_at_id',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deploy_history_app_deployed_at_id ON public.deploy_history USING btree (app_id, deployed_at DESC, id DESC);'),
     (18, 'idx_deploy_history_channel_app_created_at_id',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deploy_history_channel_app_created_at_id ON public.deploy_history USING btree (channel_id, app_id, created_at DESC, id DESC);')
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deploy_history_channel_app_created_at_id ON public.deploy_history USING btree (channel_id, app_id, created_at DESC, id DESC);'),
     -- Index for public.is_not_deleted(email_check) RLS/auth probes and restore_deleted_account() deletes.
     (13, 'idx_deleted_account_email',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deleted_account_email ON public.deleted_account USING btree (email);')
