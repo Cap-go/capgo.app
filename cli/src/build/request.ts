@@ -77,6 +77,7 @@ import { getBuilderAppId } from './app-id'
 import { parseBuildEnv } from './build-env'
 import { detectIosDependencyManager, nativeProjectDirCredentials, syncLocalNativeVersion, zipDirectory } from './archive'
 import { createBuildCancellationSignalHandler, requestBuildCancellation } from './cancellation'
+import { uploadInParallelParts } from './parallel-upload'
 import { loadCredentialsFromEnv, loadSavedPlatformCredentialsWithPath, MIN_OUTPUT_RETENTION_SECONDS, parseAndroidPlayStoreReleaseStatus, parseAndroidPlayStoreTrack, parseInAppUpdatePriority, parseOptionalBoolean, parseOutputRetentionSeconds } from './credentials'
 import { buildProvisioningMap } from './credentials-command'
 import { fetchRemoteCredentialsStatus } from './credentials-remote'
@@ -1880,10 +1881,6 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
         log.info(`Job ID: ${buildRequest.job_id}`)
       }
 
-      // Read zip file into buffer for TUS upload
-      const zipBuffer = readFileSync(zipPath)
-
-      // Upload using TUS protocol
       log.uploadProgress(0)
 
       const uploadStartedAt = Date.now()
@@ -1899,7 +1896,44 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
         phase: 'started',
       })
 
+      const parallel = await uploadInParallelParts({
+        host,
+        jobId: buildRequest.job_id,
+        appId,
+        headers: buildCliRequestHeaders({ authorization: options.apikey }),
+        path: zipPath,
+        size: zipStats.size,
+        onProgress: (uploaded, total) => log.uploadProgress(Number.parseFloat(((uploaded / total) * 100).toFixed(2))),
+      })
+      const uploadMethod = parallel.uploaded
+        ? { method: 'parallel' as const }
+        : {
+            method: parallel.reason === 'small_file' || parallel.reason === 'not_offered' ? 'tus' as const : 'tus_fallback' as const,
+            fallbackReason: parallel.reason,
+          }
+      if (verbose)
+        log.info(parallel.uploaded ? 'Uploaded in parallel parts' : `Uploading with TUS (${parallel.reason})`)
+      if (parallel.uploaded) {
+        void trackBuilderUpload({
+          apikey: options.apikey,
+          appId,
+          orgId,
+          platform,
+          buildMode: buildModeForTelemetry,
+          jobId: buildRequest.job_id,
+          sizeBytes: zipStats.size,
+          phase: 'succeeded',
+          durationSeconds: (Date.now() - uploadStartedAt) / 1000,
+          ...uploadMethod,
+        })
+        log.uploadProgress(100)
+      }
+
+      // Only TUS needs the whole archive in memory
+      const zipBuffer = parallel.uploaded ? null : readFileSync(zipPath)
       await new Promise<void>((resolve, reject) => {
+        if (!zipBuffer)
+          return resolve()
         const upload = new tus.Upload(zipBuffer as any, {
           endpoint: buildRequest.upload_url,
           chunkSize: 5 * 1024 * 1024, // 5MB chunks
@@ -1941,6 +1975,7 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
               phase: 'failed',
               durationSeconds: (Date.now() - uploadStartedAt) / 1000,
               error,
+              ...uploadMethod,
             })
             log.error(`Upload error: ${error.message}`)
             if (error instanceof tus.DetailedError) {
@@ -1986,6 +2021,7 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
               sizeBytes: zipStats.size,
               phase: 'succeeded',
               durationSeconds: (Date.now() - uploadStartedAt) / 1000,
+              ...uploadMethod,
             })
             log.uploadProgress(100)
             if (verbose) {
