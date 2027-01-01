@@ -630,6 +630,40 @@ describe('cloudflare snippet edge answers', () => {
     expect(await answered.json()).toEqual({ status: 'ok' })
   })
 
+  it.each(['runtime', 'fallback'])('preserves exact unpadded Logpush bytes with the %s encoder', async (mode) => {
+    vi.setSystemTime(ANSWER_TIME)
+    const fetchMock = vi.fn(async () => new Response('worker'))
+    installFetch(fetchMock)
+    if (mode === 'fallback') {
+      const encode = TextEncoder.prototype.encode
+      vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(function (this: TextEncoder, text) {
+        return Object.defineProperty(encode.call(this, text), 'toBase64', { value: undefined })
+      })
+    }
+
+    // Three consecutive UTF-8 lengths exercise every padding case.
+    for (const suffix of ['', 'a', 'ab']) {
+      const event = statsEvent({ custom_id: `雪🚀?>${suffix}` })
+      const stat = JSON.stringify({ e: 'stats', b: JSON.stringify(event) })
+      const response = await snippet.fetch(buildRequest('/stats', event))
+      expect(response.headers.get('X-Capgo-Edge-Stat')).toBe(Buffer.from(stat).toString('base64url'))
+    }
+    // 6000 UTF-8 bytes produce exactly 8000 header characters.
+    const event = statsEvent({ version_os: '' })
+    const empty = JSON.stringify({ e: 'stats', b: JSON.stringify(event) })
+    const padding = 'x'.repeat(6000 - Buffer.byteLength(empty))
+    const atLimit = { ...event, version_os: padding }
+    const accepted = await snippet.fetch(buildRequest('/stats', atLimit))
+    const expected = Buffer.from(JSON.stringify({ e: 'stats', b: JSON.stringify(atLimit) })).toString('base64url')
+    expect(expected).toHaveLength(8000)
+    expect(accepted.headers.get('X-Capgo-Edge-Stat')).toBe(expected)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    const overLimit = await snippet.fetch(buildRequest('/stats', { ...event, version_os: `${padding}x` }))
+    expect(overLimit.headers.get('X-Capgo-Edge-Stat')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('sends /stats to the worker when the stat header would be cut by Logpush', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const events = (input instanceof Request ? await input.clone().json() : JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer))) as unknown[]

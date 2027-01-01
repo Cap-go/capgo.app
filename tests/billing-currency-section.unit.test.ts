@@ -49,4 +49,10 @@ it('explains how to update a legacy saved card and blocks confirmation until a v
   expect(document.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(true)
   expect(document.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true)
   expect(api.mock.calls.some(([path]) => path.endsWith('/update'))).toBe(false)
+
+  const optionTexts = [...select.querySelectorAll('option')].map(option => option.textContent)
+  expect(optionTexts).toEqual([
+    `EUR — ${new Intl.DisplayNames(['en'], { type: 'currency' }).of('EUR')}`,
+    `USD — ${new Intl.DisplayNames(['en'], { type: 'currency' }).of('USD')}`,
+  ])
 })

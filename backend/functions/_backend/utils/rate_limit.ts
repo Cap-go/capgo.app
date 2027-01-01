@@ -105,8 +105,47 @@ function getRateLimitWindowSeconds(resetAt: number, now: number): number {
   return Math.max(1, Math.ceil((resetAt - now) / 1000))
 }
 
-function buildResetAt() {
-  return Date.now() + FAILED_AUTH_TTL * 1000
+function isWindowExpired(data: RateLimitData, now = Date.now()): boolean {
+  return typeof data.resetAt === 'number' && data.resetAt <= now
+}
+
+export interface FixedWindowIncrementOptions {
+  path: string
+  params: Record<string, string>
+  limit: number
+  windowSeconds: number
+}
+
+export interface FixedWindowIncrementResult {
+  /** True when the counter had already reached `limit` before this call (no cache write occurred). */
+  alreadyLimited: boolean
+  count: number
+  resetAt: number
+}
+
+/**
+ * Increment a Cache API fixed-window counter without extending its TTL.
+ * Once the active window reaches `limit`, subsequent calls return
+ * `{ alreadyLimited: true }` without rewriting the cache entry.
+ */
+export async function incrementFixedWindowLimit(
+  c: Context,
+  options: FixedWindowIncrementOptions,
+): Promise<FixedWindowIncrementResult> {
+  const { path, params, limit, windowSeconds } = options
+  const cacheHelper = new CacheHelper(c)
+  const cacheKey = cacheHelper.buildRequest(path, params)
+  const existing = await cacheHelper.matchJson<RateLimitData>(cacheKey)
+  const now = Date.now()
+  const windowOpen = typeof existing?.resetAt === 'number' && existing.resetAt > now
+
+  if (windowOpen && existing.count >= limit)
+    return { alreadyLimited: true, count: existing.count, resetAt: existing.resetAt! }
+
+  const resetAt = windowOpen ? existing.resetAt! : now + windowSeconds * 1000
+  const count = (windowOpen ? existing.count : 0) + 1
+  await cacheHelper.putJson(cacheKey, { count, resetAt } satisfies RateLimitData, getRateLimitWindowSeconds(resetAt, now))
+  return { alreadyLimited: false, count, resetAt }
 }
 
 /**
@@ -129,8 +168,8 @@ export async function isIPRateLimited(c: Context): Promise<RateLimitStatus> {
   const cacheKey = cacheHelper.buildRequest(FAILED_AUTH_PATH, { ip })
   const data = await cacheHelper.matchJson<RateLimitData>(cacheKey)
 
-  // If no data or cache unavailable, fail open (don't block)
-  if (!data)
+  // If no data, window expired, or cache unavailable, fail open (don't block)
+  if (!data || isWindowExpired(data))
     return { limited: false }
 
   const limit = getFailedAuthLimit(c)
@@ -151,7 +190,9 @@ export async function isIPRateLimited(c: Context): Promise<RateLimitStatus> {
 
 /**
  * Record a failed authentication attempt for an IP.
- * After reaching the configured limit (default 20), the IP will be rate limited.
+ * Uses a fixed 15-minute window so slow retries do not accumulate across windows
+ * or extend an active block. After reaching the configured limit (default 20),
+ * the IP will be rate limited until the current window expires.
  * This should be awaited to ensure accurate counting before returning error responses.
  */
 export async function recordFailedAuth(c: Context): Promise<void> {
@@ -164,23 +205,20 @@ export async function recordFailedAuth(c: Context): Promise<void> {
     return
   }
 
-  const cacheHelper = new CacheHelper(c)
-  const cacheKey = cacheHelper.buildRequest(FAILED_AUTH_PATH, { ip })
-  const existingData = await cacheHelper.matchJson<RateLimitData>(cacheKey)
-  const resetAt = buildResetAt()
-
-  const newData: RateLimitData = {
-    count: (existingData?.count ?? 0) + 1,
-    resetAt,
-  }
-
-  await cacheHelper.putJson(cacheKey, newData, getRateLimitWindowSeconds(resetAt, Date.now()))
+  const result = await incrementFixedWindowLimit(c, {
+    path: FAILED_AUTH_PATH,
+    params: { ip },
+    limit: getFailedAuthLimit(c),
+    windowSeconds: FAILED_AUTH_TTL,
+  })
+  if (result.alreadyLimited)
+    return
 
   cloudlog({
     requestId: c.get('requestId'),
     message: 'Recorded failed auth attempt',
     ip,
-    count: newData.count,
+    count: result.count,
   })
 }
 
@@ -220,7 +258,7 @@ export async function isAccountRateLimited(c: Context, accountIdentifier: string
   const cacheKey = cacheHelper.buildRequest(FAILED_ACCOUNT_AUTH_PATH, { account: accountKey })
   const data = await cacheHelper.matchJson<RateLimitData>(cacheKey)
 
-  if (!data)
+  if (!data || isWindowExpired(data))
     return { limited: false }
 
   const limit = getFailedAuthLimit(c)
@@ -241,6 +279,7 @@ export async function isAccountRateLimited(c: Context, accountIdentifier: string
 
 /**
  * Record a failed authentication attempt for a specific account.
+ * Uses a fixed 15-minute window and stops rewriting once the limit is reached.
  */
 export async function recordFailedAccountAuth(c: Context, accountIdentifier: string): Promise<void> {
   const accountKey = await getAccountRateLimitKey(accountIdentifier)
@@ -252,23 +291,20 @@ export async function recordFailedAccountAuth(c: Context, accountIdentifier: str
     return
   }
 
-  const cacheHelper = new CacheHelper(c)
-  const cacheKey = cacheHelper.buildRequest(FAILED_ACCOUNT_AUTH_PATH, { account: accountKey })
-  const existingData = await cacheHelper.matchJson<RateLimitData>(cacheKey)
-  const resetAt = buildResetAt()
-
-  const newData: RateLimitData = {
-    count: (existingData?.count ?? 0) + 1,
-    resetAt,
-  }
-
-  await cacheHelper.putJson(cacheKey, newData, getRateLimitWindowSeconds(resetAt, Date.now()))
+  const result = await incrementFixedWindowLimit(c, {
+    path: FAILED_ACCOUNT_AUTH_PATH,
+    params: { account: accountKey },
+    limit: getFailedAuthLimit(c),
+    windowSeconds: FAILED_AUTH_TTL,
+  })
+  if (result.alreadyLimited)
+    return
 
   cloudlog({
     requestId: c.get('requestId'),
     message: 'Recorded failed account auth attempt',
     accountKey,
-    count: newData.count,
+    count: result.count,
   })
 }
 
@@ -296,8 +332,8 @@ export async function isAPIKeyRateLimited(c: Context, apiKeyId: number, scope: A
   const cacheKey = cacheHelper.buildRequest(getAPIKeyRateLimitPath(scope), { id: String(apiKeyId) })
   const data = await cacheHelper.matchJson<RateLimitData>(cacheKey)
 
-  // If no data or cache unavailable, fail open (don't block)
-  if (!data)
+  // If no data, window expired, or cache unavailable, fail open (don't block)
+  if (!data || isWindowExpired(data))
     return { limited: false }
 
   const limit = getAPIKeyRateLimit(c, scope)
@@ -324,20 +360,15 @@ export async function isAPIKeyRateLimited(c: Context, apiKeyId: number, scope: A
  * This should be awaited to ensure accurate counting before checking limits.
  */
 export async function recordAPIKeyUsage(c: Context, apiKeyId: number, scope: APIKeyRateLimitScope = 'default'): Promise<RateLimitData> {
-  const cacheHelper = new CacheHelper(c)
-  const cacheKey = cacheHelper.buildRequest(getAPIKeyRateLimitPath(scope), { id: String(apiKeyId) })
-  const existingData = await cacheHelper.matchJson<RateLimitData>(cacheKey)
-
-  // Fixed window: keep the running window's reset time so continued (or rejected) calls cannot extend it.
-  const now = Date.now()
-  const windowOpen = typeof existingData?.resetAt === 'number' && existingData.resetAt > now
-  const newData: RateLimitData = {
-    count: (windowOpen ? existingData.count : 0) + 1,
-    resetAt: windowOpen ? existingData.resetAt : now + API_KEY_RATE_LIMIT_TTL * 1000,
-  }
-
-  await cacheHelper.putJson(cacheKey, newData, getRateLimitWindowSeconds(newData.resetAt!, now))
-  return newData
+  const limit = getAPIKeyRateLimit(c, scope)
+  // Usage is recorded before isAPIKeyRateLimited checks `count > limit`, so cap writes at `limit + 1`.
+  const { count, resetAt } = await incrementFixedWindowLimit(c, {
+    path: getAPIKeyRateLimitPath(scope),
+    params: { id: String(apiKeyId) },
+    limit: limit + 1,
+    windowSeconds: API_KEY_RATE_LIMIT_TTL,
+  })
+  return { count, resetAt }
 }
 
 function formatRateLimitPolicy(name: string, quota: number, windowSeconds: number) {
@@ -397,10 +428,6 @@ function getAPIKeyRateLimit(c: Context, scope: APIKeyRateLimitScope): number {
   return scope === 'upload' ? DEFAULT_UPLOAD_API_KEY_RATE_LIMIT : DEFAULT_API_KEY_RATE_LIMIT
 }
 
-function buildCaptchaFallbackResetAt() {
-  return Date.now() + CAPTCHA_FALLBACK_TTL * 1000
-}
-
 async function readCaptchaFallbackLimit(
   c: Context,
   path: string,
@@ -410,7 +437,7 @@ async function readCaptchaFallbackLimit(
   const cacheHelper = new CacheHelper(c)
   const cacheKey = cacheHelper.buildRequest(path, cachePart)
   const data = await cacheHelper.matchJson<RateLimitData>(cacheKey)
-  if (!data)
+  if (!data || isWindowExpired(data))
     return { limited: false }
   const isLimited = data.count >= limit
   return { limited: isLimited, resetAt: data.resetAt }
@@ -422,17 +449,14 @@ async function incrementCaptchaFallbackLimitAndCheck(
   cachePart: Record<string, string>,
   limit: number,
 ): Promise<RateLimitStatus> {
-  const cacheHelper = new CacheHelper(c)
-  const cacheKey = cacheHelper.buildRequest(path, cachePart)
-  const existingData = await cacheHelper.matchJson<RateLimitData>(cacheKey)
-  const now = Date.now()
-  const resetAt = existingData?.resetAt && existingData.resetAt > now
-    ? existingData.resetAt
-    : buildCaptchaFallbackResetAt()
-  const previousCount = existingData?.resetAt && existingData.resetAt > now ? existingData.count : 0
-  const newCount = previousCount + 1
-  await cacheHelper.putJson(cacheKey, { count: newCount, resetAt }, getRateLimitWindowSeconds(resetAt, now))
-  return { limited: newCount > limit, resetAt }
+  // Reserve-then-check allows `limit` attempts (counts 1..limit) and rejects on `count > limit`.
+  const { count, resetAt } = await incrementFixedWindowLimit(c, {
+    path,
+    params: cachePart,
+    limit: limit + 1,
+    windowSeconds: CAPTCHA_FALLBACK_TTL,
+  })
+  return { limited: count > limit, resetAt }
 }
 
 /**

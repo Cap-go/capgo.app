@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   manualFirst: null as unknown as { value: boolean },
   rememberSetupMethod: vi.fn(),
   onboarding: null as unknown,
+  progress: vi.fn(),
+  build: vi.fn(),
 }))
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, values?: Record<string, string>) => values ? `${key}:${Object.values(values).join(',')}` : key }) }))
@@ -18,12 +20,17 @@ vi.mock('~/composables/useSetupMethodPreference', () => ({
   useSetupMethodPreference: () => ({ manualFirst: mocks.manualFirst, rememberSetupMethod: mocks.rememberSetupMethod }),
 }))
 vi.mock('~/services/console', () => {
+  let signal: AbortSignal
   const query: any = {
+    abortSignal: (value: AbortSignal) => {
+      signal = value
+      return query
+    },
     select: () => query,
     eq: () => query,
     order: () => query,
-    limit: async () => ({ data: [], error: null }),
-    maybeSingle: async () => ({ data: { onboarding: mocks.onboarding }, error: null }),
+    limit: () => mocks.build(signal),
+    maybeSingle: () => mocks.progress(signal),
   }
   return { useConsole: () => ({ from: () => query }) }
 })
@@ -41,14 +48,16 @@ function onboarding(started: Partial<Record<'ios' | 'android', string>> = {}, co
   } }
 }
 
-function mount(value = onboarding()) {
+function mount(value = onboarding(), appId = ref('com.example.builder'), active = ref(true)) {
   mocks.onboarding = value
   const events: Record<string, unknown[][]> = {}
   const record = (name: string) => (...args: unknown[]) => (events[name] ??= []).push(args)
   const host = document.createElement('div')
   const app = createApp(defineComponent({
     setup: () => () => h(AppOnboardingBuilderChecklist, {
-      appId: 'com.example.builder',
+      appId: appId.value,
+      active: active.value,
+      onSnapshot: record('snapshot'),
       initialOnboarding: value,
       command,
       hiding: false,
@@ -68,6 +77,8 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
   mocks.manualFirst = ref(false)
   mocks.rememberSetupMethod.mockReset()
+  mocks.build.mockReset().mockResolvedValue({ data: [], error: null })
+  mocks.progress.mockReset().mockImplementation(async () => ({ data: { onboarding: mocks.onboarding }, error: null }))
 })
 
 afterEach(() => {
@@ -182,5 +193,65 @@ describe('Builder setup method choice', () => {
     find('builder-platform-android')!.click()
     await nextTick()
     expect(find('builder-step-prepare_keystore')).not.toBeNull()
+  })
+})
+
+describe('Builder checklist polling', () => {
+  it('lets Retry replace a pending poll and cancels the replacement on unmount', async () => {
+    vi.useFakeTimers()
+    mocks.progress.mockResolvedValueOnce({ error: new Error('offline') }).mockImplementation(() => new Promise(() => {}))
+    const { find } = mount()
+    await vi.advanceTimersByTimeAsync(5000)
+    find('builder-checklist-waiting-retry')!.click()
+    expect(mocks.progress).toHaveBeenCalledTimes(3)
+    expect(mocks.progress.mock.calls[1][0].aborted).toBe(true)
+    cleanups.pop()!()
+    expect(mocks.progress.mock.calls[2][0].aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(35_000)
+    expect(mocks.progress).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps build polling independent and replaces a hung progress read', async () => {
+    vi.useFakeTimers()
+    mocks.progress.mockImplementationOnce(() => new Promise(() => {}))
+    const { events } = mount(onboarding({ android: 'start_setup' }))
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(mocks.progress).toHaveBeenCalledTimes(1)
+    expect(mocks.build).toHaveBeenCalledTimes(6)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(mocks.progress.mock.calls[0][0].aborted).toBe(true)
+    expect(events.snapshot).toBeDefined()
+  })
+
+  it('ignores late responses after returning to the same app, switching platforms and deactivating', async () => {
+    vi.useFakeTimers()
+    const first = Promise.withResolvers<unknown>()
+    mocks.progress.mockReturnValueOnce(first.promise).mockImplementation(() => new Promise(() => {}))
+    mocks.build.mockImplementation(() => new Promise(() => {}))
+    const appId = ref('com.example.a')
+    const active = ref(true)
+    const { events, find } = mount(onboarding({ ios: 'start_setup', android: 'start_setup' }), appId, active)
+    appId.value = 'com.example.b'
+    await nextTick()
+    appId.value = 'com.example.a'
+    await nextTick()
+    first.resolve({ data: { onboarding: onboarding() }, error: null })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(events.snapshot).toBeUndefined()
+    expect(mocks.progress).toHaveBeenCalledTimes(3)
+    expect(mocks.build).toHaveBeenCalledTimes(3)
+    find('builder-platform-android')!.click()
+    await nextTick()
+    find('builder-platform-ios')!.click()
+    await nextTick()
+    expect(mocks.build).toHaveBeenCalledTimes(5)
+    active.value = false
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(mocks.build.mock.calls.every(([signal]) => signal.aborted)).toBe(true)
+    expect(mocks.progress.mock.calls.every(([signal]) => signal.aborted)).toBe(true)
+    active.value = true
+    await nextTick()
+    expect(mocks.progress).toHaveBeenCalledTimes(4)
+    expect(mocks.build).toHaveBeenCalledTimes(6)
   })
 })
