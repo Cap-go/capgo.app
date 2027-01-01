@@ -15,6 +15,20 @@ app.get('/', async c => c.json({
 beforeEach(() => { vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', '') })
 afterEach(() => { vi.unstubAllEnvs(); state.epoch = 'test-download-epoch' })
 describe('enforcing download URLs', () => {
+  it('preserves checksummed names while decoding legacy names for the same URL', async () => {
+    state.epoch = null
+    const entries = [{ s3_path: 'delta/hash_a%20b.js', file_name: 'a%20b.js', file_hash: 'abc' }]
+    const route = new Hono().get('/', c => c.json({
+      current: getManifestUrl(c, 123, entries, 'device', null, true),
+      legacy: getManifestUrl(c, 123, entries, 'device'),
+    }))
+    const result = await (await route.request('https://updates.example.com/')).json()
+    expect(result).toMatchObject({
+      current: [{ file_name: 'a%20b.js' }],
+      legacy: [{ file_name: 'a b.js' }],
+    })
+  })
+
   it('keeps zip and manifest URLs behind the current-policy file ingress', async () => {
     const result = await (await app.request('https://updates.example.com/', undefined, { PLUGIN_FILE_DOWNLOAD_BASE_URL: 'https://files.example.com/files/read/attachments/' })).json()
     expect(result).toMatchObject({
