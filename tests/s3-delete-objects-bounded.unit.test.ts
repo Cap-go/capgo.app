@@ -1,11 +1,13 @@
+import type { AddressInfo } from 'node:net'
+import { createServer } from 'node:http'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { parseDeleteObjectsResult, s3 } from '../backend/functions/_backend/utils/s3.ts'
+import { COPY_ABORT_GRACE_MS, parseDeleteObjectsResult, s3 } from '../backend/functions/_backend/utils/s3.ts'
 import { sha256Hex, signV4 } from '../backend/functions/_backend/utils/s3_sign.ts'
 
 const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
 
-async function runInContext<T>(fn: (c: any) => Promise<T>): Promise<T> {
+async function runInContext<T>(fn: (c: any) => Promise<T>, endpoint = 'https://account.r2.cloudflarestorage.com'): Promise<T> {
   let result: T | undefined
   let failure: unknown
   const app = new Hono<{ Bindings: Record<string, string> }>()
@@ -19,7 +21,7 @@ async function runInContext<T>(fn: (c: any) => Promise<T>): Promise<T> {
     return c.text('ok')
   })
   await app.request('http://127.0.0.1/', { method: 'POST' }, {
-    S3_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
+    S3_ENDPOINT: endpoint,
     S3_BUCKET: 'capgo',
     S3_REGION: 'auto',
     S3_ACCESS_KEY_ID: 'id',
@@ -149,4 +151,195 @@ describe('deleteObjectKeysBounded', () => {
     expect(Date.now() - startedAt).toBeLessThan(1_000)
   })
 
+})
+
+describe('copyObjectToTrash', () => {
+  const backupId = crypto.randomUUID()
+  const key = 'orgs/o/apps/a/delta/é b+c%2F(1)\'.js'
+  const copied = '<?xml version="1.0" encoding="UTF-8"?><CopyObjectResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ETag>"x"</ETag><LastModified>2026-12-01T10:20:30.000Z</LastModified></CopyObjectResult>'
+
+  beforeEach(() => {
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('repairs from B when the provider completes cancelled A after confirming B', async () => {
+    const source = 'orgs/o/apps/a/delta/shared.js'
+    const bucket = new Map([[source, 'bytes A']])
+    const first = crypto.randomUUID()
+    let finishA!: () => void
+    vi.unstubAllGlobals()
+    vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' })
+    const server = createServer((request, response) => {
+      const target = decodeURIComponent(new URL(request.url!, 'http://localhost').pathname.slice('/capgo/'.length))
+      if (request.method === 'HEAD') {
+        response.writeHead(bucket.has(target) ? 200 : 404).end()
+        return
+      }
+      const from = decodeURIComponent(String(request.headers['x-amz-copy-source']).slice('capgo/'.length))
+      const bytes = bucket.get(from)
+      if (!bytes) {
+        response.writeHead(404).end()
+        return
+      }
+      if (bytes === 'bytes A') {
+        // The server retains its snapshot after the client disconnects.
+        finishA = () => bucket.set(target, bytes)
+        return
+      }
+      bucket.set(target, bytes)
+      response.end(copied)
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+      expect(await runInContext(c => s3.copyObjectToTrash(c, source, 200, first), endpoint)).toBe('timeout')
+      bucket.set(source, 'bytes B')
+      expect(await runInContext(c => s3.copyObjectToTrash(c, source, 800, backupId), endpoint)).toBe('copied')
+      finishA()
+      expect(bucket.get(`deleted-after-7-days/delta-gc/${first}/${source}`)).toBe('bytes A')
+      bucket.delete(source)
+      expect(await runInContext(c => s3.restoreFromTrashIfMissing(c, source, backupId), endpoint)).toBe('restored')
+      expect(bucket.get(source)).toBe('bytes B')
+    }
+    finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  })
+
+  it('only uses the legacy trash key for legacy intents', async () => {
+    fetchMock.mockImplementation(async (_, init) => init?.method === 'HEAD' ? new Response(null, { status: 404 }) : new Response(copied))
+    expect(await runInContext(c => s3.restoreFromTrashIfMissing(c, key, null))).toBe('restored')
+    expect(decodeURIComponent(new Headers(fetchMock.mock.calls[1][1]?.headers).get('x-amz-copy-source')!)).toBe(`capgo/deleted-after-7-days/${key}`)
+  })
+
+  it('sends the same request as the client\'s copyObject, and can cancel it', async () => {
+    fetchMock.mockImplementation(async () => new Response(copied, { status: 200 }))
+    expect(await runInContext(c => s3.copyObjectToTrash(c, key, 800, backupId))).toBe('copied')
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(init?.signal).toBeInstanceOf(AbortSignal)
+    const headers = new Headers(init?.headers)
+    expect(headers.get('authorization')).toMatch(/^AWS4-HMAC-SHA256 Credential=id\/\d{8}\/auto\/s3\/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-copy-source;x-amz-date, Signature=[0-9a-f]{64}$/)
+    expect(headers.get('x-amz-content-sha256')).toBe(await sha256Hex(''))
+
+    const { S3Client } = await import('@bradenmacdonald/s3-lite-client')
+    const client = new S3Client({ endPoint: 'https://account.r2.cloudflarestorage.com', bucket: 'capgo', region: 'auto', accessKey: 'id', secretKey: 'secret' })
+    await client.copyObject({ sourceKey: key }, `deleted-after-7-days/delta-gc/${backupId}/${key}`)
+    const [clientUrl, clientInit] = fetchMock.mock.calls[1]
+    expect(init?.method).toBe(clientInit?.method)
+    expect(String(url)).toBe(new URL(String(clientUrl)).href)
+    expect(headers.get('x-amz-copy-source')).toBe(new Headers(clientInit?.headers).get('x-amz-copy-source'))
+  })
+
+  const bare = '<CopyObjectResult><LastModified>2026-12-01T10:20:30Z</LastModified><ETag>&quot;abc-2&quot;</ETag></CopyObjectResult>'
+
+  it.each([
+    bare,
+    bare.replaceAll('&quot;', '&#34;'),
+    bare.replaceAll('&quot;', ''),
+    `  \n${copied}\r\n`,
+    bare.replace('</CopyObjectResult>', '<ChecksumCRC64NVME>abc=</ChecksumCRC64NVME></CopyObjectResult>'),
+  ])('accepts a complete S3-compatible response %s', async (body) => {
+    fetchMock.mockResolvedValueOnce(new Response(body))
+    expect(await runInContext(c => s3.copyObjectToTrash(c, key, 800, backupId))).toBe('copied')
+  })
+
+  it.each([
+    `<Error>${bare}</Error>`,
+    `${bare}<Error/>`,
+    `${bare}${bare}`,
+    `<!--${bare}-->`,
+    bare.replace('</LastModified>', ''),
+    bare.replace(/<ETag>.*<\/ETag>/, ''),
+    bare.replace('&quot;abc-2&quot;', '""'),
+    bare.replace('</ETag>', '</Other>'),
+    bare.replace('<ETag>', '<Error/><ETag>'),
+    bare.replace('<ETag>', '<ETag>x</ETag><ETag>'),
+    bare.replace('2026-12-01T10:20:30Z', ''),
+    bare.replace('2026-12-01T10:20:30Z', 'invalid'),
+    bare.replace('&quot;abc-2&quot;', ' '),
+    bare.replace('&quot;abc-2&quot;', '&unknown;'),
+    bare.replace('<CopyObjectResult>', '<CopyObjectResult broken>'),
+  ])('withholds delete permission for malformed or ambiguous 200 responses %s', async (body) => {
+    fetchMock.mockResolvedValueOnce(new Response(body))
+    expect(await runInContext(c => s3.copyObjectToTrash(c, key, 800, backupId))).toBe('failed')
+  })
+
+  it('takes only a complete copy result as a copy', async () => {
+    const answers: Array<[string, number]> = [
+      ['<Error><Code>InternalError</Code></Error>', 200],
+      [`${copied}`.slice(0, -5), 200],
+      ['<CopyObjectResult></CopyObjectResult>', 200],
+      ['', 200],
+      ['<html>proxy</html>', 200],
+      [copied, 500],
+      ['<Error><Code>NoSuchKey</Code></Error>', 404],
+      ['<Error><Code>AccessDenied</Code></Error>', 403],
+    ]
+    for (const [body, status] of answers) {
+      fetchMock.mockResolvedValueOnce(new Response(body, { status }))
+      expect(await runInContext(c => s3.copyObjectToTrash(c, key, 800, backupId)), `${status} ${body}`).toBe('failed')
+    }
+    fetchMock.mockRejectedValueOnce(new Error('network'))
+    expect(await runInContext(c => s3.copyObjectToTrash(c, key, 800, backupId))).toBe('failed')
+  })
+
+  it('refuses a key that a URL would turn into another one', async () => {
+    for (const name of ['../b.js', 'x/../b.js', './b.js', 'x/..', '\uD800.js'])
+      expect(await runInContext(c => s3.copyObjectToTrash(c, `orgs/o/apps/a/delta/${name}`, 800, backupId)), name).toBe('failed')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('closes the connection of a copy that takes too long, before or during its answer', async () => {
+    vi.unstubAllGlobals()
+    vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' })
+    let closed = 0
+    const server = createServer((request, response) => {
+      request.socket.once('close', () => closed++)
+      if (request.url?.endsWith('body.js')) {
+        response.writeHead(200)
+        response.write('<CopyObjectResult>')
+      }
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+      for (const name of ['headers.js', 'body.js'])
+        expect(await runInContext(c => s3.copyObjectToTrash(c, `orgs/o/apps/a/delta/${name}`, 100, backupId), endpoint)).toBe('timeout')
+      await vi.waitFor(() => expect(closed).toBe(2))
+    }
+    finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  })
+
+  it('reports a cancelled request that does not end, and leaves no timer behind', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockReturnValue(new Promise(() => {}))
+    let outcome: string | undefined
+    const pending = runInContext(c => s3.copyObjectToTrash(c, key, 800, backupId)).then((value) => {
+      outcome = value
+    })
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+    await vi.advanceTimersByTimeAsync(800)
+    expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    expect(outcome).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(COPY_ABORT_GRACE_MS)
+    await pending
+    expect(outcome).toBe('stuck')
+    expect(vi.getTimerCount()).toBe(0)
+
+    fetchMock.mockResolvedValue(new Response(copied, { status: 200 }))
+    expect(await runInContext(c => s3.copyObjectToTrash(c, key, 800, backupId))).toBe('copied')
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })

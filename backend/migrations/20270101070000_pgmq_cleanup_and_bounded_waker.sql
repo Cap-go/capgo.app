@@ -1,0 +1,445 @@
+-- 10WH R4-7: Bound pgmq waker counts and eliminate redundant scans in
+-- cleanup_queue_messages.
+--
+-- Partial stuck-message indexes on existing pgmq.q_* tables are built only
+-- out-of-band with CREATE INDEX CONCURRENTLY
+-- (scripts/ops/top_queries_concurrent_indexes.sql); this migration takes no
+-- table locks on existing queues. Newly created queues get the index from
+-- pgmq.create_non_partitioned (empty table, no contention).
+
+-- ============================================================================
+-- 1. public.cleanup_queue_messages: single queue snapshot + active-set loop
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.cleanup_queue_messages(
+    max_batches_total integer DEFAULT 1000000,
+    batch_size integer DEFAULT 5000,
+    max_runtime_ms integer DEFAULT 60000
+) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $_$
+DECLARE
+  v_archive_tables text[];
+  v_queue_tables text[];
+  v_archive_done boolean[];
+  v_stuck_done boolean[];
+  v_queue_count integer;
+  cutoff timestamptz := pg_catalog.now() - INTERVAL '2 days';
+  batches_used integer := 0;
+  deleted_batch integer;
+  deleted_archived_total bigint := 0;
+  deleted_stuck_total bigint := 0;
+  has_more boolean;
+  v_max_batches integer := GREATEST(1, COALESCE(max_batches_total, 1000000));
+  v_batch_size integer := GREATEST(1, COALESCE(batch_size, 5000));
+  v_max_runtime_ms integer := GREATEST(1000, COALESCE(max_runtime_ms, 60000));
+  started_at timestamptz := pg_catalog.clock_timestamp();
+BEGIN
+  PERFORM pg_catalog.set_config('statement_timeout', '0', true);
+
+  -- Snapshot the queue list and archive sizes once per run instead of re-querying
+  -- pgmq.list_queues() and pg_total_relation_size() on every outer loop pass.
+  SELECT
+    COALESCE(pg_catalog.array_agg(q.archive_table ORDER BY q.archive_bytes DESC, q.queue_name), ARRAY[]::text[]),
+    COALESCE(pg_catalog.array_agg(q.queue_table ORDER BY q.archive_bytes DESC, q.queue_name), ARRAY[]::text[]),
+    COALESCE(pg_catalog.array_agg(q.archive_rel IS NULL ORDER BY q.archive_bytes DESC, q.queue_name), ARRAY[]::boolean[]),
+    COALESCE(pg_catalog.array_agg(q.queue_rel IS NULL ORDER BY q.archive_bytes DESC, q.queue_name), ARRAY[]::boolean[])
+  INTO
+    v_archive_tables,
+    v_queue_tables,
+    v_archive_done,
+    v_stuck_done
+  FROM (
+    SELECT
+      lq.queue_name,
+      a_info.tbl AS archive_table,
+      q_info.tbl AS queue_table,
+      a_info.rel AS archive_rel,
+      q_info.rel AS queue_rel,
+      COALESCE(pg_catalog.pg_total_relation_size(a_info.rel), 0) AS archive_bytes
+    FROM pgmq.list_queues() AS lq
+    CROSS JOIN LATERAL (
+      SELECT
+        pg_catalog.lower('a_' || lq.queue_name) AS tbl,
+        pg_catalog.to_regclass(pg_catalog.format('pgmq.%I', pg_catalog.lower('a_' || lq.queue_name))) AS rel
+    ) AS a_info
+    CROSS JOIN LATERAL (
+      SELECT
+        pg_catalog.lower('q_' || lq.queue_name) AS tbl,
+        pg_catalog.to_regclass(pg_catalog.format('pgmq.%I', pg_catalog.lower('q_' || lq.queue_name))) AS rel
+    ) AS q_info
+  ) AS q;
+
+  v_queue_count := COALESCE(pg_catalog.cardinality(v_archive_tables), 0);
+
+  LOOP
+    EXIT WHEN v_queue_count = 0;
+    EXIT WHEN batches_used >= v_max_batches;
+    EXIT WHEN (EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - started_at)) * 1000) >= v_max_runtime_ms;
+    has_more := false;
+
+    FOR v_idx IN 1..v_queue_count LOOP
+      EXIT WHEN batches_used >= v_max_batches;
+      EXIT WHEN (EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - started_at)) * 1000) >= v_max_runtime_ms;
+
+      IF v_archive_done[v_idx] AND v_stuck_done[v_idx] THEN
+        CONTINUE;
+      END IF;
+
+      IF NOT v_archive_done[v_idx] THEN
+        EXECUTE pg_catalog.format(
+          'DELETE FROM pgmq.%I
+           WHERE ctid IN (
+             SELECT ctid
+             FROM pgmq.%I
+             WHERE archived_at < $1
+             LIMIT $2
+           )',
+          v_archive_tables[v_idx],
+          v_archive_tables[v_idx]
+        )
+        USING cutoff, v_batch_size;
+
+        GET DIAGNOSTICS deleted_batch = ROW_COUNT;
+        IF deleted_batch > 0 THEN
+          batches_used := batches_used + 1;
+          deleted_archived_total := deleted_archived_total + deleted_batch;
+          has_more := true;
+        ELSE
+          v_archive_done[v_idx] := true;
+        END IF;
+      END IF;
+
+      EXIT WHEN batches_used >= v_max_batches;
+      EXIT WHEN (EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - started_at)) * 1000) >= v_max_runtime_ms;
+
+      IF NOT v_stuck_done[v_idx] THEN
+        EXECUTE pg_catalog.format(
+          'DELETE FROM pgmq.%I
+           WHERE ctid IN (
+             SELECT ctid
+             FROM pgmq.%I
+             WHERE read_ct > 5
+             LIMIT $1
+           )',
+          v_queue_tables[v_idx],
+          v_queue_tables[v_idx]
+        )
+        USING v_batch_size;
+
+        GET DIAGNOSTICS deleted_batch = ROW_COUNT;
+        IF deleted_batch > 0 THEN
+          batches_used := batches_used + 1;
+          deleted_stuck_total := deleted_stuck_total + deleted_batch;
+          has_more := true;
+        ELSE
+          v_stuck_done[v_idx] := true;
+        END IF;
+      END IF;
+    END LOOP;
+
+    EXIT WHEN NOT has_more;
+  END LOOP;
+
+  RAISE NOTICE
+    'cleanup_queue_messages: archived_deleted=% stuck_deleted=% batches_used=%/% batch_size=% runtime_ms=% budget_ms=%',
+    deleted_archived_total,
+    deleted_stuck_total,
+    batches_used,
+    v_max_batches,
+    v_batch_size,
+    (EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - started_at)) * 1000)::bigint,
+    v_max_runtime_ms;
+END;
+$_$;
+
+-- =============================================================================
+-- 2. Partial indexes on pgmq.q_* (msg_id) WHERE read_ct > 5
+-- =============================================================================
+-- Intentionally NOT built here for existing queues. pgmq.q_* tables are small
+-- but sit on the hot write path (enqueue triggers on app_versions, apps,
+-- channels, orgs, ...). A plain CREATE INDEX holds a SHARE lock until the whole
+-- migration transaction commits, which would stall enqueues and user writes
+-- during deploy. Existing queues get the index out-of-band via
+-- CREATE INDEX CONCURRENTLY in scripts/ops/top_queries_concurrent_indexes.sql.
+-- Until then cleanup_queue_messages falls back to a sequential scan of each
+-- (small) queue table, scanned at most once per run thanks to the done flags.
+
+-- Also teach plain-SQL pgmq.create_non_partitioned(text) to create the partial
+-- stuck-message index on newly created queues. Guarded so extension-owned or
+-- non-owned pgmq installations are never touched and never fail.
+DO $$
+DECLARE
+  v_proc_oid oid := pg_catalog.to_regprocedure('pgmq.create_non_partitioned(text)');
+  v_is_ext boolean;
+  v_can_replace boolean;
+  v_has_headers boolean;
+  v_headers_col text;
+BEGIN
+  IF v_proc_oid IS NULL THEN
+    RETURN;
+  END IF;
+
+  SELECT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_depend AS d
+    WHERE d.classid = 'pg_catalog.pg_proc'::regclass
+      AND d.objid = v_proc_oid
+      AND d.deptype = 'e'
+  ) INTO v_is_ext;
+
+  SELECT
+    pg_catalog.pg_has_role(CURRENT_USER, p.proowner, 'USAGE')
+    AND pg_catalog.has_schema_privilege(CURRENT_USER, 'pgmq', 'CREATE')
+  INTO v_can_replace
+  FROM pg_catalog.pg_proc AS p
+  WHERE p.oid = v_proc_oid;
+
+  IF v_is_ext OR NOT COALESCE(v_can_replace, false) THEN
+    RAISE NOTICE 'Skipping pgmq.create_non_partitioned(text) update (extension-owned or insufficient privileges)';
+    RETURN;
+  END IF;
+
+  SELECT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_type AS t
+    INNER JOIN pg_catalog.pg_namespace AS n ON n.oid = t.typnamespace
+    INNER JOIN pg_catalog.pg_attribute AS a ON a.attrelid = t.typrelid
+    WHERE n.nspname = 'pgmq'
+      AND t.typname = 'message_record'
+      AND a.attname = 'headers'
+      AND NOT a.attisdropped
+  ) INTO v_has_headers;
+
+  v_headers_col := CASE
+    WHEN v_has_headers THEN E',\n        headers JSONB'
+    ELSE ''
+  END;
+
+  BEGIN
+    EXECUTE pg_catalog.format($fn$
+      CREATE OR REPLACE FUNCTION pgmq.create_non_partitioned(queue_name text) RETURNS void
+      LANGUAGE plpgsql
+      SET search_path TO ''
+      AS $body$
+      DECLARE
+        qtable TEXT := pgmq.format_table_name(queue_name, 'q');
+        qtable_seq TEXT := qtable || '_msg_id_seq';
+        atable TEXT := pgmq.format_table_name(queue_name, 'a');
+      BEGIN
+        PERFORM pgmq.validate_queue_name(queue_name);
+
+        EXECUTE pg_catalog.format(
+          $QUERY$
+          CREATE TABLE IF NOT EXISTS pgmq.%%I (
+              msg_id BIGINT PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+              read_ct INT DEFAULT 0 NOT NULL,
+              enqueued_at TIMESTAMP WITH TIME ZONE DEFAULT pg_catalog.now() NOT NULL,
+              vt TIMESTAMP WITH TIME ZONE NOT NULL,
+              message JSONB%s
+          )
+          $QUERY$,
+          qtable
+        );
+
+        EXECUTE pg_catalog.format(
+          $QUERY$
+          CREATE TABLE IF NOT EXISTS pgmq.%%I (
+            msg_id BIGINT PRIMARY KEY,
+            read_ct INT DEFAULT 0 NOT NULL,
+            enqueued_at TIMESTAMP WITH TIME ZONE DEFAULT pg_catalog.now() NOT NULL,
+            archived_at TIMESTAMP WITH TIME ZONE DEFAULT pg_catalog.now() NOT NULL,
+            vt TIMESTAMP WITH TIME ZONE NOT NULL,
+            message JSONB%s
+          );
+          $QUERY$,
+          atable
+        );
+
+        IF pgmq._extension_exists('pgmq') AND NOT pgmq._belongs_to_pgmq(qtable) THEN
+            EXECUTE pg_catalog.format('ALTER EXTENSION pgmq ADD TABLE pgmq.%%I', qtable);
+            EXECUTE pg_catalog.format('ALTER EXTENSION pgmq ADD SEQUENCE pgmq.%%I', qtable_seq);
+        END IF;
+
+        IF pgmq._extension_exists('pgmq') AND NOT pgmq._belongs_to_pgmq(atable) THEN
+            EXECUTE pg_catalog.format('ALTER EXTENSION pgmq ADD TABLE pgmq.%%I', atable);
+        END IF;
+
+        EXECUTE pg_catalog.format(
+          $QUERY$
+          CREATE INDEX IF NOT EXISTS %%I ON pgmq.%%I (vt ASC);
+          $QUERY$,
+          qtable || '_vt_idx', qtable
+        );
+
+        EXECUTE pg_catalog.format(
+          $QUERY$
+          CREATE INDEX IF NOT EXISTS %%I ON pgmq.%%I (msg_id) WHERE (read_ct > 5);
+          $QUERY$,
+          ((qtable || '_stuck_read_ct_idx')::pg_catalog.name)::text, qtable
+        );
+
+        EXECUTE pg_catalog.format(
+          $QUERY$
+          CREATE INDEX IF NOT EXISTS %%I ON pgmq.%%I (archived_at);
+          $QUERY$,
+          'archived_at_idx_' || queue_name, atable
+        );
+
+        EXECUTE pg_catalog.format(
+          $QUERY$
+          INSERT INTO pgmq.meta (queue_name, is_partitioned, is_unlogged)
+          VALUES (%%L, false, false)
+          ON CONFLICT
+          DO NOTHING;
+          $QUERY$,
+          queue_name
+        );
+      END;
+      $body$;
+    $fn$, v_headers_col, v_headers_col);
+  EXCEPTION WHEN insufficient_privilege THEN
+    RAISE NOTICE 'Skipping pgmq.create_non_partitioned(text) update (insufficient privileges)';
+  END;
+END
+$$;
+
+-- =============================================================================
+-- 3. public.process_function_queue(text, integer): bounded ready-row count
+-- =============================================================================
+
+CREATE OR REPLACE FUNCTION public.process_function_queue(
+    queue_name text,
+    batch_size integer DEFAULT 950
+) RETURNS void
+LANGUAGE plpgsql
+SET search_path TO ''
+AS $_$
+DECLARE
+  calls_needed int;
+  effective_batch_size int := batch_size;
+  count_limit bigint;
+  headers jsonb;
+  queue_size bigint;
+  request_timeout_ms int;
+  url text;
+  onboarding_queue boolean := queue_name = 'cron_onboarding_refresh_apps';
+  awaited_queue boolean := queue_name = 'cron_onboarding_refresh_apps';
+BEGIN
+  IF onboarding_queue THEN
+    effective_batch_size := LEAST(effective_batch_size, 4);
+  END IF;
+
+  -- calls_needed is capped at 10 (or 1 when awaited), so scanning past
+  -- 10 * effective_batch_size ready rows can never change the result.
+  count_limit := CASE
+    WHEN awaited_queue THEN 1::bigint
+    ELSE GREATEST(COALESCE(effective_batch_size, 1), 1)::bigint * 10
+  END;
+
+  -- Bind the cutoff and limit as parameters: clock_timestamp() is volatile, so inline
+  -- it would be re-evaluated per row and could not bound the vt index scan.
+  EXECUTE pg_catalog.format(
+    'SELECT pg_catalog.count(*) FROM (SELECT 1 FROM pgmq.%I WHERE vt <= $1 LIMIT $2) AS ready_rows',
+    'q_' || queue_name
+  )
+  INTO queue_size
+  USING pg_catalog.clock_timestamp(), count_limit;
+
+  IF queue_size > 0 THEN
+    headers := pg_catalog.jsonb_build_object(
+      'Content-Type', 'application/json',
+      'apisecret', public.get_apikey()
+    );
+    request_timeout_ms := CASE
+      WHEN awaited_queue THEN 100000
+      WHEN queue_name = 'on_manifest_create' THEN 60000
+      ELSE 8000
+    END;
+    url := public.get_db_url() || '/functions/v1/triggers/queue_consumer/sync';
+
+    calls_needed := LEAST(
+      pg_catalog.ceil(queue_size / effective_batch_size::double precision)::int,
+      10
+    );
+
+    IF awaited_queue THEN
+      calls_needed := 1;
+    END IF;
+
+    PERFORM public.http_dispatch_post(
+      p_target := queue_name,
+      p_url := url,
+      p_headers := headers,
+      p_body := pg_catalog.jsonb_build_object(
+        'queue_name', queue_name,
+        'batch_size', effective_batch_size,
+        'wait_for_completion', awaited_queue
+      ),
+      p_timeout_ms := request_timeout_ms,
+      p_calls := calls_needed
+    );
+  END IF;
+END;
+$_$;
+
+-- =============================================================================
+-- 4. public.wake_cron_bandwidth_zone_queue(): O(1) EXISTS ready-row probe
+-- =============================================================================
+
+CREATE OR REPLACE FUNCTION public.wake_cron_bandwidth_zone_queue() RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $_$
+DECLARE
+  now_ts timestamptz := pg_catalog.clock_timestamp();
+  queue_size bigint;
+  cron_batch_size integer;
+BEGIN
+  -- Bind clock_timestamp() via a local variable so Postgres bounds the scan on
+  -- q_cron_bandwidth_zone_vt_idx and stops after the first visible message.
+  SELECT CASE
+    WHEN EXISTS (
+      SELECT 1
+      FROM pgmq.q_cron_bandwidth_zone
+      WHERE vt <= now_ts
+    ) THEN 1
+    ELSE 0
+  END
+  INTO queue_size;
+
+  IF queue_size > 0 THEN
+    SELECT batch_size
+    INTO cron_batch_size
+    FROM public.cron_tasks
+    WHERE name = 'zone_bandwidth_queue';
+
+    IF cron_batch_size IS NULL THEN
+      cron_batch_size := 2;
+    END IF;
+
+    PERFORM public.http_dispatch_post(
+      p_target := 'cron_bandwidth_zone',
+      p_url := public.get_db_url() || '/functions/v1/triggers/queue_consumer/sync',
+      p_headers := pg_catalog.jsonb_build_object(
+        'Content-Type', 'application/json',
+        'apisecret', public.get_apikey()
+      ),
+      p_body := pg_catalog.jsonb_build_object(
+        'queue_name', 'cron_bandwidth_zone',
+        'batch_size', cron_batch_size,
+        'wait_for_completion', false
+      ),
+      p_timeout_ms := 8000,
+      p_calls := 1
+    );
+  END IF;
+END;
+$_$;
+
+COMMENT ON FUNCTION public.wake_cron_bandwidth_zone_queue() IS
+'Cron drain for cron_bandwidth_zone: one consumer wakeup per tick '
+'when the queue holds visible messages.';
