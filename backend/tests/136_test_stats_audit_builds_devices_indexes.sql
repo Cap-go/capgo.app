@@ -90,7 +90,8 @@ SELECT ok(
         'idx_stats_app_id_action',
         'idx_stats_app_id_version_name',
         'idx_audit_logs_table_name',
-        'idx_build_requests_org'
+        'idx_build_requests_org',
+        'idx_devices_app_onboarding_signals_updated_at'
       )
   ),
   'strictly superseded prefix indexes are dropped once replacements are valid'

@@ -8,7 +8,13 @@
 -- 5s lock_timeout; on large production tables (> 100,000 estimated rows or
 -- > 16 MiB relation size) they emit a NOTICE and skip so release deploys never
 -- block writes. Superseded prefix indexes are dropped only after their
--- replacement index exists and is valid.
+-- replacement index exists and is valid. The full devices (app_id, updated_at DESC)
+-- index supersedes the partial idx_devices_app_onboarding_signals_updated_at, so the
+-- partial one is dropped the same way to keep device upserts at one index.
+--
+-- The stats and audit_logs builds are opt-in in the ops script
+-- (include_heavy_indexes) and run from apply_heavy_concurrent_indexes.yml, outside the
+-- 30-minute deploy job, so an interrupted build never restarts in a loop.
 
 DO $$
 DECLARE
@@ -134,7 +140,9 @@ BEGIN
       ('idx_stats_app_id_action', 'idx_stats_app_id_action_created_at'),
       ('idx_stats_app_id_version_name', 'idx_stats_app_id_version_name_created_at'),
       ('idx_audit_logs_table_name', 'idx_audit_logs_table_record_created_at'),
-      ('idx_build_requests_org', 'idx_build_requests_owner_org_created_at')
+      ('idx_build_requests_org', 'idx_build_requests_owner_org_created_at'),
+      -- Same keys as the full index, which covers every row of the partial one.
+      ('idx_devices_app_onboarding_signals_updated_at', 'idx_devices_app_id_updated_at')
     ) AS pairs(old_idx, replacement_idx)
   LOOP
     IF EXISTS (

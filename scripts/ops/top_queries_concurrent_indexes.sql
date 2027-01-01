@@ -14,6 +14,16 @@
 -- Run each statement individually (NOT wrapped in a transaction) via psql:
 --   PGSSLROOTCERT=system psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql
 --
+-- Heavy builds on public.stats and public.audit_logs (from
+-- 20270101030500_stats_audit_builds_devices_indexes.sql) can outlast the 30-minute deploy job.
+-- A killed build leaves an INVALID index that the next run drops and restarts, so a build longer
+-- than the job budget would never finish. They are therefore skipped by default and built only
+-- when include_heavy_indexes is set, by the long-running apply_heavy_concurrent_indexes.yml
+-- workflow (or manually):
+--   PGSSLROOTCERT=system psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -v include_heavy_indexes=1 -f scripts/ops/top_queries_concurrent_indexes.sql
+-- Each heavy index is independent: a valid one is never rebuilt, only an INVALID leftover of the
+-- same name is dropped, and the largest table (stats) is built last.
+--
 -- Only missing or invalid indexes are built, so steady-state deploys take zero table locks.
 -- The original index set below repairs invalid builds by dropping them concurrently.
 -- The upload index instead stops for coordinated recovery (see below). A 90s
@@ -22,6 +32,11 @@
 
 SET statement_timeout = 0;
 SET lock_timeout = '90s';
+
+\if :{?include_heavy_indexes}
+\else
+\set include_heavy_indexes false
+\endif
 
 DO $$
 BEGIN
@@ -45,10 +60,6 @@ WHERE n.nspname = 'public'
     'idx_version_meta_late_recorded',
     'idx_channel_devices_normalized_device_id_app',
     'idx_channel_devices_app_normalized_device_id',
-    'idx_stats_app_id_action_created_at',
-    'idx_stats_app_id_version_name_created_at',
-    'idx_audit_logs_table_record_created_at',
-    'idx_audit_logs_org_table_operation_created_at',
     'idx_build_requests_owner_org_created_at',
     'idx_devices_app_id_updated_at',
     'idx_version_usage_app_version_time',
@@ -75,40 +86,32 @@ FROM (
     -- Queries #2 & #3: covering index for delta_gc_unreferenced_paths (Index-Only Scan).
     (2, 'delta_files_path_key_cover_idx',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS delta_files_path_key_cover_idx ON public.delta_files USING btree (path_key) INCLUDE (id, app_id);'),
-    -- Query #8: partial indexes for O(1) onboarding signal seeks on devices and daily_version.
-    (3, 'idx_devices_app_onboarding_signals_updated_at',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_onboarding_signals_updated_at ON public.devices USING btree (app_id, updated_at DESC) WHERE (install_source IS NOT NULL OR (is_prod IS TRUE AND is_emulator IS NOT TRUE));'),
+    -- Query #8: partial index for O(1) onboarding signal seeks on daily_version. The devices
+    -- partial index with the same keys is superseded by idx_devices_app_id_updated_at (ord 11).
     (4, 'idx_daily_version_app_id_date_installed',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_daily_version_app_id_date_installed ON public.daily_version USING btree (app_id, date) WHERE (install > 0);'),
     -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
     -- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
     (5, 'idx_channel_devices_normalized_device_id_app',
       $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
-    -- Composite time-range indexes for stats, audit_logs, build_requests, and devices.
-    (6, 'idx_stats_app_id_action_created_at',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stats_app_id_action_created_at ON public.stats USING btree (app_id, action, created_at);'),
-    (7, 'idx_stats_app_id_version_name_created_at',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stats_app_id_version_name_created_at ON public.stats USING btree (app_id, version_name, created_at);'),
-    (8, 'idx_audit_logs_table_record_created_at',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_audit_logs_table_record_created_at ON public.audit_logs USING btree (table_name, record_id, created_at DESC);'),
-    (9, 'idx_audit_logs_org_table_operation_created_at',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_audit_logs_org_table_operation_created_at ON public.audit_logs USING btree (org_id, table_name, operation, created_at DESC);'),
-    (10, 'idx_build_requests_owner_org_created_at',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_build_requests_owner_org_created_at ON public.build_requests USING btree (owner_org, created_at DESC);'),
-    (11, 'idx_devices_app_id_updated_at',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_id_updated_at ON public.devices USING btree (app_id, updated_at DESC);'),
     -- Release live series query (get_release_live_series.sql) on version_usage.
-    (12, 'idx_version_usage_app_version_time',
+    (6, 'idx_version_usage_app_version_time',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_app_version_time ON public.version_usage USING btree (app_id, version_name, "timestamp");'),
     -- Default read_version_usage (p_channel_id IS NULL, called by cron_stat_app).
-    (13, 'idx_version_usage_app_time_version',
+    (7, 'idx_version_usage_app_time_version',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_app_time_version ON public.version_usage USING btree (app_id, "timestamp", version_name);'),
     -- 1-minute window health scan in get_update_stats().
-    (14, 'idx_version_usage_timestamp',
+    (8, 'idx_version_usage_timestamp',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_timestamp ON public.version_usage USING btree ("timestamp");'),
     -- Per-app bandwidth rollups (read_bandwidth_usage) and 30-day active-app scans (process_cron_stats_jobs).
-    (15, 'idx_bandwidth_usage_app_time',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");')
+    (9, 'idx_bandwidth_usage_app_time',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");'),
+    -- 20270101030500_stats_audit_builds_devices_indexes.sql (light tables only; see heavy section).
+    (10, 'idx_build_requests_owner_org_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_build_requests_owner_org_created_at ON public.build_requests USING btree (owner_org, created_at DESC);'),
+    -- Full (app_id, updated_at DESC) index; supersedes the partial onboarding-signals index (cleanup below).
+    (11, 'idx_devices_app_id_updated_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_id_updated_at ON public.devices USING btree (app_id, updated_at DESC);')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
@@ -121,6 +124,54 @@ WHERE NOT EXISTS (
 )
 ORDER BY items.ord
 \gexec
+
+-- Heavy builds (opt-in, see header). Each statement is independent and resumable: valid
+-- indexes are skipped, only INVALID leftovers of these exact names are dropped, and the
+-- builds run smallest table first so completed ones survive an interrupted run.
+\if :include_heavy_indexes
+SET client_connection_check_interval = '5s';
+
+SELECT pg_catalog.format('DROP INDEX CONCURRENTLY public.%I;', c.relname)
+FROM pg_catalog.pg_index AS i
+JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
+JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND NOT i.indisvalid
+  AND c.relname IN (
+    'idx_audit_logs_table_record_created_at',
+    'idx_audit_logs_org_table_operation_created_at',
+    'idx_stats_app_id_action_created_at',
+    'idx_stats_app_id_version_name_created_at'
+  )
+ORDER BY c.relname
+\gexec
+
+SELECT items.sql_stmt
+FROM (
+  VALUES
+    (100, 'idx_audit_logs_table_record_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_audit_logs_table_record_created_at ON public.audit_logs USING btree (table_name, record_id, created_at DESC);'),
+    (101, 'idx_audit_logs_org_table_operation_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_audit_logs_org_table_operation_created_at ON public.audit_logs USING btree (org_id, table_name, operation, created_at DESC);'),
+    (102, 'idx_stats_app_id_action_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stats_app_id_action_created_at ON public.stats USING btree (app_id, action, created_at);'),
+    (103, 'idx_stats_app_id_version_name_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stats_app_id_version_name_created_at ON public.stats USING btree (app_id, version_name, created_at);')
+) AS items(ord, index_name, sql_stmt)
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM pg_catalog.pg_index AS i
+  JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
+  JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relname = items.index_name
+    AND i.indisvalid
+)
+ORDER BY items.ord
+\gexec
+
+RESET client_connection_check_interval;
+\endif
 
 -- Guarded ANALYZE: keep the outer guard catalog-only so completed rollouts take zero locks
 -- on public.channel_devices. Only when the expression index is valid and missing pg_stats
@@ -153,7 +204,8 @@ FROM (
     ('idx_stats_app_id_action', 'idx_stats_app_id_action_created_at'),
     ('idx_stats_app_id_version_name', 'idx_stats_app_id_version_name_created_at'),
     ('idx_audit_logs_table_name', 'idx_audit_logs_table_record_created_at'),
-    ('idx_build_requests_org', 'idx_build_requests_owner_org_created_at')
+    ('idx_build_requests_org', 'idx_build_requests_owner_org_created_at'),
+    ('idx_devices_app_onboarding_signals_updated_at', 'idx_devices_app_id_updated_at')
 ) AS pairs(old_idx, cover_idx)
 WHERE EXISTS (
   SELECT 1

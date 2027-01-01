@@ -111,7 +111,8 @@ SELECT ok(
   AND EXISTS (
     SELECT 1 FROM pg_catalog.pg_index i
     JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-    WHERE c.relname = 'idx_devices_app_onboarding_signals_updated_at' AND i.indisvalid
+    -- Superseded by the full idx_devices_app_id_updated_at (same keys) in 20270101030500.
+    WHERE c.relname IN ('idx_devices_app_onboarding_signals_updated_at', 'idx_devices_app_id_updated_at') AND i.indisvalid
   )
   AND EXISTS (
     SELECT 1 FROM pg_catalog.pg_index i

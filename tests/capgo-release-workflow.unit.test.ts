@@ -23,6 +23,7 @@ interface WorkflowJob {
   needs?: string[] | string
   permissions?: Record<string, string>
   steps?: WorkflowStep[]
+  'timeout-minutes'?: number
 }
 
 interface WorkflowDefinition {
@@ -40,6 +41,7 @@ const workflowPaths = {
   ios: new URL('../.github/workflows/build_mobile_ios.yml', import.meta.url),
   android: new URL('../.github/workflows/build_mobile_android.yml', import.meta.url),
   schemaSync: new URL('../.github/workflows/sync_schema_types.yml', import.meta.url),
+  heavyIndexes: new URL('../.github/workflows/apply_heavy_concurrent_indexes.yml', import.meta.url),
 }
 
 async function readWorkflow(path: URL): Promise<string> {
@@ -445,6 +447,46 @@ describe('native-aware Capgo release workflow', () => {
     expect(executable).toContain('Follow coordinated recovery')
     expect(block.slice(create)).toContain('RESET max_parallel_maintenance_workers')
     expect(block.slice(create)).toContain('RESET client_connection_check_interval')
+  })
+
+  it.concurrent('keeps heavy stats/audit_logs index builds out of the 30-minute deploy job', async () => {
+    const sql = await readFile(new URL('../scripts/ops/top_queries_concurrent_indexes.sql', import.meta.url), 'utf8')
+    const heavyNames = [
+      'idx_audit_logs_table_record_created_at',
+      'idx_audit_logs_org_table_operation_created_at',
+      'idx_stats_app_id_action_created_at',
+      'idx_stats_app_id_version_name_created_at',
+    ]
+    const executable = sql.replace(/^--.*$/gm, '')
+    const heavyStart = executable.indexOf('\\if :include_heavy_indexes')
+    const heavyEnd = executable.indexOf('\\endif', heavyStart)
+    expect(executable.indexOf('\\if :{?include_heavy_indexes}')).toBeGreaterThan(-1)
+    expect(heavyStart).toBeGreaterThan(executable.indexOf('pg_try_advisory_lock'))
+    const outside = executable.slice(0, heavyStart) + executable.slice(heavyEnd)
+    const heavy = executable.slice(heavyStart, heavyEnd)
+    for (const name of heavyNames) {
+      // Built and repaired only in the opt-in section; outside it they only gate cleanup.
+      expect(heavy).toContain(`CREATE INDEX CONCURRENTLY IF NOT EXISTS ${name} `)
+      expect(outside).not.toContain(`CREATE INDEX CONCURRENTLY IF NOT EXISTS ${name} `)
+    }
+    // stats is the largest table, so its builds run last.
+    expect(heavy.indexOf('ON public.stats')).toBeGreaterThan(heavy.lastIndexOf('ON public.audit_logs'))
+    // The partial devices index is superseded, never rebuilt.
+    expect(executable).not.toContain('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_onboarding_signals_updated_at')
+    expect(executable).toContain("('idx_devices_app_onboarding_signals_updated_at', 'idx_devices_app_id_updated_at')")
+
+    const deploy = parseWorkflow(await readWorkflow(workflowPaths.deploy))
+    const deployRun = deploy.jobs?.apply_concurrent_indexes?.steps?.find(step => step.id === 'indexes')?.run ?? ''
+    expect(deployRun).not.toContain('include_heavy_indexes')
+
+    const workflow = parseWorkflow(await readWorkflow(workflowPaths.heavyIndexes))
+    const job = workflow.jobs?.apply_heavy_concurrent_indexes
+    expect(workflow.concurrency).toEqual({ 'group': 'heavy-concurrent-indexes-production', 'cancel-in-progress': false })
+    expect(Number(job?.['timeout-minutes'])).toBeGreaterThan(30)
+    expect(job?.permissions).toEqual({ contents: 'read' })
+    const run = job?.steps?.find(step => step.id === 'indexes')?.run ?? ''
+    expect(run).toContain('psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -v include_heavy_indexes=1 -f scripts/ops/top_queries_concurrent_indexes.sql')
+    expect(job?.steps?.find(step => step.id === 'target')?.run).toContain('bun scripts/resolve-deploy-tag.ts --latest')
   })
 
   it.concurrent('refreshes schema after successful index DDL or a successful maintenance retry', async () => {
