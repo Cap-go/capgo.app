@@ -75,7 +75,7 @@ export async function withSignInReads(finishSignIn: () => Promise<unknown>) {
   if (session && !session.user.factors?.length) {
     const main = useMainStore()
     if (!main.auth)
-      signInReads = { token: session.access_token, startedAt: Date.now(), reads: startEarlyReads(capgo, main, session.user) }
+      signInReads = { token: session.access_token, startedAt: Date.now(), reads: startEarlyReads(capgo, main, session.user, false) }
     startSignInSsoCheck(session)
   }
   try {
