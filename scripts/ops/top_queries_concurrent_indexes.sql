@@ -2,6 +2,7 @@
 -- 20261225120000_optimize_top_postgres_queries.sql,
 -- 20261229171500_fix_channel_devices_normalized_index.sql,
 -- 20261231001000_delta_unfinished_upload_index.sql,
+-- 20270101083000_optimize_get_orgs_v7.sql,
 -- 20270101030700_cron_stat_org_and_preview_ilike.sql,
 -- 20270101082000_index_deleted_account_email_and_stable_is_not_deleted.sql,
 -- 20270101070000_pgmq_cleanup_and_bounded_waker.sql,
@@ -50,6 +51,8 @@ WHERE n.nspname = 'public'
     'idx_app_stats_refresh_state_pending',
     'idx_apps_lower_app_id',
     'idx_org_stats_refresh_state_pending',
+    'idx_stripe_info_active_paying_anchor_end',
+    'idx_orgs_id_cover_customer_id',
     'idx_deleted_account_email',
     'idx_version_usage_app_version_time',
     'idx_version_usage_app_time_version',
@@ -121,6 +124,11 @@ FROM (
     -- Per-app bandwidth rollups (read_bandwidth_usage) and 30-day active-app scans (process_cron_stats_jobs).
     (12, 'idx_bandwidth_usage_app_time',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");'),
+    -- get_orgs_v7: partial covering indexes for active paying stripe_info and orgs id -> customer_id rank lookup.
+    (14, 'idx_stripe_info_active_paying_anchor_end',
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stripe_info_active_paying_anchor_end ON public.stripe_info USING btree (subscription_anchor_end) INCLUDE (customer_id, canceled_at) WHERE (status = 'succeeded');$idx$),
+    (15, 'idx_orgs_id_cover_customer_id',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orgs_id_cover_customer_id ON public.orgs USING btree (id) INCLUDE (customer_id) WHERE (customer_id IS NOT NULL);'),
     -- Index for public.is_not_deleted(email_check) RLS/auth probes and restore_deleted_account() deletes.
     (13, 'idx_deleted_account_email',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deleted_account_email ON public.deleted_account USING btree (email);')
