@@ -3,7 +3,7 @@
 -- 20261229171500_fix_channel_devices_normalized_index.sql,
 -- 20261231001000_delta_unfinished_upload_index.sql,
 -- 20270101030700_cron_stat_org_and_preview_ilike.sql,
--- 20270101080000_index_webhook_deliveries_and_deploy_history.sql,
+-- 20270101084000_index_webhook_deliveries_and_deploy_history.sql,
 -- 20270101070000_pgmq_cleanup_and_bounded_waker.sql,
 -- 20261230073000_index_version_and_bandwidth_usage.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
@@ -235,7 +235,7 @@ FROM (
     ('delta_files_entry_key_idx', 'delta_files_entry_key_cover_idx'),
     ('delta_files_path_key_idx', 'delta_files_path_key_cover_idx'),
     ('idx_channel_devices_app_normalized_device_id', 'idx_channel_devices_normalized_device_id_app'),
-    -- 20270101080000_index_webhook_deliveries_and_deploy_history.sql: leading-prefix duplicates.
+    -- 20270101084000_index_webhook_deliveries_and_deploy_history.sql: leading-prefix duplicates.
     ('webhook_deliveries_webhook_id_idx', 'idx_webhook_deliveries_webhook_created_at'),
     ('deploy_history_app_id_idx', 'idx_deploy_history_app_deployed_at_id'),
     ('deploy_history_channel_app_idx', 'idx_deploy_history_channel_app_created_at_id')
