@@ -125,9 +125,9 @@ FROM (
     (12, 'idx_bandwidth_usage_app_time',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");'),
     -- get_orgs_v7: partial covering indexes for active paying stripe_info and orgs id -> customer_id rank lookup.
-    (13, 'idx_stripe_info_active_paying_anchor_end',
+    (14, 'idx_stripe_info_active_paying_anchor_end',
       $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stripe_info_active_paying_anchor_end ON public.stripe_info USING btree (subscription_anchor_end) INCLUDE (customer_id, canceled_at) WHERE (status = 'succeeded');$idx$),
-    (14, 'idx_orgs_id_cover_customer_id',
+    (15, 'idx_orgs_id_cover_customer_id',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orgs_id_cover_customer_id ON public.orgs USING btree (id) INCLUDE (customer_id) WHERE (customer_id IS NOT NULL);')
     -- Index for public.is_not_deleted(email_check) RLS/auth probes and restore_deleted_account() deletes.
     (13, 'idx_deleted_account_email',
