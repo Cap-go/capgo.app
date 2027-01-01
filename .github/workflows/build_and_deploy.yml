@@ -632,6 +632,29 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 
+  # Read-only: fails the run when plugin hosts stop routing /files to the files Worker.
+  smoke_files_routing:
+    needs: [changes, deploy_snippets]
+    # !cancelled() is needed: upstream deploy jobs are often skipped, which would skip this job too.
+    if: ${{ !cancelled() && needs.deploy_snippets.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Smoke test files routing
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.changes.outputs.deploy_sha }}
+          fetch-depth: 1
+      - name: Setup bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Check /files routing on production plugin hosts
+        run: bun scripts/smoke-files-routing.ts
+
   deploy_native_ios:
     needs: [changes, supabase_deploy, deploy_webapp]
     if: ${{ always() && needs.changes.result == 'success' && (needs.supabase_deploy.result == 'success' || needs.supabase_deploy.result == 'skipped') && needs.deploy_webapp.result == 'success' && needs.deploy_webapp.outputs.native_build_needed == 'true' }}

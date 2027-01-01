@@ -3,6 +3,8 @@ import process from 'node:process'
 import { promisify, stripVTControlCharacters } from 'node:util'
 
 const exec = promisify(execFile)
+const commandLimits = { timeout: 30000, maxBuffer: 2 * 1024 * 1024 }
+
 export interface ReleaseContext {
   source: 'local' | 'github'
   commits: string
@@ -26,8 +28,23 @@ export function boundContext(source: ReleaseContext['source'], commits: string, 
 }
 
 async function command(file: string, args: string[], cwd: string) {
-  const { stdout } = await exec(file, args, { cwd, encoding: 'utf8', timeout: 30000, maxBuffer: 2 * 1024 * 1024 })
+  const { stdout } = await exec(file, args, { cwd, encoding: 'utf8', ...commandLimits })
   return stdout.trim()
+}
+
+function githubApi(route: string, cwd: string) {
+  return exec('gh', ['api', route], { cwd, encoding: 'utf8', ...commandLimits, killSignal: 'SIGKILL' })
+}
+
+async function githubComparison(route: string, cwd: string) {
+  const compare = JSON.parse((await githubApi(route, cwd)).stdout.trim()) as {
+    total_commits: number
+    commits: { commit: { message: string } }[]
+    files: { filename: string, status: string, additions: number, deletions: number }[]
+  }
+  if (!Array.isArray(compare.commits) || !Array.isArray(compare.files))
+    throw new Error('GitHub returned incomplete comparison data')
+  return compare
 }
 
 export async function collectReleaseContext(options: { repo?: string, since?: string, ref?: string }, cwd = process.cwd()): Promise<ReleaseContext> {
@@ -35,14 +52,17 @@ export async function collectReleaseContext(options: { repo?: string, since?: st
     if (!/^[\w.-]+\/[\w.-]+$/.test(options.repo) || !options.since || !options.ref)
       throw new Error('GitHub history requires --repo owner/repo, --since <ref>, and --ref <ref>')
     const route = `repos/${options.repo}/compare/${encodeURIComponent(options.since)}...${encodeURIComponent(options.ref)}`
-    const compare = JSON.parse(await command('gh', ['api', route], cwd)) as {
-      total_commits: number
-      commits: { commit: { message: string } }[]
-      files: { filename: string, status: string, additions: number, deletions: number }[]
-    }
-    if (!Array.isArray(compare.commits) || !Array.isArray(compare.files))
-      throw new Error('GitHub returned incomplete comparison data')
-    const tags = JSON.parse(await command('gh', ['api', `repos/${options.repo}/tags?per_page=50`], cwd)) as { name: string }[]
+    const tagsRequest = githubApi(`repos/${options.repo}/tags?per_page=50`, cwd)
+    // Observe early tag failures immediately, but keep comparison errors first.
+    const pendingTags = Promise.allSettled([tagsRequest])
+    const compare = await githubComparison(route, cwd).catch((error) => {
+      tagsRequest.child.kill('SIGKILL')
+      throw error
+    })
+    const [result] = await pendingTags
+    if (result.status === 'rejected')
+      throw result.reason
+    const tags = JSON.parse(result.value.stdout.trim()) as { name: string }[]
     return boundContext('github', compare.commits.slice(0, 100).map(c => c.commit.message.split('\n')[0]).join('\n'), compare.files.slice(0, 200).map(f => `${f.status} ${f.filename} +${f.additions} -${f.deletions}`).join('\n'), tags.map(t => t.name).join('\n'), compare.total_commits > 100 || compare.files.length >= 200 || tags.length >= 50)
   }
 

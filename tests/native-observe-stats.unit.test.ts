@@ -16,6 +16,7 @@ describe('native observe stats helpers', () => {
     expect(nativeObserveStatsTestUtils.normalizeNativeObserveView(undefined)).toBe('global')
     expect(nativeObserveStatsTestUtils.normalizeNativeObserveView('global')).toBe('global')
     expect(nativeObserveStatsTestUtils.normalizeNativeObserveView('plugins')).toBe('plugins')
+    expect(nativeObserveStatsTestUtils.normalizeNativeObserveView('issues')).toBe('issues')
     expect(nativeObserveStatsTestUtils.normalizeNativeObserveView('unknown')).toBeNull()
   })
 
