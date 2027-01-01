@@ -370,6 +370,18 @@ AND EXISTS (
 ORDER BY pairs.old_idx
 \gexec
 
+-- Guarded drop of dead indexes with no replacement (zero table lock on steady-state deploys).
+SELECT 'DROP INDEX CONCURRENTLY IF EXISTS public.app_onboarding_refresh_schedule_idx;'
+WHERE EXISTS (
+  SELECT 1
+  FROM pg_catalog.pg_class AS c
+  JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relkind = 'i'
+    AND c.relname = 'app_onboarding_refresh_schedule_idx'
+)
+\gexec
+
 -- Keep this build separate from the other maintenance budgets. A serial
 -- build limits worker fan-out, not total bytes or IOPS. The table is still
 -- scanned twice. Build only if missing. Never drop or replace an existing
@@ -426,18 +438,5 @@ BEGIN
   END IF;
 END
 $$;
-
--- Guarded drop of dead indexes with no replacement (zero table lock on steady-state deploys).
-SELECT 'DROP INDEX CONCURRENTLY IF EXISTS public.app_onboarding_refresh_schedule_idx;'
-WHERE EXISTS (
-  SELECT 1
-  FROM pg_catalog.pg_class AS c
-  JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
-  WHERE n.nspname = 'public'
-    AND c.relkind = 'i'
-    AND c.relname = 'app_onboarding_refresh_schedule_idx'
-)
-\gexec
-
 
 SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('capgo:top_queries_concurrent_indexes', 0));
