@@ -1,3 +1,4 @@
+import { Hono } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
@@ -39,6 +40,8 @@ vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
 
 vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: cloudlogMock,
+  cloudlogErr: vi.fn(),
+  serializeError: vi.fn(),
 }))
 
 vi.mock('../backend/functions/_backend/utils/notifications.ts', () => ({
@@ -493,18 +496,39 @@ describe('sendNotifToOrgMembersOnce', () => {
         failedChunks: 1,
         failedEvents: 2,
         retryable: true,
+        rejection: 'HTTP 429',
       })
       return false
     })
 
-    await expect(sendEmailBatchToOrgMembers(
-      createContext(),
-      'user:weekly_stats',
-      'weekly_stats',
-      [{ orgId: ORG_ID, eventData: { app_id: 'app.a1' } }],
-      undefined,
-      { requireCompleteRecipients: true, retryOnExplicitRejection: true },
-    )).rejects.toThrow('Bento batch delivery rejected before acceptance')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
+    const app = new Hono()
+    app.onError(onError('cron_email'))
+    app.post('/triggers/cron_email', async (c) => {
+      await sendEmailBatchToOrgMembers(
+        c,
+        'user:weekly_stats',
+        'weekly_stats',
+        [{ orgId: ORG_ID, eventData: { app_id: 'app.a1' } }],
+        undefined,
+        { requireCompleteRecipients: true, retryOnExplicitRejection: true },
+      )
+      return c.json({ status: 'ok' })
+    })
+    const response = await app.request('/triggers/cron_email', {
+      method: 'POST',
+      headers: {
+        'x-capgo-queue-name': 'cron_email',
+        'x-capgo-queue-read-count': '1',
+        'x-capgo-queue-max-reads': '5',
+      },
+    })
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({
+      error: 'bento_batch_rejected',
+      message: 'Bento batch delivery rejected before acceptance for user:weekly_stats (HTTP 429)',
+      moreInfo: {},
+    })
 
     trackBentoEventBatchMock.mockImplementationOnce(async (_c, _events, _signal, options) => {
       options?.onOutcome?.({
