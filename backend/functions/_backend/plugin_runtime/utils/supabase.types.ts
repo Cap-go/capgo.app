@@ -1542,18 +1542,21 @@ export type Database = {
       delta_gc_unsettled_deletes: {
         Row: {
           app_id: string
+          backup_id: string | null
           checks: number
           path: string
           recorded_at: string
         }
         Insert: {
           app_id: string
+          backup_id?: string | null
           checks?: number
           path: string
           recorded_at?: string
         }
         Update: {
           app_id?: string
+          backup_id?: string | null
           checks?: number
           path?: string
           recorded_at?: string
