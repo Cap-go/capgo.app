@@ -143,11 +143,11 @@ FROM (
     (12, 'idx_bandwidth_usage_app_time',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");'),
     -- 20270101090000_stats_audit_builds_devices_indexes.sql (light tables only; see heavy section).
-    (13, 'idx_build_requests_owner_org_created_at',
+    (14, 'idx_build_requests_owner_org_created_at',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_build_requests_owner_org_created_at ON public.build_requests USING btree (owner_org, created_at DESC);'),
     -- Full (app_id, updated_at DESC) index for unfiltered device recency scans. The partial
     -- idx_devices_app_onboarding_signals_updated_at (ord 3) is kept: onboarding lookups need it.
-    (14, 'idx_devices_app_id_updated_at',
+    (15, 'idx_devices_app_id_updated_at',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_id_updated_at ON public.devices USING btree (app_id, updated_at DESC);')
     -- Index for public.is_not_deleted(email_check) RLS/auth probes and restore_deleted_account() deletes.
     (13, 'idx_deleted_account_email',
