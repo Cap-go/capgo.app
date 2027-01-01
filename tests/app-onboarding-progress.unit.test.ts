@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { APP_ONBOARDING_OTA_V1_STEP_IDS, parseAppOnboarding } from '../src/services/appOnboarding.ts'
 import { BUILDER_STEP_IDS } from '../src/services/builderOnboardingChecklist.ts'
 import {
+  APP_ONBOARDING_STAGES,
   buildGettingStartedSteps,
   getAppOnboardingFeature,
   gettingStartedProgress,
@@ -430,5 +431,57 @@ describe('getting started dismiss storage', () => {
 
   it.concurrent('uses a per-app store-release key', () => {
     expect(storeReleaseValidatedKey('user-1', 'com.demo.app')).toBe('capgo.gettingStarted.storeRelease.user-1.com.demo.app')
+  })
+
+  it.concurrent('validates all onboarding stages via O(1) lookup and rejects non-stage inputs', () => {
+    for (const stage of APP_ONBOARDING_STAGES)
+      expect(parseAppOnboardingStage(stage)).toBe(stage)
+
+    for (const invalid of ['', 'unknown', 'toString', '__proto__', 'constructor', null, undefined, 42, {}, []])
+      expect(parseAppOnboardingStage(invalid)).toBeNull()
+  })
+
+  it.concurrent('parses onboarding ledger only once inside shouldShowGettingStartedNav and shouldSkipOnboardingResume', () => {
+    const createCountedOnboarding = (todoListVersion: number, otaSucceeded: boolean) => {
+      let featureReads = 0
+      const featuresValue = otaSucceeded
+        ? { ota: { succeeded_at: '2026-09-01T00:00:00.000Z', stage: 'store_live' } }
+        : { cli_install: { succeeded_at: '2026-09-01T00:00:00.000Z', stage: 'testflight' } }
+      const onboarding: Record<string, unknown> = {
+        setup: {
+          todo_list_version: todoListVersion,
+          ...(todoListVersion === 4 ? { ota_todo_list_version: '1', paths: ['ota'] } : {}),
+          steps: todoListVersion === 4
+            ? { ota: { test_update: { status: 'pending' } } }
+            : { test_update: { status: 'pending' } },
+        },
+      }
+      Object.defineProperty(onboarding, 'features', {
+        enumerable: true,
+        get() {
+          featureReads += 1
+          return featuresValue
+        },
+      })
+      return { onboarding, getFeatureReads: () => featureReads }
+    }
+
+    for (const version of [3, 4]) {
+      const navCase = createCountedOnboarding(version, false)
+      expect(shouldShowGettingStartedNav(navCase.onboarding)).toBe(true)
+      expect(navCase.getFeatureReads()).toBe(1)
+
+      const resumeCase = createCountedOnboarding(version, true)
+      expect(shouldSkipOnboardingResume(resumeCase.onboarding)).toBe(true)
+      expect(resumeCase.getFeatureReads()).toBe(1)
+    }
+
+    // withUsageProvenSteps produces identical results with or without a pre-parsed ledger.
+    const raw = { features: { ota: { succeeded_at: '2026-09-01T00:00:00.000Z' } } }
+    const checklist = parseAppOnboarding({
+      setup: { todo_list_version: 4, ota_todo_list_version: '1', steps: { ota: { add_channel: { status: 'skipped' } } } },
+    })
+    expect(withUsageProvenSteps(checklist, raw, parseAppOnboardingLedger(raw)))
+      .toEqual(withUsageProvenSteps(checklist, raw))
   })
 })
