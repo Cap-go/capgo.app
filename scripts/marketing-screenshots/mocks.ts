@@ -91,6 +91,11 @@ function edgeResponse(path: string, url: URL, body: any): unknown {
     return { apps: [] }
   if (path === '/private/stripe_past_due')
     return { past_due: false, invoice: null }
+  // The real endpoints answer with today's npm releases, so the images would change with each one.
+  if (path === '/private/changelog/plugins')
+    return fx.changelogPlugins()
+  if (path === '/private/changelog/dependency')
+    return fx.changelogDependency(url.searchParams.get('package') ?? '')
   if (path.startsWith('/statistics/org/'))
     return { global: [], byApp: [] }
   if (path === '/private/events')
@@ -100,7 +105,7 @@ function edgeResponse(path: string, url: URL, body: any): unknown {
   if (path === '/private/stats/insights')
     return fx.insights(days, body.versionName)
   if (path === '/private/stats')
-    return body.devicesId?.length ? fx.deployments(body.devicesId[0]) : fx.logs(body.rangeEnd)
+    return body.devicesId?.length ? fx.deployments(body.devicesId[0]) : fx.logs()
   if (path === '/private/devices')
     return fx.devices(body)
   if (path === '/private/release_live')
@@ -182,10 +187,13 @@ export async function installMocks(page: Page) {
   }
   // Present a hardened org (2FA, password policy) without gating the seed login.
   const hardenOrg = (org: any) => ({ ...org, enforcing_2fa: true, enforce_hashed_api_keys: true, password_policy_config: PASSWORD_POLICY })
+  const keepInDemoTime = (row: any) => Date.parse(row.updated_at) > fx.NOW ? { ...row, updated_at: new Date(fx.NOW).toISOString() } : row
   const patchRows: Record<string, (data: any) => any> = {
     get_orgs_v7: data => Array.isArray(data)
       ? data.map((org: any) => org.gid === ORG_ID ? { ...hardenOrg(org), '2fa_has_access': true, 'password_has_access': true } : org)
       : data,
+    // A video step that saves a channel stamps it with the real time of the database.
+    channels: data => Array.isArray(data) ? data.map(keepInDemoTime) : data && keepInDemoTime(data),
     orgs: data => Array.isArray(data) ? data.map(hardenOrg) : data && hardenOrg(data),
   }
 

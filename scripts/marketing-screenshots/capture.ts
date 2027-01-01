@@ -10,9 +10,10 @@
  * Env:
  *   BASE_URL     frontend URL (default http://localhost:5173)
  *   DB_URL       local Postgres, set by `db:with-env`; seeding is skipped without it
- *   WEBSITE_DIR  website repo root; webp files are written to apps/web/public/landing-demos
+ *   WEBSITE_DIR  website repo root; files that look different are replaced in apps/web/public/landing-demos
  *   OUT_DIR      raw png + webp output (default .context/marketing-screenshots)
  *
+ * Every page runs at the fixed time in clock.ts, so the images only change when the UI does.
  * Seeds fake demo data into the LOCAL stack only and refuses any non-local database.
  */
 import { runSqlScript } from '../run-sql-script.ts'
@@ -26,14 +27,16 @@ import { dirname, resolve } from 'node:path'
 import process from 'node:process'
 import { chromium } from '@playwright/test'
 import { Client } from '../../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { demoSeedSql, freezeDemoClock, installDemoClock } from './clock'
 import { installMocks, maskIdentities } from './mocks'
+import { publishImage, publishVideo } from './publish-files'
 import { shots } from './shots'
 import { CURSOR_SCRIPT, videoFlows } from './videos'
 
 const repoRoot = resolve(import.meta.dir, '../..')
 const baseUrl = (process.env.BASE_URL ?? 'http://localhost:5173').replace(/\/$/, '')
 const outDir = resolve(process.env.OUT_DIR ?? resolve(repoRoot, '.context/marketing-screenshots'))
-const websiteDir = process.env.WEBSITE_DIR ? resolve(process.env.WEBSITE_DIR) : null
+const websiteDir = process.env.WEBSITE_DIR ? resolve(process.env.WEBSITE_DIR, 'apps/web/public/landing-demos') : null
 const filters = process.argv.slice(2).filter(arg => !arg.startsWith('--'))
 const skipSeed = process.argv.includes('--no-seed')
 const withVideos = process.argv.includes('--videos')
@@ -58,7 +61,7 @@ async function seed() {
   const client = new Client({ connectionString: dbUrl })
   await client.connect()
   try {
-    await runSqlScript(client, readFileSync(resolve(import.meta.dir, 'seed.sql'), 'utf8'))
+    await runSqlScript(client, demoSeedSql())
     console.log('Seeded demo data.')
   }
   finally {
@@ -72,6 +75,26 @@ async function settle(page: Page, waitMs: number) {
   await page.waitForTimeout(waitMs)
   // Re-apply: some pages mount their chrome after the first paint.
   await page.addStyleTag({ content: HIDE_CHROME_CSS }).catch(() => {})
+}
+
+/** Screenshot once the page stopped moving: fonts loaded, clock stopped, two captures in a row identical. */
+async function captureStill(page: Page) {
+  await page.evaluate(() => document.fonts.ready)
+  await freezeDemoClock(page)
+  let previous: Buffer | null = null
+  for (let attempt = 0; attempt < 20; attempt++) {
+    // Inside the loop: a component that rendered again shows the seed identities again.
+    await maskIdentities(page)
+    // The breadcrumb scrolls to its end before the web font changes its width: scroll it again.
+    await page.evaluate(() => document.querySelectorAll('nav').forEach((nav) => { nav.scrollLeft = nav.scrollWidth }))
+    const png = await page.screenshot({ animations: 'disabled', caret: 'hide' })
+    if (previous?.equals(png))
+      return png
+    previous = png
+    await page.waitForTimeout(500)
+  }
+  console.warn(`[marketing-screenshots] ${page.url()} never stopped changing, using the last capture`)
+  return previous!
 }
 
 async function login(page: Page) {
@@ -109,13 +132,17 @@ async function encodeWebp(browser: Browser, png: Buffer, exp: NonNullable<Shot['
 }
 
 function writeOutput(file: string, data: Buffer) {
-  const targets = [resolve(outDir, 'webp', file)]
-  if (websiteDir)
-    targets.push(resolve(websiteDir, 'apps/web/public/landing-demos', file))
-  for (const target of targets) {
-    mkdirSync(dirname(target), { recursive: true })
-    writeFileSync(target, data)
-  }
+  const target = resolve(outDir, 'webp', file)
+  mkdirSync(dirname(target), { recursive: true })
+  writeFileSync(target, data)
+}
+
+const replaced: string[] = []
+
+function report(file: string, reason: string | null) {
+  if (reason)
+    replaced.push(`${file}: ${reason}`)
+  console.log(reason ? `  website: replaced ${file} (${reason})` : `  website: kept ${file} (no visible change)`)
 }
 
 function ffmpeg(args: string[]) {
@@ -135,6 +162,7 @@ async function recordVideo(browser: Browser, storageState: Awaited<ReturnType<Br
     timezoneId: 'UTC',
     recordVideo: { dir: workDir, size: flow.viewport },
   })
+  await installDemoClock(context)
   await context.addInitScript(CURSOR_SCRIPT)
   const page = await context.newPage()
   const recordingStart = Date.now()
@@ -160,9 +188,12 @@ async function recordVideo(browser: Browser, storageState: Awaited<ReturnType<Br
 
   writeOutput(`${flow.file}.mp4`, readFileSync(mp4))
   writeOutput(`${flow.file}.webm`, readFileSync(webm))
-  writeOutput(`${flow.file}-poster.webp`, await encodeWebp(browser, readFileSync(poster), { file: '', width: flow.viewport.width, quality: 0.8 }))
-  rmSync(workDir, { recursive: true, force: true })
+  const posterWebp = await encodeWebp(browser, readFileSync(poster), { file: '', width: flow.viewport.width, quality: 0.8 })
+  writeOutput(`${flow.file}-poster.webp`, posterWebp)
   console.log(`recorded ${flow.name} (${duration.toFixed(1)}s) -> ${flow.file}.{mp4,webm}`)
+  if (websiteDir)
+    report(`${flow.file}.{mp4,webm} and poster`, await publishVideo(resolve(websiteDir, flow.file), { mp4, webm, poster: posterWebp }))
+  rmSync(workDir, { recursive: true, force: true })
 }
 
 async function main() {
@@ -174,7 +205,8 @@ async function main() {
   mkdirSync(resolve(outDir, 'png'), { recursive: true })
 
   const browser = await chromium.launch()
-  const context = await browser.newContext({ deviceScaleFactor: 2, colorScheme: 'dark', locale: 'en-US', timezoneId: 'UTC' })
+  const context = await browser.newContext({ deviceScaleFactor: 2, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' })
+  await installDemoClock(context)
   const page = await context.newPage()
   page.on('pageerror', error => console.warn(`[page error] ${error.message}`))
   await installMocks(page)
@@ -186,13 +218,16 @@ async function main() {
     await page.goto(baseUrl + shot.path)
     await settle(page, 4000)
     await shot.prepare?.(page)
-    await maskIdentities(page)
-    const png = await page.screenshot()
+    const png = await captureStill(page)
     writeFileSync(resolve(outDir, 'png', `${shot.name}.png`), png)
 
-    for (const exp of shot.exports ?? [])
-      writeOutput(exp.file, await encodeWebp(browser, png, exp))
-    console.log(`captured ${shot.name}${shot.exports?.length ? ` -> ${shot.exports.map(exp => exp.file).join(', ')}` : ''}`)
+    console.log(`captured ${shot.name}`)
+    for (const exp of shot.exports ?? []) {
+      const webp = await encodeWebp(browser, png, exp)
+      writeOutput(exp.file, webp)
+      if (websiteDir)
+        report(exp.file, await publishImage(resolve(websiteDir, exp.file), webp))
+    }
   }
 
   // Videos run with --videos, or when a filter names them (e.g. `video-`); other filters still apply.
@@ -205,7 +240,9 @@ async function main() {
   }
 
   await browser.close()
-  console.log(`Done. Raw captures in ${resolve(outDir, 'png')}${websiteDir ? `, webp written to ${websiteDir}` : ''}.`)
+  console.log(`Done. Raw captures in ${resolve(outDir, 'png')}.`)
+  if (websiteDir)
+    console.log(replaced.length > 0 ? `Replaced on the website:\n${replaced.map(line => `- ${line}`).join('\n')}` : 'Nothing to replace on the website.')
 }
 
 main().catch((error) => {

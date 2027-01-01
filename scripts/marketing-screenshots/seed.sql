@@ -2,6 +2,8 @@
 -- seed.sql demo app (com.demo.app) in place. Safe to run more than once.
 -- Triggers are skipped (session_replication_role = replica) because the bundle
 -- guards refuse to rename uploaded seed bundles.
+-- Every now() is replaced with the fixed DEMO_NOW from clock.ts before it runs. A row from the
+-- main seed whose date shows in a capture needs its date set here too.
 begin;
 set local session_replication_role = replica;
 
@@ -42,6 +44,9 @@ update channels set name = 'production', public = true, ios = true, android = tr
 where id = 1;
 update channels set name = 'beta', public = false, ios = true, android = true, version = 5, allow_device_self_set = true where id = 2;
 update channels set name = 'electron', public = false, electron = true, version = 6 where id = 5;
+update channels set created_at = now() - interval '90 days', updated_at = now() - c.touched
+from (values (1, interval '3 hours'), (2, interval '26 hours'), (3, interval '3 days'), (5, interval '5 days')) as c(id, touched)
+where channels.id = c.id;
 
 -- Native builds over the last 30 days.
 delete from build_logs where app_id = 'com.demo.app' and build_id like 'job-demo-%';

@@ -1,11 +1,13 @@
 // Fake but internally consistent demo data for marketing screenshots.
 // Story: 4.8.0 shipped with a native regression, 4.8.1 fixes it and rolls out
 // to 25% of production, and beta 4.8.2-beta.1 needs a native build because
-// @capacitor/camera changed. Every timestamp is relative to "now" so the
-// screens never look stale. No customer data: teammates use @example.com.
+// @capacitor/camera changed. Every timestamp is relative to DEMO_NOW (clock.ts), never
+// to the real date. No customer data: teammates use @example.com.
+import { DEMO_NOW } from './clock'
+
 const DAY = 86_400_000
-export const NOW = Date.now()
-const today = new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z').getTime()
+export const NOW = DEMO_NOW
+const today = Math.floor(NOW / DAY) * DAY
 
 export function labels(days: number) {
   const n = days === 1 ? 2 : days
@@ -123,6 +125,24 @@ export function pluginAdoption() {
   }
 }
 
+// Latest published version of each native package in seed.sql.
+const latestPackages: Record<string, string> = {
+  '@capacitor/core': '8.0.2',
+  '@capacitor/camera': '8.1.0',
+  '@capacitor/haptics': '8.0.0',
+  '@capacitor/push-notifications': '8.0.0',
+  '@capgo/capacitor-updater': '8.42.3',
+  '@capgo/capacitor-social-login': '8.4.2',
+}
+
+export function changelogPlugins() {
+  return { plugins: Object.entries(latestPackages).filter(([name]) => name.startsWith('@capgo/')).map(([name, version]) => ({ name, repo: name.replace('@capgo/', ''), description: '', version, date: iso(10 * DAY) })) }
+}
+
+export function changelogDependency(name: string) {
+  return { name, version: latestPackages[name] ?? '1.0.0', description: '', source: null }
+}
+
 const errorActions = [
   ['download_fail', 82, 21, 3, '4.8.0', 'ios-7f3a91c2'],
   ['checksum_fail', 31, 11, 2, '4.8.0', 'android-2b8e44d0'],
@@ -172,8 +192,7 @@ export function insights(days: number, versionName?: string) {
   }
 }
 
-export function logs(rangeEnd?: number) {
-  const end = rangeEnd ?? NOW
+export function logs() {
   const rows: any[] = []
   const seq: [string, string, any?][] = [
     ['app_launch_ready', '4.8.1', { duration_ms: '684' }],
@@ -207,7 +226,7 @@ export function logs(rangeEnd?: number) {
       action,
       version_name: version,
       metadata: metadata ?? null,
-      created_at: new Date(end - (i * 71 + 9) * 1000).toISOString(),
+      created_at: iso((i * 71 + 9) * 1000),
     })
   })
   return rows
