@@ -972,7 +972,8 @@ export async function retryOnRecoveryConflict<T>(c: Context, queryName: string, 
   }
 }
 
-const MANIFEST_ROWS_CACHE_PATH = '/.manifest-rows-v1'
+const MANIFEST_ROWS_CACHE_PATH = '/.manifest-rows-v2'
+const MANIFEST_ROWS_CACHE_PATH_V1 = '/.manifest-rows-v1'
 // manifest_persist inserts a version's rows once, in the same transaction that
 // sets manifest_count, and never rewrites them. A non-empty row set is final and
 // safe to keep a day; empty sets are not cached because the insert may land later.
@@ -994,11 +995,19 @@ export async function requestManifestEntriesPostgres(
   if (state)
     return state.manifestEntries(versionId)
   // Cache raw rows by version id (not final download URLs — those embed device_id).
+  // v2 stores gzip bytes so large hits download faster inside the body timeout.
+  // A v2 miss still reads uncompressed v1 entries written before this change.
   const helper = new CacheHelper(c)
   const cacheKey = helper.buildRequest(MANIFEST_ROWS_CACHE_PATH, { version_id: String(versionId) })
-  const cached = await helper.matchJson<ManifestRow[]>(cacheKey, { bodyTimeoutMs: MANIFEST_ROWS_CACHE_BODY_TIMEOUT_MS })
-  if (cached)
-    return cached
+  const cachedGzip = await helper.matchGzipJson<ManifestRow[]>(cacheKey, { bodyTimeoutMs: MANIFEST_ROWS_CACHE_BODY_TIMEOUT_MS })
+  if (cachedGzip.kind === 'hit')
+    return cachedGzip.value
+  if (cachedGzip.kind === 'miss') {
+    const legacyKey = helper.buildRequest(MANIFEST_ROWS_CACHE_PATH_V1, { version_id: String(versionId) })
+    const cachedLegacy = await helper.matchJson<ManifestRow[]>(legacyKey, { bodyTimeoutMs: MANIFEST_ROWS_CACHE_BODY_TIMEOUT_MS })
+    if (cachedLegacy)
+      return cachedLegacy
+  }
 
   const rows = await retryOnRecoveryConflict(c, 'manifest_entries', async () => {
     const result = await getVersionManifestRows.run(pgDb, { versionId })
@@ -1011,7 +1020,7 @@ export async function requestManifestEntriesPostgres(
   // app-wide tag purge. Cache API size limits may reject huge manifests; the
   // put fails open.
   if (rows.length > 0) {
-    await backgroundTask(c, helper.putJson(cacheKey, rows, MANIFEST_ROWS_CACHE_TTL_SECONDS))
+    await backgroundTask(c, helper.putGzipJson(cacheKey, rows, MANIFEST_ROWS_CACHE_TTL_SECONDS))
   }
   return rows
 }

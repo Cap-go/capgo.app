@@ -552,4 +552,204 @@ describe('on_manifest_create size lookup', () => {
       vi.useRealTimers()
     }
   })
+
+  function makeSizedBatch(count: number, prefix: string) {
+    const rowsById = new Map<number, { id: number, file_size: number, s3_path: string | null }>()
+    const items = Array.from({ length: count }, (_, i) => {
+      const id = i + 1
+      const s3Path = `${prefix}file-${id}.js`
+      rowsById.set(id, { id, file_size: 0, s3_path: s3Path })
+      return {
+        queue: makeQueueMeta(id),
+        record: makeDeltaRecord(id, { s3_path: s3Path }),
+      }
+    })
+    return { items, rowsById }
+  }
+
+  function makeListedBucket(objects: Map<string, number>, options: {
+    dropList?: boolean
+    truncateAfter?: number
+  } = {}) {
+    const head = vi.fn(async (key: string) => {
+      const size = objects.get(key)
+      return size ? { size, uploaded: new Date('2026-12-01T12:00:00Z') } : null
+    })
+    const list = vi.fn(async ({ prefix, limit = 1000, cursor }: { prefix?: string, limit?: number, cursor?: string }) => {
+      if (options.dropList)
+        throw Object.assign(new Error('list dropped'), { status: 503 })
+      const keys = [...objects.keys()].filter(key => !prefix || key.startsWith(prefix)).sort()
+      const start = cursor ? Number(cursor) : 0
+      const pageLimit = options.truncateAfter ?? limit
+      const page = keys.slice(start, start + pageLimit)
+      const next = start + page.length
+      const truncated = next < keys.length
+      return {
+        objects: page.map(key => ({ key, size: objects.get(key)!, uploaded: new Date('2026-12-01T12:00:00Z') })),
+        truncated,
+        cursor: truncated ? String(next) : undefined,
+      }
+    })
+    return { head, list }
+  }
+
+  it('lists a shared delta prefix instead of HEAD-per-key when a batch has many unsized paths', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/`
+    const { items, rowsById } = makeSizedBatch(50, prefix)
+    const objects = new Map([...rowsById.values()].map(row => [row.s3_path!, 2000 + row.id]))
+    const { head, list } = makeListedBucket(objects)
+    const { db } = makeMockDb(rowsById)
+    const c = makeMockContext({ attachmentBucket: { head, list } })
+
+    const outcomes = await updateDeltaFileSizesBatch(c, items, db, { sizeRetryDelayMs: 0 })
+
+    expect(outcomes.every(outcome => outcome.ok)).toBe(true)
+    expect(list).toHaveBeenCalled()
+    expect(head).not.toHaveBeenCalled()
+    expect(rowsById.get(1)?.file_size).toBe(2001)
+    expect(rowsById.get(50)?.file_size).toBe(2050)
+  })
+
+  it('stops listing a history-heavy prefix once pages would cost more than the HEADs they replace', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/`
+    const count = onManifestCreateTestUtils.r2SizeListMinKeys
+    const { items, rowsById } = makeSizedBatch(count, prefix)
+    const objects = new Map<string, number>()
+    // 50,000 historical objects sort before every requested key.
+    for (let i = 0; i < 50_000; i++)
+      objects.set(`${prefix}a-old-${String(i).padStart(6, '0')}.js`, 10)
+    for (const row of rowsById.values())
+      objects.set(row.s3_path!, 4000 + row.id)
+    const { head, list } = makeListedBucket(objects)
+    const { db } = makeMockDb(rowsById)
+    const c = makeMockContext({ attachmentBucket: { head, list } })
+
+    const outcomes = await updateDeltaFileSizesBatch(c, items, db, { sizeRetryDelayMs: 0 })
+
+    expect(outcomes.every(outcome => outcome.ok)).toBe(true)
+    expect(list.mock.calls.length).toBeLessThanOrEqual(Math.ceil(count / 6))
+    expect(head).toHaveBeenCalledTimes(count)
+    expect(rowsById.get(1)?.file_size).toBe(4001)
+  })
+
+  it('keeps HEAD for small batches even when ATTACHMENT_BUCKET.list is available', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/`
+    const count = onManifestCreateTestUtils.r2SizeListMinKeys - 1
+    const { items, rowsById } = makeSizedBatch(count, prefix)
+    const objects = new Map([...rowsById.values()].map(row => [row.s3_path!, 3000 + row.id]))
+    const { head, list } = makeListedBucket(objects)
+    const { db } = makeMockDb(rowsById)
+    const c = makeMockContext({ attachmentBucket: { head, list } })
+
+    const outcomes = await updateDeltaFileSizesBatch(c, items, db, { sizeRetryDelayMs: 0 })
+
+    expect(outcomes.every(outcome => outcome.ok)).toBe(true)
+    expect(list).not.toHaveBeenCalled()
+    expect(head).toHaveBeenCalledTimes(count)
+  })
+
+  it('falls back to HEAD when a listed prefix misses a key, including encoded candidate keys', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/`
+    const { items, rowsById } = makeSizedBatch(16, prefix)
+    const encodedPath = `${prefix}${'a'.repeat(64)}_%2Ehtaccess`
+    rowsById.set(16, { id: 16, file_size: 0, s3_path: `${prefix}${'a'.repeat(64)}_.htaccess` })
+    items[15] = {
+      queue: makeQueueMeta(16),
+      record: makeDeltaRecord(16, { s3_path: `${prefix}${'a'.repeat(64)}_.htaccess` }),
+    }
+    const objects = new Map<string, number>()
+    for (const row of rowsById.values()) {
+      if (row.id === 16)
+        objects.set(encodedPath, 4096)
+      else
+        objects.set(row.s3_path!, 2000 + row.id)
+    }
+    const { head, list } = makeListedBucket(objects)
+    const { db } = makeMockDb(rowsById)
+    const c = makeMockContext({ attachmentBucket: { head, list } })
+
+    const outcomes = await updateDeltaFileSizesBatch(c, items, db, { sizeRetryDelayMs: 0 })
+
+    expect(outcomes.every(outcome => outcome.ok)).toBe(true)
+    expect(list).toHaveBeenCalled()
+    expect(head.mock.calls.map(call => call[0])).toContain(`${prefix}${'a'.repeat(64)}_.htaccess`)
+    expect(head.mock.calls.map(call => call[0])).toContain(encodedPath)
+    expect(rowsById.get(16)?.file_size).toBe(4096)
+  })
+
+  it('HEADs leftover keys when listing is truncated without a continuation cursor', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/`
+    const { items, rowsById } = makeSizedBatch(20, prefix)
+    const objects = new Map([...rowsById.values()].map(row => [row.s3_path!, 4000 + row.id]))
+    const head = vi.fn(async (key: string) => {
+      const size = objects.get(key)
+      return size ? { size, uploaded: new Date('2026-12-01T12:00:00Z') } : null
+    })
+    const list = vi.fn(async () => ({
+      objects: [...objects.entries()].slice(0, 5).map(([key, size]) => ({
+        key,
+        size,
+        uploaded: new Date('2026-12-01T12:00:00Z'),
+      })),
+      truncated: true,
+    }))
+    const { db } = makeMockDb(rowsById)
+    const c = makeMockContext({ attachmentBucket: { head, list } })
+
+    const outcomes = await updateDeltaFileSizesBatch(c, items, db, { sizeRetryDelayMs: 0 })
+
+    expect(outcomes.every(outcome => outcome.ok)).toBe(true)
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(head).toHaveBeenCalledTimes(15)
+    expect([...rowsById.values()].every(row => row.file_size > 0)).toBe(true)
+  })
+
+  it('falls back to HEAD when ATTACHMENT_BUCKET.list throws', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/`
+    const { items, rowsById } = makeSizedBatch(50, prefix)
+    const objects = new Map([...rowsById.values()].map(row => [row.s3_path!, 5000 + row.id]))
+    const { head, list } = makeListedBucket(objects, { dropList: true })
+    const { db } = makeMockDb(rowsById)
+    const c = makeMockContext({ attachmentBucket: { head, list } })
+
+    const outcomes = await updateDeltaFileSizesBatch(c, items, db, { sizeRetryDelayMs: 0 })
+
+    expect(outcomes.every(outcome => outcome.ok)).toBe(true)
+    expect(list).toHaveBeenCalled()
+    expect(head).toHaveBeenCalledTimes(50)
+    expect(rowsById.get(50)?.file_size).toBe(5050)
+  })
+
+  it('preserves missing-object ack and size=0 retry after a prefix list', async () => {
+    const prefix = `orgs/org-1/apps/com.example.app/delta/`
+    const { items, rowsById } = makeSizedBatch(16, prefix)
+    const objects = new Map<string, number>()
+    for (const row of rowsById.values()) {
+      if (row.id === 15)
+        continue
+      objects.set(row.s3_path!, row.id === 16 ? 0 : 2000 + row.id)
+    }
+    const { head, list } = makeListedBucket(objects)
+    head.mockImplementation(async (key: string) => {
+      if (key.endsWith('file-15.js'))
+        return null
+      if (key.endsWith('file-16.js'))
+        return { size: 0, uploaded: new Date('2026-12-01T12:00:00Z') }
+      const size = objects.get(key)
+      return size ? { size, uploaded: new Date('2026-12-01T12:00:00Z') } : null
+    })
+    const { db } = makeMockDb(rowsById)
+    const c = makeMockContext({ attachmentBucket: { head, list }, perMessageBudget: 8 })
+
+    const outcomes = await updateDeltaFileSizesBatch(c, items, db, { sizeRetryDelayMs: 0 })
+
+    expect(outcomes[14]!.ok).toBe(true)
+    expect(rowsById.get(15)?.file_size).toBe(0)
+    expect(outcomes[15]!.ok).toBe(false)
+    const err = !outcomes[15]!.ok ? __queueConsumerTestUtils__.httpExceptionToQueueResponse(outcomes[15]!.error) : null
+    expect(err?.status).toBe(503)
+    expect(await err?.json()).toMatchObject({ error: 'manifest_size_not_found' })
+    expect(rowsById.get(16)?.file_size).toBe(0)
+    expect(rowsById.get(1)?.file_size).toBe(2001)
+  })
 })

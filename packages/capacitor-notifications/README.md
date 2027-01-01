@@ -96,7 +96,7 @@ Delivery stops after **five failed attempts per event**, including transport fai
 
 Automatic retries normally wait 30 seconds for a later trigger. There is no background timer. A successful badge sync can allow one earlier retry. If that retry also fails, repeated calls to `sync()` respect the delay. When the primary queue write fails, the plugin stores a backup copy for the next JavaScript start. Registration credential writes that fail still last only for the current session.
 
-If a `sync()` response arrives while a later `setBadge()` or `clearBadge()` is still pending, sync finishes without waiting for the native write. It returns `appliedBadge: false` and the count may still be provisional. If the write fails, the next sync fetches the latest server badge and applies it if its revision is newer. Call `sync()` after the rejection to request that update immediately.
+If a `sync()` response arrives while a later `setBadge()` or `clearBadge()` is still pending, sync finishes without waiting for the native write. It returns `appliedBadge: false` and the count may still be provisional. If the write fails, the next sync fetches the latest server badge and applies it if its revision is newer. Call `sync()` after the rejection to request that update immediately. A sync that starts while the native write is still pending applies a newer server badge if that write then fails.
 
 ### Switching servers and downgrading
 
