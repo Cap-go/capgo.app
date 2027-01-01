@@ -552,7 +552,9 @@ describe('private/cli data routes', () => {
     const response = await app.request('http://local/bundles/latest?app_id=com.example.app')
     expect(response.status).toBe(200)
     expect((await response.json() as { name: string }).name).toBe('2.0.0')
-    expect(mocks.calls[0].text).not.toContain('deleted =')
+    expect(mocks.calls[0].text).toContain('AND deleted = false')
+    expect(mocks.calls[0].text).toContain('AND deleted = true')
+    expect(mocks.calls[0].text).toContain('UNION ALL')
     expect(mocks.calls[0].text).toContain('ORDER BY created_at DESC\nLIMIT 1')
   })
 

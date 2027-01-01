@@ -895,13 +895,13 @@ export declare namespace getHas2faEnabled {
 }
 
 export const getLatestCliBundle = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, name, deleted, created_at\nFROM public.app_versions\nWHERE app_id = :appId\nORDER BY created_at DESC\nLIMIT 1\n",
+  sql: "SELECT id, name, deleted, created_at\nFROM (\n  (\n    SELECT id, name, deleted, created_at\n    FROM public.app_versions\n    WHERE app_id = :appId\n      AND deleted = false\n    ORDER BY created_at DESC\n    LIMIT 1\n  )\n  UNION ALL\n  (\n    SELECT id, name, deleted, created_at\n    FROM public.app_versions\n    WHERE app_id = :appId\n      AND deleted = true\n    ORDER BY created_at DESC\n    LIMIT 1\n  )\n) AS latest\nORDER BY created_at DESC\nLIMIT 1\n",
   params: ["appId"],
   cardinality: "maybeOne",
   readOnly: true,
-  text: "SELECT id, name, deleted, created_at\nFROM public.app_versions\nWHERE app_id = $1\nORDER BY created_at DESC\nLIMIT 1",
+  text: "SELECT id, name, deleted, created_at\nFROM (\n  (\n    SELECT id, name, deleted, created_at\n    FROM public.app_versions\n    WHERE app_id = $1\n      AND deleted = false\n    ORDER BY created_at DESC\n    LIMIT 1\n  )\n  UNION ALL\n  (\n    SELECT id, name, deleted, created_at\n    FROM public.app_versions\n    WHERE app_id = $1\n      AND deleted = true\n    ORDER BY created_at DESC\n    LIMIT 1\n  )\n) AS latest\nORDER BY created_at DESC\nLIMIT 1",
   order: ["appId"],
-  marks: [[77,79]],
+  marks: [[137,139],[316,318]],
   inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [["id","int8"],["name","text"],["deleted","bool"],["created_at","timestamptz"]],
   readers: { bool: reylo.readBool, int8: reylo.readInt8, timestamptz: reylo.readTimestamptz },

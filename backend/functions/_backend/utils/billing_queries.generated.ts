@@ -200,7 +200,7 @@ export const checkEmailNotDeleted = /*#__PURE__*/ reylo.definePostgresQuery({
 };
 export declare namespace checkEmailNotDeleted {
   type Params = { emailHash: string };
-  type Row = { not_deleted: boolean | null };
+  type Row = { not_deleted: boolean };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "not_deleted"; decode(value: string): boolean }] } }
 }

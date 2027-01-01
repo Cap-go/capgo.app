@@ -4,6 +4,7 @@
 -- 20261231001000_delta_unfinished_upload_index.sql,
 -- 20270101030700_cron_stat_org_and_preview_ilike.sql,
 -- 20270101090000_stats_audit_builds_devices_indexes.sql,
+-- 20270101082000_index_deleted_account_email_and_stable_is_not_deleted.sql,
 -- 20270101070000_pgmq_cleanup_and_bounded_waker.sql,
 -- 20261230073000_index_version_and_bandwidth_usage.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
@@ -70,6 +71,7 @@ WHERE n.nspname = 'public'
     'idx_org_stats_refresh_state_pending',
     'idx_build_requests_owner_org_created_at',
     'idx_devices_app_id_updated_at',
+    'idx_deleted_account_email',
     'idx_version_usage_app_version_time',
     'idx_version_usage_app_time_version',
     'idx_version_usage_timestamp',
@@ -147,6 +149,9 @@ FROM (
     -- idx_devices_app_onboarding_signals_updated_at (ord 3) is kept: onboarding lookups need it.
     (14, 'idx_devices_app_id_updated_at',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_id_updated_at ON public.devices USING btree (app_id, updated_at DESC);')
+    -- Index for public.is_not_deleted(email_check) RLS/auth probes and restore_deleted_account() deletes.
+    (13, 'idx_deleted_account_email',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deleted_account_email ON public.deleted_account USING btree (email);')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
