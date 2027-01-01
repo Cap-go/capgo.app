@@ -59,6 +59,7 @@ export const getOrgEmailPreferences = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT\n  orgs.management_email,\n  orgs.email_preferences\nFROM public.orgs\nWHERE orgs.id = :orgId\nLIMIT 1\n",
   params: ["orgId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT\n  orgs.management_email,\n  orgs.email_preferences\nFROM public.orgs\nWHERE orgs.id = $1\nLIMIT 1",
   order: ["orgId"],
   marks: [[90,92]],

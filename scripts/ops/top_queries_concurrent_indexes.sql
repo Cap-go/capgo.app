@@ -1,8 +1,9 @@
 -- Zero-downtime production index rollout for migrations
 -- 20261225120000_optimize_top_postgres_queries.sql,
 -- 20261229171500_fix_channel_devices_normalized_index.sql,
--- 20261231001000_delta_unfinished_upload_index.sql, and
--- 20261230072000_index_deleted_account_email_and_stable_is_not_deleted.sql.
+-- 20261231001000_delta_unfinished_upload_index.sql,
+-- 20261230072000_index_deleted_account_email_and_stable_is_not_deleted.sql,
+-- 20261230073000_index_version_and_bandwidth_usage.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
@@ -44,7 +45,11 @@ WHERE n.nspname = 'public'
     'idx_version_meta_late_recorded',
     'idx_channel_devices_normalized_device_id_app',
     'idx_channel_devices_app_normalized_device_id',
-    'idx_deleted_account_email'
+    'idx_deleted_account_email',
+    'idx_version_usage_app_version_time',
+    'idx_version_usage_app_time_version',
+    'idx_version_usage_timestamp',
+    'idx_bandwidth_usage_app_time'
   )
 ORDER BY c.relname
 \gexec
@@ -76,7 +81,19 @@ FROM (
       $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
     -- Index for public.is_not_deleted(email_check) RLS/auth probes and restore_deleted_account() deletes.
     (6, 'idx_deleted_account_email',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deleted_account_email ON public.deleted_account USING btree (email);')
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deleted_account_email ON public.deleted_account USING btree (email);'),
+    -- Release live series query (get_release_live_series.sql) on version_usage.
+    (7, 'idx_version_usage_app_version_time',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_app_version_time ON public.version_usage USING btree (app_id, version_name, "timestamp");'),
+    -- Default read_version_usage (p_channel_id IS NULL, called by cron_stat_app).
+    (8, 'idx_version_usage_app_time_version',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_app_time_version ON public.version_usage USING btree (app_id, "timestamp", version_name);'),
+    -- 1-minute window health scan in get_update_stats().
+    (9, 'idx_version_usage_timestamp',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_timestamp ON public.version_usage USING btree ("timestamp");'),
+    -- Per-app bandwidth rollups (read_bandwidth_usage) and 30-day active-app scans (process_cron_stats_jobs).
+    (10, 'idx_bandwidth_usage_app_time',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1

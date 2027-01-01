@@ -224,6 +224,20 @@ test('follows imported local workspace code through tsconfig paths and package s
   symlinkSync(join(root, 'packages/shared'), join(project.dir, 'node_modules/@example/shared'), 'junction')
   write(join(project.dir, 'src/main.ts'), "import '@example/shared'")
   assert.equal(scanNotifyAppReadySource(project), 'found')
+
+  // Transitive barrel re-export inside workspace package.
+  write(join(root, 'packages/shared/package.json'), { name: '@example/shared', main: 'src/index.ts' })
+  write(join(root, 'packages/shared/src/index.ts'), "export * from './ready'")
+  assert.equal(scanNotifyAppReadySource(project), 'found')
+})
+
+test('preserves cross-file global require shadowing and skips unrelated files cleanly', () => {
+  const project = app(fixture())
+  write(join(project.dir, 'src/a.ts'), "const { CapacitorUpdater } = require('@capgo/capacitor-updater'); CapacitorUpdater.notifyAppReady()")
+  assert.equal(scanNotifyAppReadySource(project), 'found')
+
+  write(join(project.dir, 'src/c.ts'), 'function require() { return {} }')
+  assert.equal(scanNotifyAppReadySource(project), 'not_found')
 })
 
 test('resolves the nearest app from a nested directory and skips mismatched app IDs', async () => {
@@ -783,6 +797,190 @@ test.concurrent('neither telemetry nor onboarding redirects can forward worker c
     destination.close()
   }
 }, 20_000)
+
+test('workspace import scanning ignores comments/strings/Vue markup and supports dynamic, extension-substituted, main, and #imports', () => {
+  // Helper to build a workspace with a shared package calling notifyAppReady().
+  const makeWorkspace = (appFile, appContent, extraSetup) => {
+    const root = fixture()
+    write(join(root, 'package.json'), { name: 'ws', private: true, workspaces: ['apps/*', 'packages/*'] })
+    write(join(root, 'packages/shared/package.json'), { name: '@x/shared', version: '1.0.0', main: 'src/index.ts' })
+    write(join(root, 'packages/shared/src/index.ts'), call)
+    const project = app(root, 'apps/mobile')
+    mkdirSync(join(root, 'node_modules/@x'), { recursive: true })
+    symlinkSync(join(root, 'packages/shared'), join(root, 'node_modules/@x/shared'), 'dir')
+    extraSetup?.(root, project)
+    write(join(project.dir, 'src', appFile), appContent)
+    return scanNotifyAppReadySource(project)
+  }
+
+  // Must NOT follow commented-out, quoted, or Vue template/HTML-commented imports.
+  assert.equal(makeWorkspace('main.ts', `// import '@x/shared'\nexport const ok = 1`), 'not_found')
+  assert.equal(makeWorkspace('main.ts', `/* import '@x/shared' */\nexport const ok = 1`), 'not_found')
+  assert.equal(makeWorkspace('main.ts', `const s = "import '@x/shared'"\nexport { s }`), 'not_found')
+  assert.equal(makeWorkspace('App.vue', `<template><!-- import '@x/shared' --><div>import '@x/shared'</div></template><script setup>const x = 1</script>`), 'not_found')
+  // A comment ending in a backslash must not hide an import on the next line during escape decoding.
+  assert.equal(makeWorkspace('main.ts', `// path C:\\dir\\\nimport '@x/shared'`), 'found')
+
+  // Must follow valid dynamic/commented/trailing-comma/template-literal imports.
+  assert.equal(makeWorkspace('main.ts', `void import(/* webpackChunkName: "s" */ '@x/shared')`), 'found')
+  assert.equal(makeWorkspace('main.ts', `void import('@x/shared',)`), 'found')
+  assert.equal(makeWorkspace('main.ts', 'void import(`@x/shared`)'), 'found')
+  assert.equal(makeWorkspace('main.ts', `import * as x from /* c */ '@x/shared'\nvoid x`), 'found')
+
+  // Relative .js -> .ts extension substitution under NodeNext without tsconfig aliases (direct & barrel).
+  {
+    const root = fixture()
+    write(join(root, 'packages/shared/package.json'), { name: 'shared', type: 'module' })
+    write(join(root, 'packages/shared/src/ready.ts'), call)
+    write(join(root, 'packages/shared/src/index.ts'), `export * from './ready.js'`)
+    const project = app(root, 'apps/mobile')
+    write(join(project.dir, 'tsconfig.json'), { compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' } })
+    write(join(project.dir, 'src/main.ts'), `import '../../../packages/shared/src/index.js'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Relative package directory resolved via package.json "main" without tsconfig aliases.
+  {
+    const root = fixture()
+    write(join(root, 'packages/shared/package.json'), { name: 'shared', main: 'src/entry.ts' })
+    write(join(root, 'packages/shared/src/entry.ts'), call)
+    const project = app(root, 'apps/mobile')
+    write(join(project.dir, 'tsconfig.json'), { compilerOptions: { module: 'ESNext', moduleResolution: 'Bundler' } })
+    write(join(project.dir, 'src/main.ts'), `import '../../../packages/shared'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Package subpath "#ready" resolved via package.json "imports" without tsconfig aliases.
+  {
+    const root = fixture()
+    write(join(root, 'packages/shared/package.json'), {
+      name: 'shared',
+      type: 'module',
+      imports: { '#ready': './src/ready.ts' },
+    })
+    write(join(root, 'packages/shared/src/ready.ts'), call)
+    write(join(root, 'packages/shared/src/index.ts'), `import '#ready'`)
+    const project = app(root, 'apps/mobile')
+    write(join(project.dir, 'tsconfig.json'), { compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' } })
+    write(join(project.dir, 'src/main.ts'), `import '../../../packages/shared/src/index.js'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // TypeScript prefers .ts over sibling .js on .js specifier, and package.json "main" over root index.ts.
+  {
+    const root = fixture()
+    write(join(root, 'packages/shared/package.json'), { name: 'shared', type: 'module', main: 'src/entry.ts' })
+    write(join(root, 'packages/shared/index.ts'), `export const unrelated = true`)
+    write(join(root, 'packages/shared/src/entry.ts'), `export * from './ready.js'`)
+    write(join(root, 'packages/shared/src/ready.js'), `export const stale = true`)
+    write(join(root, 'packages/shared/src/ready.ts'), call)
+    const project = app(root, 'apps/mobile')
+    write(join(project.dir, 'tsconfig.json'), { compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' } })
+    write(join(project.dir, 'src/main.ts'), `import '../../../packages/shared'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Honors trailing-slash directory imports and tsconfig moduleSuffixes in relative cross-package resolution.
+  {
+    const root = fixture()
+    write(join(root, 'packages/shared/lib.ts'), `export const fileVersion = true`)
+    write(join(root, 'packages/shared/lib/index.ts'), `export * from './ready'`)
+    write(join(root, 'packages/shared/lib/ready.ts'), `export const webOnly = true`)
+    write(join(root, 'packages/shared/lib/ready.mobile.ts'), call)
+    const project = app(root, 'apps/mobile')
+    write(join(project.dir, 'tsconfig.json'), { compilerOptions: { moduleSuffixes: ['.mobile', ''] } })
+    write(join(project.dir, 'src/main.ts'), `import '../../../packages/shared/lib/'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Follows cross-package relative .vue imports via explicit source-extension fallback.
+  {
+    const root = fixture()
+    write(join(root, 'packages/shared/package.json'), { name: '@x/shared', version: '1.0.0' })
+    write(join(root, 'packages/shared/Ready.vue'), `<template><div /></template><script setup lang="ts">${call}</script>`)
+    const project = app(root, 'apps/mobile')
+    write(join(project.dir, 'src/main.ts'), `import Ready from '../../../packages/shared/Ready.vue'\nvoid Ready`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Package self-reference through "exports" without a workspace-root node_modules symlink (pnpm layout).
+  {
+    const root = fixture()
+    write(join(root, 'packages/shared/package.json'), {
+      name: '@x/shared',
+      type: 'module',
+      exports: { '.': './src/index.ts', './ready': './src/ready.ts' },
+    })
+    write(join(root, 'packages/shared/src/ready.ts'), call)
+    write(join(root, 'packages/shared/src/index.ts'), `import '@x/shared/ready'`)
+    const project = app(root, 'apps/mobile')
+    mkdirSync(join(project.dir, 'node_modules/@x'), { recursive: true })
+    symlinkSync(join(root, 'packages/shared'), join(project.dir, 'node_modules/@x/shared'), 'dir')
+    write(join(project.dir, 'tsconfig.json'), { compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' } })
+    write(join(project.dir, 'src/main.ts'), `import '@x/shared'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Nested packages beneath project.dir with distinct "#ready" mappings must not share bareCache entries.
+  {
+    const root = fixture()
+    const project = app(root, 'apps/mobile')
+    write(join(project.dir, 'tsconfig.json'), { compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' } })
+    write(join(project.dir, 'packages/a/package.json'), { name: 'pkg-a', type: 'module', imports: { '#ready': './src/noop.ts' } })
+    write(join(project.dir, 'packages/a/src/noop.ts'), `export const noop = true`)
+    write(join(project.dir, 'packages/a/src/index.ts'), `import '#ready'`)
+    write(join(project.dir, 'packages/b/package.json'), { name: 'pkg-b', type: 'module', imports: { '#ready': './src/ready.ts' } })
+    write(join(project.dir, 'packages/b/src/ready.ts'), call)
+    write(join(project.dir, 'packages/b/src/index.ts'), `import '#ready'`)
+    write(join(project.dir, 'src/main.ts'), `import '../packages/a/src/index.js'\nimport '../packages/b/src/index.js'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Nested packages where only the second has a workspace symlink for the same bare package name
+  // must not share workspacePkgCache entries across different baseDirs (without tsconfig aliases).
+  {
+    const root = fixture()
+    const project = app(root, 'apps/mobile')
+    write(join(root, 'packages/shared-dep/package.json'), { name: 'shared-dep', main: 'src/index.ts' })
+    write(join(root, 'packages/shared-dep/src/index.ts'), call)
+    write(join(project.dir, 'packages/a/package.json'), { name: 'pkg-a' })
+    write(join(project.dir, 'packages/a/src/index.ts'), `import 'shared-dep'`)
+    write(join(project.dir, 'packages/b/package.json'), { name: 'pkg-b' })
+    write(join(project.dir, 'packages/b/src/index.ts'), `import 'shared-dep'`)
+    mkdirSync(join(project.dir, 'packages/b/node_modules'), { recursive: true })
+    symlinkSync(join(root, 'packages/shared-dep'), join(project.dir, 'packages/b/node_modules/shared-dep'), 'junction')
+    write(join(project.dir, 'src/main.ts'), `import '../packages/a/src/index'\nimport '../packages/b/src/index'`)
+    assert.equal(scanNotifyAppReadySource(project), 'found')
+  }
+
+  // Unicode/hex, backslash non-escape, and line-continuation escapes stay in candidate sets.
+  for (const escapedSource of [
+    `import { CapacitorUpdater } from '@capgo/capacitor\\u002dupdater'\nCapacitorUpdater['notify\\u0041ppReady']()`,
+    `import { CapacitorUpdater } from '@capgo\\/capacitor-updater'\nCapacitorUpdater['notify\\AppReady']()`,
+    `import { CapacitorUpdater } from '@capgo/\\\ncapacitor-updater'\nCapacitorUpdater['notify\\\nAppReady']()`,
+    `import { CapacitorUpdater } from '@capgo/\\\r\ncapacitor-updater'\nCapacitorUpdater['notify\\\r\nAppReady']()`,
+  ]) {
+    const project = app(fixture())
+    write(join(project.dir, 'src/main.ts'), escapedSource)
+    assert.equal(scanNotifyAppReadySource(project), 'found', escapedSource)
+  }
+
+  // Global require shadowed via destructuring, multi-declarator var, or escaped identifier must suppress detection.
+  for (const shadowDecl of [
+    `const { require } = globalThis.loader`,
+    `var other = 1, require = globalThis.loader`,
+    `function \\u0072equire() { return {} }`,
+  ]) {
+    const project = app(fixture())
+    write(join(project.dir, 'src/main.ts'), `
+      const { CapacitorUpdater } = require('@capgo/capacitor-updater')
+      CapacitorUpdater.notifyAppReady()
+    `)
+    assert.equal(scanNotifyAppReadySource(project), 'found', `control before ${shadowDecl}`)
+    write(join(project.dir, 'src/shadow.ts'), shadowDecl)
+    assert.equal(scanNotifyAppReadySource(project), 'not_found', shadowDecl)
+  }
+})
 
 afterAll(() => {
   for (const root of fixtures)

@@ -542,6 +542,8 @@ async function acknowledgeEvents(eventIds: number[], note: string) {
   const draft = acceptReason.value
   let accepted = false
   try {
+    // One request for the whole selection (the RPC accepts each id with the
+    // same permission check as the single-event RPC).
     const { error } = eventIds.length === 1
       ? await capgo.rpc('acknowledge_compatibility_event', { event_id: eventIds[0]!, note })
       : await capgo.rpc('acknowledge_compatibility_events', { event_ids: eventIds, note })

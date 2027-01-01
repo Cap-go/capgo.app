@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { sendCliEvent } from '../app/debug'
 import { getActiveCliReplaySessionId, isCliTelemetryDisabled } from './replay'
 
 type TelemetryValue = string | number | boolean
@@ -75,7 +76,7 @@ export function createInitTelemetry(options: InitTelemetryOptions = {}) {
         await options.capture(event, eventProperties, eventAppId ?? undefined)
       else if (auth) {
         const { apikey, orgId } = auth
-        await import('../app/debug').then(({ sendCliEvent }) => sendCliEvent('onboarding-v2', orgId, apikey, event, eventAppId ?? undefined, eventProperties))
+        await sendCliEvent('onboarding-v2', orgId, apikey, event, eventAppId ?? undefined, eventProperties)
       }
     }
     catch {

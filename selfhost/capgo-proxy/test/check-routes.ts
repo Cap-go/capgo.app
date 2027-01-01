@@ -290,8 +290,182 @@ async function checkConsole() {
   check('/.well-known/change-password redirects', wellKnownRedirect.status === 302 && wellKnownRedirect.headers.get('location') === '/settings/account/change-password', `${wellKnownRedirect.status} ${wellKnownRedirect.headers.get('location')}`)
 }
 
+async function rawRequest(
+  path: string,
+  options: { method?: string, headers?: Record<string, string>, body?: string } = {},
+): Promise<{ status: number, headers: http.IncomingHttpHeaders, body: Buffer }> {
+  const url = new URL(path, proxyUrl)
+  const method = options.method ?? 'GET'
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: url.hostname,
+      port: url.port || (url.protocol === 'https:' ? 443 : 80),
+      path: `${url.pathname}${url.search}`,
+      method,
+      headers: options.headers,
+    }, (res) => {
+      const chunks: Buffer[] = []
+      res.on('data', chunk => chunks.push(Buffer.from(chunk)))
+      res.on('end', () => resolve({
+        status: res.statusCode ?? 0,
+        headers: res.headers,
+        body: Buffer.concat(chunks),
+      }))
+    })
+    req.on('error', reject)
+    if (options.body)
+      req.write(options.body)
+    req.end()
+  })
+}
+
+function varyTokens(vary: string | string[] | undefined): string[] {
+  const raw = Array.isArray(vary) ? vary.join(',') : (vary ?? '')
+  return raw.split(',').map(v => v.trim().toLowerCase()).filter(Boolean)
+}
+
+async function checkCompression() {
+  // Every plugin and API route group compresses large JSON with zstd (preferred) and gzip.
+  const compressedRoutes: Array<[string, string, string]> = [
+    ['POST', '/api/updates?pad=2048', 'plugin'],
+    ['GET', '/api/app?pad=2048', 'api'],
+    ['POST', '/plugin/updates?pad=2048', 'plugin'],
+    ['POST', '/auth/v1/token?pad=2048', 'api'],
+    ['POST', '/functions/v1/updates?pad=2048', 'plugin'],
+    ['POST', '/functions/v1/updates_debug?pad=2048', 'plugin'],
+    ['GET', '/functions/v1/app?pad=2048', 'api'],
+  ]
+
+  for (const [method, path, expectedWorker] of compressedRoutes) {
+    const body = method === 'GET' ? undefined : '{}'
+    const zstdRes = await rawRequest(path, { method, body, headers: { 'Accept-Encoding': 'zstd, gzip' } })
+    const zstdOk = zstdRes.status === 200 && zstdRes.headers['content-encoding'] === 'zstd'
+    const zstdDecoded = zstdOk ? zlib.zstdDecompressSync(zstdRes.body) : Buffer.alloc(0)
+    const zstdJson = zstdOk ? JSON.parse(zstdDecoded.toString('utf8')) as Echo : null
+    const zstdVary = varyTokens(zstdRes.headers.vary)
+    check(
+      `${method} ${path} compresses with zstd and preserves Vary`,
+      zstdOk
+      && zstdRes.body.length < zstdDecoded.length
+      && zstdJson?.worker === expectedWorker
+      && zstdVary.includes('accept-encoding')
+      && zstdVary.includes('origin'),
+      `status=${zstdRes.status} ce=${zstdRes.headers['content-encoding']} wire=${zstdRes.body.length} raw=${zstdDecoded.length} vary=${zstdRes.headers.vary}`,
+    )
+
+    const gzipRes = await rawRequest(path, { method, body, headers: { 'Accept-Encoding': 'gzip' } })
+    const gzipOk = gzipRes.status === 200 && gzipRes.headers['content-encoding'] === 'gzip'
+    const gzipDecoded = gzipOk ? zlib.gunzipSync(gzipRes.body) : Buffer.alloc(0)
+    const gzipJson = gzipOk ? JSON.parse(gzipDecoded.toString('utf8')) as Echo : null
+    check(
+      `${method} ${path} compresses with gzip when client only accepts gzip`,
+      gzipOk && gzipRes.body.length < gzipDecoded.length && gzipJson?.worker === expectedWorker,
+      `status=${gzipRes.status} ce=${gzipRes.headers['content-encoding']} wire=${gzipRes.body.length} raw=${gzipDecoded.length}`,
+    )
+  }
+
+  // Client without Accept-Encoding gets uncompressed JSON + Vary: Accept-Encoding.
+  const identityRes = await rawRequest('/api/updates?pad=2048', { method: 'POST', body: '{}' })
+  const identityJson = identityRes.status === 200 ? JSON.parse(identityRes.body.toString('utf8')) as Echo : null
+  check(
+    'Client without Accept-Encoding receives uncompressed JSON with Vary: Accept-Encoding',
+    identityRes.status === 200
+    && !identityRes.headers['content-encoding']
+    && identityJson?.worker === 'plugin'
+    && varyTokens(identityRes.headers.vary).includes('accept-encoding'),
+    `status=${identityRes.status} ce=${identityRes.headers['content-encoding']} vary=${identityRes.headers.vary}`,
+  )
+
+  // Small JSON (<512 B) stays uncompressed (Caddy default minimum_length).
+  const smallRes = await rawRequest('/api/updates', { method: 'POST', body: '{}', headers: { 'Accept-Encoding': 'zstd, gzip' } })
+  check(
+    'Small JSON (<512 B) stays uncompressed',
+    smallRes.status === 200 && !smallRes.headers['content-encoding'],
+    `status=${smallRes.status} ce=${smallRes.headers['content-encoding']} len=${smallRes.body.length}`,
+  )
+
+  // Cache-Control: no-transform prevents compression on compressed routes.
+  const noTransformRes = await rawRequest('/api/updates?mode=notransform', {
+    method: 'POST',
+    body: '{}',
+    headers: { 'Accept-Encoding': 'zstd, gzip' },
+  })
+  check(
+    'Cache-Control: no-transform skips compression',
+    noTransformRes.status === 200
+    && !noTransformRes.headers['content-encoding']
+    && (noTransformRes.headers['cache-control'] ?? '').includes('no-transform'),
+    `status=${noTransformRes.status} ce=${noTransformRes.headers['content-encoding']} cc=${noTransformRes.headers['cache-control']}`,
+  )
+
+  // Files routes NEVER compress (neither binary .zip nor JSON payloads).
+  const filesRoutes: Array<[string, number]> = [
+    ['/files/read/attachments/a/b.zip?mode=binary', 4096],
+    ['/api/files/download_link?mode=binary', 4096],
+    ['/functions/v1/files/read/attachments/x?mode=binary', 4096],
+    ['/files/read/attachments/a/b.json?pad=2048', 0],
+  ]
+  for (const [path, expectedBinaryLen] of filesRoutes) {
+    const res = await rawRequest(path, { headers: { 'Accept-Encoding': 'zstd, gzip' } })
+    const isBinaryOk = expectedBinaryLen === 0
+      || (res.body.length === expectedBinaryLen && res.body[0] === 0x50 && res.body[1] === 0x4B)
+    check(
+      `Files route ${path} stays uncompressed`,
+      res.status === 200 && !res.headers['content-encoding'] && isBinaryOk,
+      `status=${res.status} ce=${res.headers['content-encoding']} len=${res.body.length}`,
+    )
+  }
+
+  // Binary responses from the API worker also stay uncompressed via the MIME match list.
+  const apiBinRes = await rawRequest('/api/build/artifact?mode=binary', { headers: { 'Accept-Encoding': 'zstd, gzip' } })
+  check(
+    'Binary response from API worker stays uncompressed',
+    apiBinRes.status === 200 && !apiBinRes.headers['content-encoding'] && apiBinRes.body.length === 4096 && apiBinRes.body[0] === 0x50 && apiBinRes.body[1] === 0x4B,
+    `status=${apiBinRes.status} ce=${apiBinRes.headers['content-encoding']} len=${apiBinRes.body.length}`,
+  )
+
+  // SSE streams (text/event-stream) stay uncompressed and stream incrementally without buffering.
+  const sseStart = performance.now()
+  const sseUrl = new URL('/api/build/logs?mode=sse', proxyUrl)
+  const sseResult = await new Promise<{ status: number, ce: string | undefined, chunkTimes: number[], body: string }>((resolve, reject) => {
+    const req = http.request({
+      hostname: sseUrl.hostname,
+      port: sseUrl.port || (sseUrl.protocol === 'https:' ? 443 : 80),
+      path: `${sseUrl.pathname}${sseUrl.search}`,
+      method: 'GET',
+      headers: { 'Accept-Encoding': 'zstd, gzip' },
+    }, (res) => {
+      const chunkTimes: number[] = []
+      const chunks: Buffer[] = []
+      res.on('data', (chunk) => {
+        chunkTimes.push(performance.now() - sseStart)
+        chunks.push(Buffer.from(chunk))
+      })
+      res.on('end', () => resolve({
+        status: res.statusCode ?? 0,
+        ce: res.headers['content-encoding'],
+        chunkTimes,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+  check(
+    'SSE (text/event-stream) stays uncompressed and streams without buffering',
+    sseResult.status === 200
+    && !sseResult.ce
+    && sseResult.chunkTimes.length >= 2
+    && (sseResult.chunkTimes.at(-1)! - sseResult.chunkTimes[0]) >= 150
+    && sseResult.body.includes('data: chunk-1')
+    && sseResult.body.includes('data: chunk-2'),
+    `status=${sseResult.status} ce=${sseResult.ce} chunks=${JSON.stringify(sseResult.chunkTimes.map(Math.round))}`,
+  )
+}
+
 await checkRoutes()
 await checkClientIp()
+await checkCompression()
 await checkWebSocket()
 await checkConfigJs()
 await checkConsole()

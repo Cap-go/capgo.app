@@ -2,7 +2,8 @@ import type { Context } from 'hono'
 import { Buffer } from 'node:buffer'
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { getOrSetBoundedCache } from './bounded_cache.ts'
-import { DELETE_OBJECTS_MAX_KEYS, initS3, s3 } from './s3.ts'
+import { DELETE_OBJECTS_MAX_KEYS, initS3, resolveStorageEndpoint, s3 } from './s3.ts'
+import { presignS3GetUrlSync } from './s3_sign.ts'
 import { getEnv } from './utils.ts'
 
 // Avatars, org logos and app icons live in R2 under this prefix of the main
@@ -83,7 +84,7 @@ function trimSlashes(value: string, { start = true, end = false } = {}) {
 }
 
 export function imageObjectKey(path: string) {
-  return `${IMAGE_KEY_PREFIX}${trimSlashes(path)}`
+  return `${IMAGE_KEY_PREFIX}${path.charCodeAt(0) === 47 /* '/' */ ? trimSlashes(path) : path}`
 }
 
 function folderKey(prefix: string) {
@@ -281,11 +282,65 @@ export async function removeImageFolder(c: Context, prefix: string, options: { d
   return result.deleted
 }
 
-/** Presigned R2 GET URL for an image object path. Callers must check ownership first. */
-export function presignImageUrl(c: Context, path: string, expirySeconds = IMAGE_SIGNED_URL_TTL_SECONDS): Promise<string> {
-  return initS3(c).getPresignedUrl('GET', imageObjectKey(path), {
+interface ResolvedImagePresignConfig {
+  endPoint: string
+  bucket: string
+  accessKey: string
+  secretKey: string
+  region: string
+}
+
+// Per-request hoist so 1,000-row list responses resolve S3 env & endpoint once per Context.
+const requestPresignConfigCache = new WeakMap<object, ResolvedImagePresignConfig>()
+
+function getImagePresignConfig(c: Context): ResolvedImagePresignConfig {
+  const cacheable = c !== null && typeof c === 'object'
+  if (cacheable) {
+    const cached = requestPresignConfigCache.get(c)
+    if (cached)
+      return cached
+  }
+  const config: ResolvedImagePresignConfig = {
+    endPoint: resolveStorageEndpoint(c),
+    bucket: getEnv(c, 'S3_BUCKET'),
+    accessKey: getEnv(c, 'S3_ACCESS_KEY_ID'),
+    secretKey: getEnv(c, 'S3_SECRET_ACCESS_KEY'),
+    region: getEnv(c, 'S3_REGION') || 'us-east-1',
+  }
+  if (cacheable)
+    requestPresignConfigCache.set(c, config)
+  return config
+}
+
+/** Synchronous presigned R2 GET URL for an image object path. Callers must check ownership first. */
+export function presignImageUrlSync(
+  c: Context,
+  path: string,
+  expirySeconds = IMAGE_SIGNED_URL_TTL_SECONDS,
+  requestDate?: Date,
+): string {
+  const config = getImagePresignConfig(c)
+  return presignS3GetUrlSync({
+    endPoint: config.endPoint,
+    bucket: config.bucket,
+    objectName: imageObjectKey(path),
+    accessKey: config.accessKey,
+    secretKey: config.secretKey,
+    region: config.region,
+    pathStyle: true,
     expirySeconds: Math.min(expirySeconds, IMAGE_SIGNED_URL_TTL_SECONDS),
+    requestDate,
   })
+}
+
+/** Presigned R2 GET URL for an image object path. Callers must check ownership first. */
+export async function presignImageUrl(
+  c: Context,
+  path: string,
+  expirySeconds = IMAGE_SIGNED_URL_TTL_SECONDS,
+  requestDate?: Date,
+): Promise<string> {
+  return presignImageUrlSync(c, path, expirySeconds, requestDate)
 }
 
 function imageTokenKey(c: Context): Buffer | null {

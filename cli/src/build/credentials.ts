@@ -158,9 +158,9 @@ function isValidSavedCredentialsFile(value: unknown): value is AllCredentials {
 }
 
 /**
- * Load all credentials from file (global or local)
+ * Load all credentials from a single scope file (local when `local` is true, otherwise global)
  */
-async function loadAllCredentials(local?: boolean, throwOnReadError = false): Promise<AllCredentials> {
+async function loadCredentialsFile(local?: boolean, throwOnReadError = false): Promise<AllCredentials> {
   const filePath = getCredentialsPath(local)
   let content: string
   try {
@@ -183,9 +183,43 @@ async function loadAllCredentials(local?: boolean, throwOnReadError = false): Pr
       throw new Error(`Cannot parse saved credentials file: ${quoteCredentialsExportTerminalValue(filePath)}`)
     return {}
   }
+  if (!isPlainRecord(parsed)) {
+    if (throwOnReadError)
+      throw new Error(`Invalid saved credentials structure: ${quoteCredentialsExportTerminalValue(filePath)}`)
+    return {}
+  }
   if (throwOnReadError && !isValidSavedCredentialsFile(parsed))
     throw new Error(`Invalid saved credentials structure: ${quoteCredentialsExportTerminalValue(filePath)}`)
   return parsed as AllCredentials
+}
+
+/**
+ * Load all saved credentials mapped by app ID.
+ * Reads and parses each scope's credentials file at most once.
+ * - `local === true`: reads only the local `.capgo-credentials.json` file.
+ * - `local === false`: reads only the global `~/.capgo-credentials/credentials.json` file.
+ * - `local === undefined`: reads both files once and merges them with local taking precedence over global.
+ */
+export async function loadAllCredentials(
+  local?: boolean,
+  throwOnReadError = false,
+): Promise<AllCredentials> {
+  if (local !== undefined)
+    return loadCredentialsFile(local, throwOnReadError)
+
+  const localAll = await loadCredentialsFile(true, throwOnReadError)
+  const globalAll = await loadCredentialsFile(false, throwOnReadError)
+
+  const merged: AllCredentials = {}
+  for (const [appId, saved] of Object.entries(localAll)) {
+    if (saved)
+      merged[appId] = saved
+  }
+  for (const [appId, saved] of Object.entries(globalAll)) {
+    if (saved && !Object.hasOwn(merged, appId))
+      merged[appId] = saved
+  }
+  return merged
 }
 
 /**
@@ -197,38 +231,14 @@ export async function loadSavedCredentials(
   local?: boolean,
   throwOnReadError = false,
 ): Promise<SavedCredentials | null> {
-  // If local is explicitly set, only check that location
-  if (local !== undefined) {
-    const all = await loadAllCredentials(local, throwOnReadError)
-    if (!appId) {
-      const appIds = Object.keys(all)
-      if (appIds.length === 0)
-        return null
-      return all[appIds[0]] || null
-    }
-    return all[appId] || null
-  }
-
-  // Otherwise, check local first, then global (local takes precedence)
-  const localAll = await loadAllCredentials(true, throwOnReadError)
-  const globalAll = await loadAllCredentials(false, throwOnReadError)
-
-  // If no appId provided, try to get default (backward compatibility)
+  const all = await loadAllCredentials(local, throwOnReadError)
   if (!appId) {
-    // Check local first
-    const localAppIds = Object.keys(localAll)
-    if (localAppIds.length > 0)
-      return localAll[localAppIds[0]] || null
-
-    // Then global
-    const globalAppIds = Object.keys(globalAll)
-    if (globalAppIds.length === 0)
+    const appIds = Object.keys(all)
+    if (appIds.length === 0)
       return null
-    return globalAll[globalAppIds[0]] || null
+    return all[appIds[0]] || null
   }
-
-  // Return local if exists, otherwise global
-  return localAll[appId] || globalAll[appId] || null
+  return Object.hasOwn(all, appId) ? (all[appId] || null) : null
 }
 
 /**
@@ -239,10 +249,10 @@ export async function loadSavedPlatformCredentialsWithPath(
   appId: string,
   platform: 'ios' | 'android',
 ): Promise<{ credentials: Partial<BuildCredentials>, path: string } | null> {
-  const localApp = (await loadAllCredentials(true))[appId]
+  const localApp = (await loadCredentialsFile(true))[appId]
   if (localApp)
     return localApp[platform] ? { credentials: localApp[platform]!, path: getCredentialsPath(true) } : null
-  const globalApp = (await loadAllCredentials(false))[appId]
+  const globalApp = (await loadCredentialsFile(false))[appId]
   return globalApp?.[platform] ? { credentials: globalApp[platform]!, path: getCredentialsPath(false) } : null
 }
 
@@ -483,7 +493,7 @@ export async function updateSavedCredentials(
   credentials: Partial<BuildCredentials>,
   local?: boolean,
 ): Promise<void> {
-  const all = await loadAllCredentials(local)
+  const all = await loadCredentialsFile(local)
   const saved = all[appId] || {}
 
   saved[platform] = {
@@ -505,7 +515,7 @@ export async function removeSavedCredentialKeys(
   keys: string[],
   local?: boolean,
 ): Promise<void> {
-  const all = await loadAllCredentials(local)
+  const all = await loadCredentialsFile(local)
   const saved = all[appId]
   if (!saved || !saved[platform])
     return
@@ -522,7 +532,7 @@ export async function removeSavedCredentialKeys(
  * Clear saved credentials for a specific app and/or platform
  */
 export async function clearSavedCredentials(appId?: string, platform?: 'ios' | 'android', local?: boolean): Promise<void> {
-  const all = await loadAllCredentials(local)
+  const all = await loadCredentialsFile(local)
 
   if (!appId) {
     // Clear all apps
@@ -564,7 +574,7 @@ export async function getSavedCredentials(appId: string, platform: 'ios' | 'andr
  * List all apps that have saved credentials
  */
 export async function listAllApps(local?: boolean): Promise<string[]> {
-  const all = await loadAllCredentials(local)
+  const all = await loadCredentialsFile(local)
   return Object.keys(all)
 }
 
