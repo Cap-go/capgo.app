@@ -1,2 +1,2 @@
 SELECT *
-FROM public.delta_gc_claim_unsettled(:limit)
+FROM private.delta_gc_claim_unsettled(:limit, true)
