@@ -1,4 +1,5 @@
 tests/ai-onboarding-agent-postgres.test.ts
+tests/app-list-membership-inputs.test.ts
 tests/app-onboarding-builder-v4.db.test.ts
 tests/app-onboarding-double-intent.test.ts
 tests/app-onboarding-v3-postgres.test.ts
