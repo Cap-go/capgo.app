@@ -352,6 +352,30 @@ per-request bandwidth work on the files or plugin path. Self-hosted keeps
 `createStatsBandwidth` + `cron_stat_app`. Token, backfill and accuracy:
 [docs/files-bandwidth.md](docs/files-bandwidth.md).
 
+### Post-merge production check for routing changes
+
+Reason: in the 2026-12-30 Huckleberry outage, changes in #4760 caused customer
+bundle downloads through custom domains and `updater.capgo.com.cn` to fail with
+404, because `/files` requests reached the wrong worker; #5018 fixed it.
+
+After merging anything that touches Cloudflare snippets
+(`cloudflare_workers/snippet/index.js`,
+`cloudflare_workers/files_edge_cache/index.js`, `scripts/snippet/`), routing
+(`cloudflare_workers/files/cloudflare.config.ts`,
+`cloudflare_workers/plugin/cloudflare.config.ts`), `/files`, or
+`custom-domains.ts` (`scripts/snippet/custom-domains.ts`,
+`backend/functions/_backend/utils/custom-domains.ts`), do these steps in order:
+
+1. Deploy.
+2. Download a real bundle (`/files/read/attachments/...`) through
+   `plugin.capgo.app`, then `updater.capgo.com.cn`, then a real active customer
+   custom domain. Each download must return 200 or 206.
+3. Check the `x-worker-source` response header shows `capgo_files-prod*` on each
+   download, as in `scripts/smoke-files-routing.ts`.
+4. Check prod logs show no new 404s.
+
+Only then say it's fixed.
+
 ### PostgreSQL Function Security
 
 **ALWAYS set an empty search path in every PostgreSQL function.**
