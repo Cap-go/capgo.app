@@ -60,8 +60,7 @@ const organizationStore = useOrganizationStore()
 const dialogStore = useDialogV2Store()
 
 const auditLogs = ref<ExtendedAuditLog[]>([])
-const membersMap = ref<Map<string, { uid: string, email: string }>>(new Map())
-const membersLoaded = ref(false)
+let membersMap: Map<string, { uid: string, email: string }> | undefined
 const isLoading = ref(true)
 const search = ref('')
 const currentPage = ref(1)
@@ -69,6 +68,7 @@ const total = ref(0)
 const hasMore = ref(false)
 const pageSize = 20
 let latestFetchId = 0
+let unmounted = false
 let latestDetailFetchId = 0
 
 // Modal state
@@ -264,7 +264,13 @@ function getActorUserEmail(item: ExtendedAuditLog): string | null {
   if (item.actor_type !== 'user')
     return null
 
-  return item.actor_user_email || item.user?.email || null
+  return item.actor_user_email?.trim() || item.user?.email || null
+}
+
+function fallbackMemberId(item: ExtendedAuditLog) {
+  if (item.actor_type !== 'user' || getActorUserEmail(item))
+    return null
+  return item.actor_user_id?.trim() || item.user_id?.trim()
 }
 
 function getActorDisplay(item: ExtendedAuditLog): string {
@@ -388,16 +394,12 @@ const activeSort = computed<{ key: 'created_at' | 'table_name' | 'operation', as
   }
 })
 
-async function loadMembers(expectedOrgId: string) {
-  if (membersLoaded.value)
-    return
-
+async function loadMembers(isCurrent: () => boolean) {
   try {
     const membersList = await organizationStore.getMembers()
-    if (props.orgId !== expectedOrgId)
-      return
-    membersMap.value = new Map(membersList.map(m => [m.uid, m]))
-    membersLoaded.value = true
+    // getMembers also returns [] on RPC failure. Let the next legacy page retry.
+    if (isCurrent() && membersList.length)
+      membersMap = new Map(membersList.map(m => [m.uid, m]))
   }
   catch (error) {
     console.error('Error fetching members:', error)
@@ -427,11 +429,11 @@ function buildAuditLogsQuery(requestedOrgId: string, sort: { key: 'created_at' |
 }
 
 function attachAuditLogMembers(rows: ExtendedAuditLog[]) {
+  if (!membersMap)
+    return
   for (const item of rows) {
-    if (item.actor_type !== 'user')
-      continue
-    const memberId = item.actor_user_id || item.user_id
-    const member = memberId ? membersMap.value.get(memberId) : undefined
+    const memberId = fallbackMemberId(item)
+    const member = memberId ? membersMap.get(memberId) : undefined
     if (member)
       item.user = member
   }
@@ -455,13 +457,11 @@ async function fetchAuditLogs({ append = false } = {}) {
   const requestedOrgId = props.orgId
   const requestedPage = currentPage.value
   const sort = activeSort.value
-  const isCurrent = () => requestId === latestFetchId && props.orgId === requestedOrgId
+  const isCurrent = () => !unmounted && requestId === latestFetchId && props.orgId === requestedOrgId
   isLoading.value = true
   try {
-    const [{ data, error, count }] = await Promise.all([
-      buildAuditLogsQuery(requestedOrgId, sort).range((requestedPage - 1) * pageSize, requestedPage * pageSize - 1),
-      loadMembers(requestedOrgId),
-    ])
+    const { data, error, count } = await buildAuditLogsQuery(requestedOrgId, sort)
+      .range((requestedPage - 1) * pageSize, requestedPage * pageSize - 1)
 
     if (!isCurrent())
       return
@@ -475,6 +475,11 @@ async function fetchAuditLogs({ append = false } = {}) {
     }
 
     const rows = (data ?? []) as ExtendedAuditLog[]
+    if (!membersMap && rows.some(fallbackMemberId)) {
+      await loadMembers(isCurrent)
+      if (!isCurrent())
+        return
+    }
     attachAuditLogMembers(rows)
     applyAuditLogPage(rows, count, append)
   }
@@ -564,13 +569,14 @@ const selectedLogChanges = computed(() => {
 })
 
 const debouncedSearch = useDebounceFn(() => {
+  if (unmounted)
+    return
   currentPage.value = 1
   fetchAuditLogs()
 }, 500)
 
 watch(() => props.orgId, () => {
-  membersLoaded.value = false
-  membersMap.value = new Map()
+  membersMap = undefined
   refreshData()
 })
 
@@ -588,6 +594,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  unmounted = true
   document.removeEventListener('click', handleClickOutside)
 })
 </script>

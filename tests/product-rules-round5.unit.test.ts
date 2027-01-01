@@ -378,6 +378,104 @@ describe('AuditLogTable product rules', () => {
   })
 })
 
+describe('AuditLogTable actor lookup', () => {
+  const user = { id: 1, created_at: '2026-12-07T00:00:00Z', actor_type: 'user', actor_user_id: 'u1', user_id: 'u2' }
+  const saved = { ...user, actor_user_email: 'saved@example.com' }
+  const members = [{ uid: 'u1', email: 'current@example.com' }, { uid: 'u2', email: 'legacy@example.com' }]
+
+  async function mountActors(range: ReturnType<typeof vi.fn>) {
+    const query = { select: () => query, eq: () => query, order: () => query, range }
+    mocks.from.mockReturnValue(query)
+    const { default: AuditLogTable } = await import('../src/components/tables/AuditLogTable.vue')
+    const orgId = ref('org-1')
+    const { host } = mountWithI18n(defineComponent(() => () => orgId.value ? h(AuditLogTable, { orgId: orgId.value }) : null))
+    await flushPromises()
+    const reload = async () => {
+      host.querySelector<HTMLElement>('thead th')!.click()
+      await flushPromises()
+    }
+    return { host, orgId, reload }
+  }
+
+  it('only loads members on the first page with a recoverable missing email', async () => {
+    const page = [
+      saved,
+      { ...user, actor_user_id: null, user_id: null },
+      { ...user, actor_user_id: ' ', user_id: '' },
+      { ...user, actor_type: 'apikey' },
+      { ...user, actor_type: 'system' },
+      { ...user, actor_type: 'unknown' },
+    ]
+    const first = Array.from({ length: 20 }, (_, i) => ({ ...page[i % page.length], id: i + 1 }))
+    const older = [{ ...user, id: 21 }, { ...user, id: 22, actor_user_id: null }, { ...saved, id: 23 }]
+    const range = vi.fn(async (from: number, to: number) => ({ data: [...first, ...older].slice(from, to + 1).map(row => ({ ...row })), count: 23 }))
+    mocks.getMembers.mockResolvedValue(members)
+    const { host, reload } = await mountActors(range)
+    expect(mocks.getMembers).not.toHaveBeenCalled()
+    expect(host.textContent).toContain(saved.actor_user_email)
+    host.querySelector<HTMLButtonElement>('nav button')!.click()
+    await flushPromises()
+    expect(mocks.getMembers).toHaveBeenCalledTimes(1)
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(23)
+    expect(Array.from(host.querySelectorAll('tbody td:nth-child(4)')).slice(-3).map(cell => cell.textContent)).toEqual([
+      'current@example.com',
+      'legacy@example.com',
+      saved.actor_user_email,
+    ])
+    await reload()
+    host.querySelector<HTMLButtonElement>('nav button')!.click()
+    await flushPromises()
+    expect(mocks.getMembers).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('legacy@example.com')
+  })
+
+  it('discards late member data even when the same organization is selected again', async () => {
+    const slow = Promise.withResolvers<typeof members>()
+    mocks.getMembers.mockReturnValueOnce(slow.promise).mockResolvedValue(members)
+    const range = vi.fn()
+      .mockResolvedValueOnce({ data: [{ ...user }] })
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValueOnce({ data: [saved] })
+      .mockResolvedValue({ data: [{ ...user }] })
+    const { host, orgId, reload } = await mountActors(range)
+    orgId.value = 'org-2'
+    await flushPromises()
+    orgId.value = 'org-1'
+    await flushPromises()
+    slow.resolve([{ uid: 'u1', email: 'stale@example.com' }])
+    await flushPromises()
+    expect(host.textContent).toContain(saved.actor_user_email)
+    await reload()
+    expect(host.textContent).toContain('current@example.com')
+    expect(mocks.getMembers).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips lookup on audit errors and retries a failed member lookup on the next legacy page', async () => {
+    const range = vi.fn()
+      .mockResolvedValueOnce({ data: null, error: new Error('offline') })
+      .mockImplementation(async () => ({ data: [{ ...user, actor_user_email: ' ' }] }))
+    mocks.getMembers.mockResolvedValueOnce([]).mockResolvedValue(members)
+    const { host, reload } = await mountActors(range)
+    expect(mocks.toastError).toHaveBeenCalledWith(messages['error-fetching-audit-logs'])
+    expect(mocks.getMembers).not.toHaveBeenCalled()
+    await reload()
+    expect(host.textContent).toContain('u1')
+    await reload()
+    expect(host.textContent).toContain('current@example.com')
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not request the new organization’s members for an unmounted table', async () => {
+    const slow = Promise.withResolvers<{ data: typeof user[] }>()
+    const { orgId } = await mountActors(vi.fn(() => slow.promise))
+    orgId.value = ''
+    await nextTick()
+    slow.resolve({ data: [user] })
+    await flushPromises()
+    expect(mocks.getMembers).not.toHaveBeenCalled()
+  })
+})
+
 describe('HistoryTable & ChannelHistoryTable product rules', () => {
   it('loads bundle history immediately on mount and paging without delayed duplicate queries', async () => {
     const { default: DataTable } = await import('../src/components/DataTable.vue')
