@@ -1243,11 +1243,11 @@ export declare namespace getUserProfileById {
 }
 
 export const getWebhookDeliveryStats24h = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT\n  count(*) FILTER (WHERE status = 'success')::int AS success,\n  count(*) FILTER (WHERE status = 'failed')::int AS failed,\n  count(*) FILTER (WHERE status = 'pending')::int AS pending\nFROM (\n  SELECT status\n  FROM public.webhook_deliveries\n  WHERE webhook_id = :webhookId\n    AND created_at >= :since::timestamptz\n  LIMIT 1000\n) recent\n",
+  sql: "SELECT\n  count(*) FILTER (WHERE status = 'success')::int AS success,\n  count(*) FILTER (WHERE status = 'failed')::int AS failed,\n  count(*) FILTER (WHERE status = 'pending')::int AS pending\nFROM (\n  SELECT status\n  FROM public.webhook_deliveries\n  WHERE webhook_id = :webhookId\n    AND created_at >= :since::timestamptz\n  ORDER BY created_at DESC\n  LIMIT 1000\n) recent\n",
   params: ["webhookId","since"],
   cardinality: "one",
   readOnly: true,
-  text: "SELECT\n  count(*) FILTER (WHERE status = 'success')::int AS success,\n  count(*) FILTER (WHERE status = 'failed')::int AS failed,\n  count(*) FILTER (WHERE status = 'pending')::int AS pending\nFROM (\n  SELECT status\n  FROM public.webhook_deliveries\n  WHERE webhook_id = $1\n    AND created_at >= $2::timestamptz\n  LIMIT 1000\n) recent",
+  text: "SELECT\n  count(*) FILTER (WHERE status = 'success')::int AS success,\n  count(*) FILTER (WHERE status = 'failed')::int AS failed,\n  count(*) FILTER (WHERE status = 'pending')::int AS pending\nFROM (\n  SELECT status\n  FROM public.webhook_deliveries\n  WHERE webhook_id = $1\n    AND created_at >= $2::timestamptz\n  ORDER BY created_at DESC\n  LIMIT 1000\n) recent",
   order: ["webhookId","since"],
   marks: [[267,269],[292,294]],
   inputs: {"webhookId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"since":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false}},
