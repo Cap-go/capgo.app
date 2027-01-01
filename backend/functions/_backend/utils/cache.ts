@@ -4,6 +4,31 @@ import { cloudlogErr, serializeError } from './logging.ts'
 
 const CACHE_METHOD = 'GET'
 
+/**
+ * Known production API hosts whose Cache API entries do not persist in
+ * Cloudflare (measured in production 2026-12-02; see
+ * `cloudflare_workers/snippet/index.js` and
+ * `backend/functions/_backend/plugin_runtime/utils/cache.ts`).
+ * Rewriting them onto `plugin.eu.capgo.app` (on the same `capgo.app` zone)
+ * gives `capgo_api-prod` working Cache API persistence across reads, writes,
+ * and deletes while keeping preprod, localhost, and self-hosted domains
+ * unchanged.
+ */
+const CANONICAL_API_CACHE_HOSTS: Readonly<Record<string, string>> = {
+  'api.capgo.app': 'plugin.eu.capgo.app',
+  'api.capgo.com.cn': 'plugin.eu.capgo.app',
+}
+
+/**
+ * Normalize known non-persisting API hostnames onto the canonical Cache API
+ * host on the `capgo.app` zone so reads, writes, and deletes share one
+ * persisting namespace. Preprod, localhost, and custom/self-hosted hostnames
+ * keep their own hostname unchanged.
+ */
+export function canonicalApiCacheHostname(hostname: string): string {
+  return CANONICAL_API_CACHE_HOSTS[hostname.toLowerCase()] ?? hostname
+}
+
 /** Hot-path Cache API reads must not block /updates P999 when CF Cache stalls. */
 export const CACHE_MATCH_TIMEOUT_MS = 20
 /** Cache puts also run under waitUntil and inflate Workers Wall Time charts. */
@@ -86,6 +111,7 @@ export class CacheHelper {
 
   buildRequest(path: string, params: CacheKeyParams = {}) {
     const url = new URL(this.context.req.url)
+    url.hostname = canonicalApiCacheHostname(url.hostname)
     url.pathname = path
     url.search = ''
     Object.entries(params).forEach(([key, value]) => {

@@ -11,9 +11,11 @@
 // Two checks:
 //   1. NONE of the forbidden dev markers appear in dist/index.js.
 //   2. ALL six MCP onboarding tool names ARE present (builder + live-update).
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 
-const bundle = readFileSync(new URL('../dist/index.js', import.meta.url), 'utf8')
+const distDir = new URL('../dist/', import.meta.url)
+const cliJsFiles = readdirSync(distDir).filter(name => name.endsWith('.js')).sort()
+const bundle = cliJsFiles.map(name => readFileSync(new URL(name, distDir), 'utf8')).join('\n')
 
 const forbidden = ['__CAPGO_DEV__', 'CAPGO_SPOOF', 'src/__dev__/', '__CAPGO_MCP_ONBOARDING__', '__CAPGO_MCP_LIVE_UPDATE__']
 const requiredTools = ['start_capgo_builder_onboarding', 'capgo_builder_onboarding_next_step', 'capgo_builder_onboarding_explain', 'start_capgo_live_update_onboarding', 'capgo_live_update_onboarding_next_step', 'capgo_live_update_onboarding_explain']

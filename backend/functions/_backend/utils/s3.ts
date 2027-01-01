@@ -27,26 +27,58 @@ function resolveEndpointProtocol(c: Context): 'http' | 'https' {
   return getEnv(c, 'S3_SSL') === 'true' ? 'https' : 'http'
 }
 
+interface CachedEndpointInfo {
+  normalized: string
+  isLocalStorage: boolean
+}
+
+const ENDPOINT_INFO_CACHE_MAX_SIZE = 32
+const parsedEndpointInfoCache = new Map<string, CachedEndpointInfo>()
+
+function getCachedEndpointInfo(rawEndpoint: string): CachedEndpointInfo | null {
+  const cached = parsedEndpointInfoCache.get(rawEndpoint)
+  if (cached)
+    return cached
+  try {
+    const endpointUrl = new URL(rawEndpoint)
+    const info: CachedEndpointInfo = {
+      normalized: endpointUrl.toString(),
+      isLocalStorage: endpointUrl.pathname.startsWith('/storage/v1/s3')
+        && ['localhost', '127.0.0.1', 'kong'].includes(endpointUrl.hostname),
+    }
+    if (parsedEndpointInfoCache.size >= ENDPOINT_INFO_CACHE_MAX_SIZE) {
+      const oldestKey = parsedEndpointInfoCache.keys().next().value
+      if (oldestKey !== undefined)
+        parsedEndpointInfoCache.delete(oldestKey)
+    }
+    parsedEndpointInfoCache.set(rawEndpoint, info)
+    return info
+  }
+  catch {
+    return null
+  }
+}
+
 /**
  * `serverSide` is for requests this runtime sends itself rather than presigned
  * URLs handed to clients. It only changes the local Supabase Storage endpoint.
  */
 export function resolveStorageEndpoint(c: Context, options: { serverSide?: boolean } = {}): string {
   const storageEndpoint = getEnv(c, 'S3_ENDPOINT')
-  const protocol = resolveEndpointProtocol(c)
   const rawEndpoint = storageEndpoint.includes('://')
     ? storageEndpoint
-    : `${protocol}://${storageEndpoint}`
+    : `${resolveEndpointProtocol(c)}://${storageEndpoint}`
+
+  const cached = getCachedEndpointInfo(rawEndpoint)
+  if (!cached)
+    return rawEndpoint
+
+  if (!cached.isLocalStorage || getEnv(c, 'S3_REWRITE_LOCAL_ENDPOINT') === 'false')
+    return cached.normalized
 
   try {
+    const protocol = resolveEndpointProtocol(c)
     const endpointUrl = new URL(rawEndpoint)
-    const looksLikeLocalStorage = endpointUrl.pathname.startsWith('/storage/v1/s3')
-      && ['localhost', '127.0.0.1', 'kong'].includes(endpointUrl.hostname)
-    const rewriteLocalEndpoint = getEnv(c, 'S3_REWRITE_LOCAL_ENDPOINT') !== 'false'
-
-    if (!looksLikeLocalStorage || !rewriteLocalEndpoint)
-      return endpointUrl.toString()
-
     const forwardedPort = firstForwardedHeaderValue(c.req.header('X-Forwarded-Port'))
     if (options.serverSide) {
       // Local Kong tells Storage its published port, and Storage checks the

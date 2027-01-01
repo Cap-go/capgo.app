@@ -1,3 +1,4 @@
+tests/app-list-membership-inputs.test.ts
 tests/chart-refresh-rpc.test.ts
 tests/default-apikeys-owner-cap.test.ts
 tests/delta-storage-v2.test.ts

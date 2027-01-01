@@ -3,7 +3,7 @@
  * MCP cloud-build spawn command resolution (Windows-safe node entry, not npx.cmd).
  */
 import process from 'node:process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -50,6 +50,17 @@ test('resolveCurrentCliEntryFromModulePath uses bundled dist/index.js when inlin
   const bundled = join(cwd, 'node_modules', '@capgo', 'cli', 'dist', 'index.js')
   const entry = resolveCurrentCliEntryFromModulePath(bundled, cwd)
   eq(entry, bundled)
+})
+
+test('resolveCurrentCliEntryFromModulePath resolves dist/index.js from split dist chunk', () => {
+  const distDir = join(cwd, 'split-pkg', 'dist')
+  mkdirSync(distDir, { recursive: true })
+  const entryPath = join(distDir, 'index.js')
+  const chunkPath = join(distDir, 'server-abc123.js')
+  writeFileSync(entryPath, '#!/usr/bin/env node\n')
+  writeFileSync(chunkPath, 'export {}\n')
+  const entry = resolveCurrentCliEntryFromModulePath(chunkPath, cwd)
+  eq(entry, entryPath)
 })
 
 test('resolveCapgoBuildSpawnCommand uses node execPath, not npx', () => {

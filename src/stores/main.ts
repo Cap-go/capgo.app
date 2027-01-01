@@ -3,6 +3,7 @@ import type { User } from '~/services/consoleClient'
 import type { Database } from '~/types/database.types'
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { ref, shallowRef, watch } from 'vue'
+import { clearOrgProblemOccurrencesCache } from '~/services/compatibilityEvents'
 import {
   clearSpoof,
   findBestPlan,
@@ -131,6 +132,7 @@ export const useMainStore = defineStore('main', () => {
     pendingPlans.value = undefined
     if (previous?.id !== next?.id) {
       plans.value = []
+      clearOrgProblemOccurrencesCache()
       clearSimulatorSessions()
       dashboardFetched.value = false
       initialLoad.reset()
@@ -153,6 +155,7 @@ export const useMainStore = defineStore('main', () => {
     reset(config.apiHost)
     clearSpoof()
     clearImageCache()
+    clearOrgProblemOccurrencesCache()
     if (error)
       console.error('Failed to log out', error)
   }
