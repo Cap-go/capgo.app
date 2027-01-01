@@ -128,16 +128,16 @@ FROM (
     (12, 'idx_bandwidth_usage_app_time',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");'),
     -- Webhook deliveries pagination and status-filtered listing/count queries.
-    (13, 'idx_webhook_deliveries_webhook_created_at',
+    (14, 'idx_webhook_deliveries_webhook_created_at',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_deliveries_webhook_created_at ON public.webhook_deliveries USING btree (webhook_id, created_at DESC);'),
-    (14, 'idx_webhook_deliveries_webhook_status_created_at',
+    (15, 'idx_webhook_deliveries_webhook_status_created_at',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_deliveries_webhook_status_created_at ON public.webhook_deliveries USING btree (webhook_id, status, created_at DESC);'),
     -- Deploy history channel/app timeline pagination and previous-deploy lookups.
-    (15, 'idx_deploy_history_channel_deployed_at_id',
+    (16, 'idx_deploy_history_channel_deployed_at_id',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deploy_history_channel_deployed_at_id ON public.deploy_history USING btree (channel_id, deployed_at DESC, id DESC);'),
-    (16, 'idx_deploy_history_app_deployed_at_id',
+    (17, 'idx_deploy_history_app_deployed_at_id',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deploy_history_app_deployed_at_id ON public.deploy_history USING btree (app_id, deployed_at DESC, id DESC);'),
-    (17, 'idx_deploy_history_channel_app_created_at_id',
+    (18, 'idx_deploy_history_channel_app_created_at_id',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deploy_history_channel_app_created_at_id ON public.deploy_history USING btree (channel_id, app_id, created_at DESC, id DESC);')
     -- Index for public.is_not_deleted(email_check) RLS/auth probes and restore_deleted_account() deletes.
     (13, 'idx_deleted_account_email',
