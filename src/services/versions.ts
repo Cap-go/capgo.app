@@ -34,6 +34,7 @@ export function createBuiltinChannelVersion(channel: {
     key_id: null,
     link: null,
     manifest: null,
+    manifest_checksum: null,
     manifest_count: 0,
     min_update_version: null,
     name: 'builtin',
