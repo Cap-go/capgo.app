@@ -1731,6 +1731,7 @@ export const listDeviceVersions = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT id, name\nFROM public.app_versions\nWHERE app_id = :appId\n",
   params: ["appId"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT id, name\nFROM public.app_versions\nWHERE app_id = $1",
   order: ["appId"],
   marks: [[56,58]],
