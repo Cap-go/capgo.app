@@ -5,6 +5,7 @@
 -- 20270101083000_optimize_get_orgs_v7.sql,
 -- 20270101030700_cron_stat_org_and_preview_ilike.sql,
 -- 20270101090000_stats_audit_builds_devices_indexes.sql,
+-- 20270101084000_index_webhook_deliveries_and_deploy_history.sql,
 -- 20270101082000_index_deleted_account_email_and_stable_is_not_deleted.sql,
 -- 20270101070000_pgmq_cleanup_and_bounded_waker.sql,
 -- 20261230073000_index_version_and_bandwidth_usage.sql.
@@ -72,6 +73,11 @@ WHERE n.nspname = 'public'
     'idx_org_stats_refresh_state_pending',
     'idx_build_requests_owner_org_created_at',
     'idx_devices_app_id_updated_at',
+    'idx_webhook_deliveries_webhook_created_at',
+    'idx_webhook_deliveries_webhook_status_created_at',
+    'idx_deploy_history_channel_deployed_at_id',
+    'idx_deploy_history_app_deployed_at_id',
+    'idx_deploy_history_channel_app_created_at_id',
     'idx_stripe_info_active_paying_anchor_end',
     'idx_orgs_id_cover_customer_id',
     'idx_deleted_account_email',
@@ -146,12 +152,24 @@ FROM (
     (12, 'idx_bandwidth_usage_app_time',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");'),
     -- 20270101090000_stats_audit_builds_devices_indexes.sql (light tables only; see heavy section).
-    (16, 'idx_build_requests_owner_org_created_at',
+    (21, 'idx_build_requests_owner_org_created_at',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_build_requests_owner_org_created_at ON public.build_requests USING btree (owner_org, created_at DESC);'),
     -- Full (app_id, updated_at DESC) index for unfiltered device recency scans. The partial
     -- idx_devices_app_onboarding_signals_updated_at (ord 3) is kept: onboarding lookups need it.
-    (17, 'idx_devices_app_id_updated_at',
+    (22, 'idx_devices_app_id_updated_at',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_id_updated_at ON public.devices USING btree (app_id, updated_at DESC);'),
+    -- Webhook deliveries pagination and status-filtered listing/count queries.
+    (16, 'idx_webhook_deliveries_webhook_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_deliveries_webhook_created_at ON public.webhook_deliveries USING btree (webhook_id, created_at DESC);'),
+    (17, 'idx_webhook_deliveries_webhook_status_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_deliveries_webhook_status_created_at ON public.webhook_deliveries USING btree (webhook_id, status, created_at DESC);'),
+    -- Deploy history channel/app timeline pagination and previous-deploy lookups.
+    (18, 'idx_deploy_history_channel_deployed_at_id',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deploy_history_channel_deployed_at_id ON public.deploy_history USING btree (channel_id, deployed_at DESC, id DESC);'),
+    (19, 'idx_deploy_history_app_deployed_at_id',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deploy_history_app_deployed_at_id ON public.deploy_history USING btree (app_id, deployed_at DESC, id DESC);'),
+    (20, 'idx_deploy_history_channel_app_created_at_id',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deploy_history_channel_app_created_at_id ON public.deploy_history USING btree (channel_id, app_id, created_at DESC, id DESC);'),
     -- get_orgs_v7: partial covering indexes for active paying stripe_info and orgs id -> customer_id rank lookup.
     (14, 'idx_stripe_info_active_paying_anchor_end',
       $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stripe_info_active_paying_anchor_end ON public.stripe_info USING btree (subscription_anchor_end) INCLUDE (customer_id, canceled_at) WHERE (status = 'succeeded');$idx$),
@@ -310,6 +328,10 @@ FROM (
     ('idx_stats_app_id_version_name', 'idx_stats_app_id_version_name_created_at'),
     ('idx_audit_logs_table_name', 'idx_audit_logs_table_record_created_at'),
     ('idx_build_requests_org', 'idx_build_requests_owner_org_created_at')
+    -- 20270101084000_index_webhook_deliveries_and_deploy_history.sql: leading-prefix duplicates.
+    ('webhook_deliveries_webhook_id_idx', 'idx_webhook_deliveries_webhook_created_at'),
+    ('deploy_history_app_id_idx', 'idx_deploy_history_app_deployed_at_id'),
+    ('deploy_history_channel_app_idx', 'idx_deploy_history_channel_app_created_at_id')
 ) AS pairs(old_idx, cover_idx)
 WHERE EXISTS (
   SELECT 1
