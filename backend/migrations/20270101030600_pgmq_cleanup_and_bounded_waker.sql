@@ -1,11 +1,11 @@
 -- 10WH R4-7: Bound pgmq waker counts and eliminate redundant scans in
 -- cleanup_queue_messages.
 --
--- Companion zero-downtime index script for large/busy production pgmq.q_*
--- tables: scripts/ops/top_queries_concurrent_indexes.sql
--- On small databases (local, CI), partial stuck-message indexes build inline
--- with a 500ms lock_timeout; on large production queues they emit a NOTICE
--- and skip so release deploys never take a write-blocking lock.
+-- Partial stuck-message indexes on existing pgmq.q_* tables are built only
+-- out-of-band with CREATE INDEX CONCURRENTLY
+-- (scripts/ops/top_queries_concurrent_indexes.sql); this migration takes no
+-- table locks on existing queues. Newly created queues get the index from
+-- pgmq.create_non_partitioned (empty table, no contention).
 
 -- ============================================================================
 -- 1. public.cleanup_queue_messages: single queue snapshot + active-set loop
@@ -158,123 +158,14 @@ $_$;
 -- =============================================================================
 -- 2. Partial indexes on pgmq.q_* (msg_id) WHERE read_ct > 5
 -- =============================================================================
-
-DO $$
-DECLARE
-  v_table record;
-  v_idx_name text;
-  v_rows bigint;
-  v_bytes bigint;
-  v_valid boolean;
-  v_prev_lock_timeout text := pg_catalog.current_setting('lock_timeout');
-  v_max_inline_rows CONSTANT bigint := 100000;
-  v_max_inline_bytes CONSTANT bigint := 16777216;
-BEGIN
-  IF pg_catalog.to_regnamespace('pgmq') IS NULL THEN
-    RETURN;
-  END IF;
-
-  FOR v_table IN
-    SELECT
-      c.oid,
-      c.relname,
-      c.reltuples,
-      c.relowner
-    FROM pg_catalog.pg_class AS c
-    INNER JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'pgmq'
-      AND c.relkind = 'r'
-      AND c.relname LIKE 'q\_%' ESCAPE '\'
-      AND EXISTS (
-        SELECT 1
-        FROM pg_catalog.pg_attribute AS a
-        WHERE a.attrelid = c.oid
-          AND a.attname = 'read_ct'
-          AND NOT a.attisdropped
-      )
-      AND EXISTS (
-        SELECT 1
-        FROM pg_catalog.pg_attribute AS a
-        WHERE a.attrelid = c.oid
-          AND a.attname = 'msg_id'
-          AND NOT a.attisdropped
-      )
-    ORDER BY c.relname
-  LOOP
-    v_idx_name := ((v_table.relname || '_stuck_read_ct_idx')::pg_catalog.name)::text;
-
-    IF NOT pg_catalog.pg_has_role(CURRENT_USER, v_table.relowner, 'USAGE') THEN
-      RAISE NOTICE 'Skipping inline build of pgmq.% on pgmq.% because current role does not own table',
-        v_idx_name, v_table.relname;
-      CONTINUE;
-    END IF;
-
-    -- Remove any INVALID leftover from a failed concurrent build before checking.
-    IF EXISTS (
-      SELECT 1
-      FROM pg_catalog.pg_class AS idx
-      INNER JOIN pg_catalog.pg_namespace AS ns ON ns.oid = idx.relnamespace
-      INNER JOIN pg_catalog.pg_index AS i ON i.indexrelid = idx.oid
-      WHERE ns.nspname = 'pgmq'
-        AND idx.relname = v_idx_name
-        AND NOT i.indisvalid
-    ) THEN
-      BEGIN
-        SET LOCAL lock_timeout = '500ms';
-        EXECUTE pg_catalog.format('DROP INDEX pgmq.%I', v_idx_name);
-        PERFORM pg_catalog.set_config('lock_timeout', v_prev_lock_timeout, true);
-      EXCEPTION WHEN lock_not_available OR deadlock_detected OR insufficient_privilege THEN
-        RAISE NOTICE 'Skipping inline drop of invalid index pgmq.% because lock/deadlock/privilege failed; handle via scripts/ops/top_queries_concurrent_indexes.sql',
-          v_idx_name;
-        CONTINUE;
-      END;
-    END IF;
-
-    SELECT EXISTS (
-      SELECT 1
-      FROM pg_catalog.pg_class AS idx
-      INNER JOIN pg_catalog.pg_namespace AS ns ON ns.oid = idx.relnamespace
-      INNER JOIN pg_catalog.pg_index AS i ON i.indexrelid = idx.oid
-      WHERE ns.nspname = 'pgmq'
-        AND idx.relname = v_idx_name
-        AND i.indisvalid
-    ) INTO v_valid;
-
-    IF v_valid THEN
-      CONTINUE;
-    END IF;
-
-    SELECT
-      CASE
-        WHEN v_table.reltuples >= 0 THEN v_table.reltuples::bigint
-        ELSE COALESCE(s.n_live_tup, 0)::bigint
-      END,
-      pg_catalog.pg_relation_size(v_table.oid)
-    INTO v_rows, v_bytes
-    FROM (SELECT 1) AS _one
-    LEFT JOIN pg_catalog.pg_stat_user_tables AS s ON s.relid = v_table.oid;
-
-    IF COALESCE(v_rows, 0) > v_max_inline_rows
-       OR COALESCE(v_bytes, 0) > v_max_inline_bytes THEN
-      RAISE NOTICE 'Skipping inline build of pgmq.% on pgmq.% (% est. rows > % or % bytes > %). Build concurrently via scripts/ops/top_queries_concurrent_indexes.sql',
-        v_idx_name, v_table.relname, v_rows, v_max_inline_rows, v_bytes, v_max_inline_bytes;
-    ELSE
-      BEGIN
-        SET LOCAL lock_timeout = '500ms';
-        EXECUTE pg_catalog.format(
-          'CREATE INDEX IF NOT EXISTS %I ON pgmq.%I (msg_id) WHERE (read_ct > 5)',
-          v_idx_name,
-          v_table.relname
-        );
-        PERFORM pg_catalog.set_config('lock_timeout', v_prev_lock_timeout, true);
-      EXCEPTION WHEN lock_not_available OR deadlock_detected OR insufficient_privilege THEN
-        RAISE NOTICE 'Skipping inline build of pgmq.% on pgmq.% because lock/deadlock/privilege failed; build concurrently via scripts/ops/top_queries_concurrent_indexes.sql',
-          v_idx_name, v_table.relname;
-      END;
-    END IF;
-  END LOOP;
-END
-$$;
+-- Intentionally NOT built here for existing queues. pgmq.q_* tables are small
+-- but sit on the hot write path (enqueue triggers on app_versions, apps,
+-- channels, orgs, ...). A plain CREATE INDEX holds a SHARE lock until the whole
+-- migration transaction commits, which would stall enqueues and user writes
+-- during deploy. Existing queues get the index out-of-band via
+-- CREATE INDEX CONCURRENTLY in scripts/ops/top_queries_concurrent_indexes.sql.
+-- Until then cleanup_queue_messages falls back to a sequential scan of each
+-- (small) queue table, scanned at most once per run thanks to the done flags.
 
 -- Also teach plain-SQL pgmq.create_non_partitioned(text) to create the partial
 -- stuck-message index on newly created queues. Guarded so extension-owned or

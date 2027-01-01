@@ -3,7 +3,7 @@
 -- O(1) wake_cron_bandwidth_zone_queue probes.
 BEGIN;
 
-SELECT plan(30);
+SELECT plan(31);
 
 -- Helper: capture the EXPLAIN text plan for a query (empty search_path required).
 CREATE FUNCTION pg_temp.explain_plan(p_sql text) RETURNS text
@@ -97,29 +97,9 @@ SELECT ok(
   'pgmq.create_non_partitioned sets empty search_path'
 );
 
--- 2. Partial stuck-message indexes exist on every existing pgmq.q_* table and on newly created queues.
-SELECT is(
-  (
-    SELECT pg_catalog.count(*)::int
-    FROM pg_catalog.pg_class AS t
-    INNER JOIN pg_catalog.pg_namespace AS n ON n.oid = t.relnamespace
-    WHERE n.nspname = 'pgmq'
-      AND t.relkind = 'r'
-      AND t.relname LIKE 'q\_%' ESCAPE '\'
-      AND NOT EXISTS (
-        SELECT 1
-        FROM pg_catalog.pg_index AS i
-        INNER JOIN pg_catalog.pg_class AS idx ON idx.oid = i.indexrelid
-        INNER JOIN pg_catalog.pg_namespace AS idx_ns ON idx_ns.oid = idx.relnamespace
-        WHERE idx_ns.nspname = 'pgmq'
-          AND idx.relname = (t.relname || '_stuck_read_ct_idx')::pg_catalog.name
-          AND i.indisvalid
-      )
-  ),
-  0,
-  'every existing pgmq.q_* table has a valid partial stuck-message index'
-);
-
+-- 2. Newly created queues get the partial stuck-message index. Existing queues
+-- are indexed only out-of-band (CREATE INDEX CONCURRENTLY ops script), never
+-- inline in the migration; section 3c covers cleanup on an unindexed queue.
 SELECT pgmq.create('test_r4_7_cleanup');
 SELECT pgmq.create('test_r4_7_empty');
 -- 47-character queue name (max pgmq length): table name is 49 chars, index name truncates to 63 bytes.
@@ -231,6 +211,32 @@ SELECT is(
   (SELECT pg_catalog.count(*)::int FROM pgmq.q_test_r4_7_empty),
   0,
   'cleanup_queue_messages handles empty queues cleanly'
+);
+
+-- 3c. Pre-existing queue without the partial index (migration never builds it
+-- inline): cleanup must still delete poison rows via the seq-scan fallback.
+SELECT pgmq.create('test_r4_7_noidx');
+DROP INDEX pgmq.q_test_r4_7_noidx_stuck_read_ct_idx;
+
+INSERT INTO pgmq.q_test_r4_7_noidx (read_ct, vt, message)
+SELECT
+  CASE WHEN g <= 50 THEN 0 ELSE 9 END,
+  pg_catalog.now(),
+  pg_catalog.jsonb_build_object('seq', g)
+FROM pg_catalog.generate_series(1, 63) AS g;
+
+SELECT public.cleanup_queue_messages(1000, 4, 60000);
+
+SELECT is(
+  (SELECT pg_catalog.count(*)::int FROM pgmq.q_test_r4_7_noidx WHERE read_ct > 5),
+  0,
+  'cleanup_queue_messages deletes poison rows on a queue without the partial index'
+);
+
+SELECT is(
+  (SELECT pg_catalog.count(*)::int FROM pgmq.q_test_r4_7_noidx WHERE read_ct <= 5),
+  50,
+  'cleanup_queue_messages preserves healthy rows on a queue without the partial index'
 );
 
 -- 3b. Short batch (ROW_COUNT < batch_size due to concurrent row change/skip) must not
