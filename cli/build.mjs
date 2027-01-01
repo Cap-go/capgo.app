@@ -1,4 +1,5 @@
-import { copyFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { env, exit } from 'node:process'
 // Precompiled helper packages (keychain + ASC key helper .apps) resolve from
 // node_modules at runtime (binary-only optional deps) — never bundle them.
@@ -238,11 +239,22 @@ const fixCapacitorCliDirname = {
   },
 }
 
+// Remove stale top-level CLI JS/sourcemap chunks before building with code-splitting
+// (leaving dist/src/ intact for tsc declarations and sdk.js).
+if (existsSync('dist')) {
+  for (const entry of readdirSync('dist')) {
+    if (entry.endsWith('.js') || entry.endsWith('.js.map'))
+      rmSync(join('dist', entry), { force: true })
+  }
+}
+
 // Build CLI
 const buildCLI = Bun.build({
   entrypoints: ['src/index.ts', 'src/onboarding-worker.ts', 'src/notify-app-ready-worker.ts', 'src/updater-installed-worker.ts'],
   target: 'node',
   outdir: 'dist',
+  format: 'esm',
+  splitting: true,
   external: [...EXTERNAL_PACKAGES, 'typescript'],
   sourcemap: env.NODE_ENV === 'development' ? 'linked' : 'none',
   minify: true,

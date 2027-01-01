@@ -4,7 +4,7 @@
  * This tests that loadConfig from @capacitor/cli works correctly
  */
 
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -55,8 +55,13 @@ try {
     throw new Error('dist/index.js not found')
   }
 
-  // Read the bundle to verify semver stub is present
-  const bundleContent = readFileSync(bundlePath, 'utf-8')
+  // Read all CLI dist JS chunks to verify semver stub and @capacitor/cli integration
+  const distDir = join(originalDir, 'dist')
+  const bundleContent = readdirSync(distDir)
+    .filter(name => name.endsWith('.js'))
+    .sort()
+    .map(name => readFileSync(join(distDir, name), 'utf-8'))
+    .join('\n')
 
   // Check that semver methods exist (even if stubbed)
   const hasDiff = bundleContent.includes('diff')

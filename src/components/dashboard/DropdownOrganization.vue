@@ -254,30 +254,65 @@ function getLogoRefreshKey(org?: Organization | null) {
   return ''
 }
 
+const needsForcedLogoRefresh = ref(false)
+const needsScheduledForcedLogoRefresh = ref(false)
+const FAILED_LOGO_REFRESH_BACKOFF_MS = 10_000
+let lastFailedLogoRefreshAt = 0
+
 async function refreshBrokenOrganizationLogo(org?: Organization | null) {
   const failedLogo = org?.logo?.trim()
   const refreshKey = getLogoRefreshKey(org)
-  if (!failedLogo || !refreshKey || refreshedBrokenLogoKeys.has(refreshKey) || isRefreshingBrokenLogos.value)
+  if (!failedLogo || !refreshKey || isRefreshingBrokenLogos.value)
     return
+
+  if (refreshedBrokenLogoKeys.has(refreshKey)) {
+    // Schedule one forced refresh on the next throttled interval instead of
+    // leaving a logo stuck forever or spamming tokens on every error/focus.
+    needsScheduledForcedLogoRefresh.value = true
+    return
+  }
 
   refreshedBrokenLogoKeys.add(refreshKey)
-  await refreshOrganizationLogosIfNeeded(true)
+  const refreshed = await refreshOrganizationLogosIfNeeded(true)
+  if (!refreshed) {
+    refreshedBrokenLogoKeys.delete(refreshKey)
+    needsForcedLogoRefresh.value = true
+  }
 }
 
-async function refreshOrganizationLogosIfNeeded(force = false) {
+async function refreshOrganizationLogosIfNeeded(force = false): Promise<boolean> {
   if (isRefreshingBrokenLogos.value)
-    return
+    return false
 
-  if (!force && Date.now() - lastOrganizationLogoRefreshAt.value < ORGANIZATION_LOGO_REFRESH_INTERVAL_MS)
-    return
+  const now = Date.now()
+  const intervalElapsed = now - lastOrganizationLogoRefreshAt.value >= ORGANIZATION_LOGO_REFRESH_INTERVAL_MS
+  if (!force) {
+    if (!needsForcedLogoRefresh.value && !intervalElapsed)
+      return true
+    if (now - lastFailedLogoRefreshAt < FAILED_LOGO_REFRESH_BACKOFF_MS)
+      return false
+  }
+
+  const shouldForce = force || needsForcedLogoRefresh.value || (intervalElapsed && needsScheduledForcedLogoRefresh.value)
 
   isRefreshingBrokenLogos.value = true
   try {
-    await organizationStore.refreshOrganizationLogos()
-    lastOrganizationLogoRefreshAt.value = Date.now()
+    const refreshed = await organizationStore.refreshOrganizationLogos({ forceRefresh: shouldForce })
+    if (refreshed) {
+      needsForcedLogoRefresh.value = false
+      if (shouldForce)
+        needsScheduledForcedLogoRefresh.value = false
+      lastOrganizationLogoRefreshAt.value = Date.now()
+    }
+    else {
+      lastFailedLogoRefreshAt = Date.now()
+    }
+    return refreshed
   }
   catch (error) {
     console.error('Failed to refresh organization logos', error)
+    lastFailedLogoRefreshAt = Date.now()
+    return false
   }
   finally {
     isRefreshingBrokenLogos.value = false

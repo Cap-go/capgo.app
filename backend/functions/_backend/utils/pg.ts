@@ -1,4 +1,4 @@
-import type { PlanAction } from '../plugin_runtime/utils/plan_sql.ts'
+import { type PlanAction, utcTodayDateString } from '../plugin_runtime/utils/plan_sql.ts'
 import { pgExecutor } from '../plugin_runtime/utils/pg_executor.ts'
 import { readChannel } from '../plugin_runtime/utils/pluginStateSelects.ts'
 import type { Context } from 'hono'
@@ -1035,6 +1035,7 @@ export async function getAppOwnerPostgres(
     if (actions.length === 0)
       return null
     const appOwner = (await getAppOwner.run(pgDb, {
+      todayDate: utcTodayDateString(),
       checkMau: actions.includes('mau'),
       checkStorage: actions.includes('storage'),
       appId,
@@ -1122,6 +1123,7 @@ export async function getAppVersionsByAppIdPg(
     if (actions.length === 0)
       return []
     return await getAppVersionsWithPlan.run(pgDb, {
+      todayDate: utcTodayDateString(),
       checkMau: actions.includes('mau'),
       checkStorage: actions.includes('storage'),
       appId,

@@ -3,15 +3,17 @@
 // Commands stay customer-facing: `npx @capgo/cli@latest`, the API key comes
 // from the CAPGO_TOKEN environment variable (read by the CLI), never a flag.
 
-export const CI_PRODUCTS = ['ota', 'builder'] as const
+import type { CiPlatform, CiProduct } from '~/utils/cicdSetupState'
+import { CI_PLATFORMS, CI_PRODUCTS, isCiPlatform, isCiProduct } from '~/utils/cicdSetupState'
+
+export { CI_PLATFORMS, CI_PRODUCTS, isCiPlatform, isCiProduct }
+export type { CiPlatform, CiProduct }
+
 export const CI_STRATEGIES = ['main', 'main_preprod', 'pull_request'] as const
 export const CI_PROVIDERS = ['github', 'gitlab', 'azure', 'bitbucket', 'circleci', 'other'] as const
-export const CI_PLATFORMS = ['ios', 'android'] as const
 
-export type CiProduct = typeof CI_PRODUCTS[number]
 export type CiStrategy = typeof CI_STRATEGIES[number]
 export type CiProvider = typeof CI_PROVIDERS[number]
-export type CiPlatform = typeof CI_PLATFORMS[number]
 export type CiSecretName = 'CAPGO_TOKEN' | 'CAPGO_PREVIEW_TOKEN'
 /** App-scoped RBAC role bound to each CI key the guide creates. */
 export type CiKeyRole = 'app_uploader' | 'app_developer' | 'app_preview' | 'app_admin'
@@ -196,20 +198,12 @@ function yamlScalar(value: string) {
   return plain ? value : yamlQuote(value)
 }
 
-export function isCiProduct(value: unknown): value is CiProduct {
-  return typeof value === 'string' && (CI_PRODUCTS as readonly string[]).includes(value)
-}
-
 export function isCiStrategy(value: unknown): value is CiStrategy {
   return typeof value === 'string' && (CI_STRATEGIES as readonly string[]).includes(value)
 }
 
 export function isCiProvider(value: unknown): value is CiProvider {
   return typeof value === 'string' && (CI_PROVIDERS as readonly string[]).includes(value)
-}
-
-export function isCiPlatform(value: unknown): value is CiPlatform {
-  return typeof value === 'string' && (CI_PLATFORMS as readonly string[]).includes(value)
 }
 
 export function ciProviderCleansUpPreviews(provider: CiProvider) {

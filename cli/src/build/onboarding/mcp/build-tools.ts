@@ -44,9 +44,13 @@ function buildLogPath(appId: string, platform: Platform): string {
  * process, not `@capgo/cli@latest` via npx).
  */
 export function resolveCurrentCliEntryFromModulePath(modulePath: string, cwd: string): string {
-  // Production `build.mjs` bundles MCP build helpers into dist/index.js, so spawn self.
+  // Production `build.mjs` bundles MCP build helpers into dist/index.js or a split chunk in dist/.
   if (/(?:^|[/\\])dist[/\\]index\.js$/i.test(modulePath))
     return modulePath
+
+  const distSiblingEntry = join(dirname(modulePath), 'index.js')
+  if (/(?:^|[/\\])dist[/\\][^/\\]+\.js$/i.test(modulePath) && existsSync(distSiblingEntry))
+    return distSiblingEntry
 
   const fromModule = join(dirname(modulePath), '../../../index.js')
   if (existsSync(fromModule))

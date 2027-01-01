@@ -1,7 +1,19 @@
 import type { Json } from '~/types/database.types'
-import type { CiPlatform, CiProduct } from '~/utils/cicdSetupGuide'
 import { parseAppOnboardingLedger } from '~/utils/appOnboardingProgress'
-import { isCiPlatform, isCiProduct } from '~/utils/cicdSetupGuide'
+
+export const CI_PRODUCTS = ['ota', 'builder'] as const
+export const CI_PLATFORMS = ['ios', 'android'] as const
+
+export type CiProduct = typeof CI_PRODUCTS[number]
+export type CiPlatform = typeof CI_PLATFORMS[number]
+
+export function isCiProduct(value: unknown): value is CiProduct {
+  return typeof value === 'string' && (CI_PRODUCTS as readonly string[]).includes(value)
+}
+
+export function isCiPlatform(value: unknown): value is CiPlatform {
+  return typeof value === 'string' && (CI_PLATFORMS as readonly string[]).includes(value)
+}
 
 type CiCdDetectionSource = 'ci' | 'key' | null
 
