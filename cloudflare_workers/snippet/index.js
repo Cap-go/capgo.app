@@ -991,6 +991,8 @@ function isLiveEdgeFill(fill, appId, deviceId) {
 
 function base64UrlEncode(text) {
   const bytes = TEXT_ENCODER.encode(text)
+  if (typeof bytes.toBase64 === 'function')
+    return bytes.toBase64({ alphabet: 'base64url', omitPadding: true })
   let binary = ''
   for (let i = 0; i < bytes.length; i += 0x8000)
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))

@@ -1,2 +1,2 @@
 SELECT gid
-FROM public.get_orgs_v6()
+FROM public.get_app_list_org_ids()

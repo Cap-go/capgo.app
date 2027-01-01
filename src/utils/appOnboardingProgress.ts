@@ -34,6 +34,7 @@ export interface AppOnboardingLedger {
 const STAGE_RANK = new Map<AppOnboardingStage, number>(
   APP_ONBOARDING_STAGES.map((stage, index) => [stage, index]),
 )
+const LOCAL_ONLY_STAGE_RANK = STAGE_RANK.get('local_only') ?? -1
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -46,7 +47,7 @@ function asTimestamp(value: unknown): string | null {
 export function parseAppOnboardingStage(value: unknown): AppOnboardingStage | null {
   if (typeof value !== 'string')
     return null
-  return (APP_ONBOARDING_STAGES as readonly string[]).includes(value)
+  return STAGE_RANK.has(value as AppOnboardingStage)
     ? value as AppOnboardingStage
     : null
 }
@@ -149,10 +150,11 @@ export function nextOnboardingAction(ledger: AppOnboardingLedger): {
   const cliInstall = ledger.features?.cli_install ?? {}
   const ota = ledger.features?.ota ?? {}
   const builder = ledger.features?.builder ?? {}
+  const parsedOtaStage = parseAppOnboardingStage(ota.stage)
   const cliDone = Boolean(cliInstall.succeeded_at)
     || Boolean(ota.succeeded_at)
-    || rankAppOnboardingStage(parseAppOnboardingStage(ota.stage)) > rankAppOnboardingStage('local_only')
-  const stage = parseAppOnboardingStage(ota.stage) ?? (cliDone ? 'native_unknown' : 'no_device')
+    || rankAppOnboardingStage(parsedOtaStage) > LOCAL_ONLY_STAGE_RANK
+  const stage = parsedOtaStage ?? (cliDone ? 'native_unknown' : 'no_device')
 
   if (builder.started_at && !builder.succeeded_at)
     return { feature: 'builder', stage }
@@ -237,7 +239,7 @@ export function isGettingStartedStepDone(
   if (id === 'cli_install') {
     return Boolean(cliInstall.succeeded_at)
       || Boolean(ota.succeeded_at)
-      || rankAppOnboardingStage(stage) > rankAppOnboardingStage('local_only')
+      || rankAppOnboardingStage(stage) > LOCAL_ONLY_STAGE_RANK
   }
   if (id === 'live_update')
     return Boolean(ota.succeeded_at)
@@ -270,10 +272,8 @@ export function gettingStartedProgress(steps: GettingStartedStep[]): {
   }
 }
 
-// Steps proven by real usage in the features ledger (refreshed by the backend
-// worker from devices and daily_version), even if the CLI never reported them.
-export function usageProvenStepIds(onboarding: unknown): AppOnboardingStepId[] {
-  const { cli_install: cliInstall, ota } = parseAppOnboardingLedger(onboarding).features ?? {}
+function usageProvenStepIdsFromLedger(ledger: AppOnboardingLedger): AppOnboardingStepId[] {
+  const { cli_install: cliInstall, ota } = ledger.features ?? {}
   // A device row only exists once the updater plugin reported from a running app.
   const ids: AppOnboardingStepId[] = cliInstall?.succeeded_at || ota?.succeeded_at ? ['add_updater', 'run_device'] : []
   // ota.succeeded_at is the first device install of a published bundle: the
@@ -283,10 +283,14 @@ export function usageProvenStepIds(onboarding: unknown): AppOnboardingStepId[] {
   return ids
 }
 
-// Stored checklist state OR usage-proven steps; skipped steps stay skipped,
-// except add_channel which is required for live updates.
-export function withUsageProvenSteps(checklist: AppOnboardingState, onboarding: unknown): AppOnboardingState {
-  const proven = usageProvenStepIds(onboarding)
+// Steps proven by real usage in the features ledger (refreshed by the backend
+// worker from devices and daily_version), even if the CLI never reported them.
+export function usageProvenStepIds(onboarding: unknown): AppOnboardingStepId[] {
+  return usageProvenStepIdsFromLedger(parseAppOnboardingLedger(onboarding))
+}
+
+function applyUsageProvenSteps(checklist: AppOnboardingState, ledger: AppOnboardingLedger): AppOnboardingState {
+  const proven = usageProvenStepIdsFromLedger(ledger)
   if (!proven.length)
     return checklist
   const steps = { ...checklist.steps }
@@ -297,12 +301,23 @@ export function withUsageProvenSteps(checklist: AppOnboardingState, onboarding: 
   return { ...checklist, steps }
 }
 
-export function shouldShowGettingStartedNav(onboarding: unknown, extras?: GettingStartedStepExtras): boolean {
-  const ledger = parseAppOnboardingLedger(onboarding)
-  if (ledger.getting_started_dismissed_at)
-    return false
+// Stored checklist state OR usage-proven steps; skipped steps stay skipped,
+// except add_channel which is required for live updates.
+export function withUsageProvenSteps(
+  checklist: AppOnboardingState,
+  onboarding: unknown,
+  parsedLedger?: AppOnboardingLedger,
+): AppOnboardingState {
+  return applyUsageProvenSteps(checklist, parsedLedger ?? parseAppOnboardingLedger(onboarding))
+}
 
-  const checklist = withUsageProvenSteps(parseAppOnboarding(onboarding), onboarding)
+function shouldShowGettingStartedNavParsed(
+  onboarding: unknown,
+  ledger: AppOnboardingLedger,
+  parsedChecklist: AppOnboardingState,
+  extras?: GettingStartedStepExtras,
+): boolean {
+  const checklist = applyUsageProvenSteps(parsedChecklist, ledger)
   const hasPendingOtaStep = getAppOnboardingStepIds(checklist.todo_list_version, checklist.ota_todo_list_version)
     .some((id) => {
       const status = checklist.steps[id]?.status
@@ -334,6 +349,14 @@ export function shouldShowGettingStartedNav(onboarding: unknown, extras?: Gettin
     .some(step => step.group === 'essential' && !step.done)
 }
 
+export function shouldShowGettingStartedNav(onboarding: unknown, extras?: GettingStartedStepExtras): boolean {
+  const ledger = parseAppOnboardingLedger(onboarding)
+  if (ledger.getting_started_dismissed_at)
+    return false
+
+  return shouldShowGettingStartedNavParsed(onboarding, ledger, parseAppOnboarding(onboarding), extras)
+}
+
 function setupOutcome(value: unknown): string | null {
   if (!isRecord(value))
     return null
@@ -351,7 +374,7 @@ export function shouldSkipOnboardingResume(onboarding: unknown): boolean {
   // Keep versioned checklists reachable whenever the sidebar shows them.
   // Feature timestamps and summary outcomes must not override pending items.
   if (checklist.todo_list_version === 3 || checklist.todo_list_version === 4)
-    return !shouldShowGettingStartedNav(onboarding)
+    return !shouldShowGettingStartedNavParsed(onboarding, ledger, checklist)
   // started_at is set when the user opens OTA setup, and refresh also copies
   // first-bundle time into it. succeeded_at is first device install. Do not
   // skip on started_at or opening OTA setup would hide Getting Started.

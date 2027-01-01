@@ -83,7 +83,7 @@ app.post('/', middlewareAuth, async (c) => {
       return quickError(500, 'query_error', 'Failed to check SSO enforcement', {}, providerError)
     }
 
-    if (!providerData || providerData.length === 0) {
+    if (!providerData) {
       cloudlog({ requestId, context: 'check_enforcement - no SSO provider found', domain })
       return c.json({ allowed: true })
     }
@@ -95,12 +95,12 @@ app.post('/', middlewareAuth, async (c) => {
       return quickError(500, 'query_error', 'Failed to check SSO enforcement', {}, enforcementError)
     }
 
-    if (!enforcementData || enforcementData.length === 0) {
+    if (!enforcementData) {
       cloudlog({ requestId, context: 'check_enforcement - no SSO enforcement data found', domain })
       return c.json({ allowed: true })
     }
 
-    const enforcementRow = enforcementData[0]
+    const enforcementRow = enforcementData
     const orgId = enforcementRow.org_id
 
     // If enforcement is not enabled, allow password auth
