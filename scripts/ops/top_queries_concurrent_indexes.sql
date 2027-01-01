@@ -4,6 +4,7 @@
 -- 20261231001000_delta_unfinished_upload_index.sql,
 -- 20270101083000_optimize_get_orgs_v7.sql,
 -- 20270101030700_cron_stat_org_and_preview_ilike.sql,
+-- 20270101090000_stats_audit_builds_devices_indexes.sql,
 -- 20270101084000_index_webhook_deliveries_and_deploy_history.sql,
 -- 20270101082000_index_deleted_account_email_and_stable_is_not_deleted.sql,
 -- 20270101070000_pgmq_cleanup_and_bounded_waker.sql,
@@ -18,6 +19,19 @@
 -- Run each statement individually (NOT wrapped in a transaction) via psql:
 --   PGSSLROOTCERT=system psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql
 --
+-- Heavy builds on public.stats and public.audit_logs (from
+-- 20270101090000_stats_audit_builds_devices_indexes.sql) can outlast the 30-minute deploy job.
+-- A killed build leaves an INVALID index that the next run drops and restarts, so a build longer
+-- than the job budget would never finish. They are therefore skipped by default and NO workflow
+-- builds them: an operator runs them manually, once, with include_heavy_indexes set:
+--   PGSSLROOTCERT=system psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -v include_heavy_indexes=1 -f scripts/ops/top_queries_concurrent_indexes.sql
+-- Run it in a low-traffic window with no release deploy in flight and none merged until it ends:
+-- it holds the advisory lock below for the whole build, so an overlapping deploy fails its
+-- apply_concurrent_indexes job (safe to rerun afterwards), and a release migration that locks
+-- stats/audit_logs would queue behind the build (and writes behind that migration).
+-- Each heavy index is independent: a valid one is never rebuilt, only an INVALID leftover of the
+-- same name is dropped, and the largest table (stats) is built last.
+--
 -- Only missing or invalid indexes are built, so steady-state deploys take zero table locks.
 -- The original index set below repairs invalid builds by dropping them concurrently.
 -- The upload index instead stops for coordinated recovery (see below). A 90s
@@ -26,6 +40,11 @@
 
 SET statement_timeout = 0;
 SET lock_timeout = '90s';
+
+\if :{?include_heavy_indexes}
+\else
+\set include_heavy_indexes false
+\endif
 
 DO $$
 BEGIN
@@ -52,6 +71,8 @@ WHERE n.nspname = 'public'
     'idx_app_stats_refresh_state_pending',
     'idx_apps_lower_app_id',
     'idx_org_stats_refresh_state_pending',
+    'idx_build_requests_owner_org_created_at',
+    'idx_devices_app_id_updated_at',
     'idx_webhook_deliveries_webhook_created_at',
     'idx_webhook_deliveries_webhook_status_created_at',
     'idx_deploy_history_channel_deployed_at_id',
@@ -130,6 +151,13 @@ FROM (
     -- Per-app bandwidth rollups (read_bandwidth_usage) and 30-day active-app scans (process_cron_stats_jobs).
     (12, 'idx_bandwidth_usage_app_time',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");'),
+    -- 20270101090000_stats_audit_builds_devices_indexes.sql (light tables only; see heavy section).
+    (21, 'idx_build_requests_owner_org_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_build_requests_owner_org_created_at ON public.build_requests USING btree (owner_org, created_at DESC);'),
+    -- Full (app_id, updated_at DESC) index for unfiltered device recency scans. The partial
+    -- idx_devices_app_onboarding_signals_updated_at (ord 3) is kept: onboarding lookups need it.
+    (22, 'idx_devices_app_id_updated_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_id_updated_at ON public.devices USING btree (app_id, updated_at DESC);'),
     -- Webhook deliveries pagination and status-filtered listing/count queries.
     (16, 'idx_webhook_deliveries_webhook_created_at',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_deliveries_webhook_created_at ON public.webhook_deliveries USING btree (webhook_id, created_at DESC);'),
@@ -202,6 +230,54 @@ WHERE ns.nspname = 'pgmq'
 ORDER BY t.relname
 \gexec
 
+-- Heavy builds (opt-in, see header). Each statement is independent and resumable: valid
+-- indexes are skipped, only INVALID leftovers of these exact names are dropped, and the
+-- builds run smallest table first so completed ones survive an interrupted run.
+\if :include_heavy_indexes
+SET client_connection_check_interval = '5s';
+
+SELECT pg_catalog.format('DROP INDEX CONCURRENTLY public.%I;', c.relname)
+FROM pg_catalog.pg_index AS i
+JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
+JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND NOT i.indisvalid
+  AND c.relname IN (
+    'idx_audit_logs_table_record_created_at',
+    'idx_audit_logs_org_table_operation_created_at',
+    'idx_stats_app_id_action_created_at',
+    'idx_stats_app_id_version_name_created_at'
+  )
+ORDER BY c.relname
+\gexec
+
+SELECT items.sql_stmt
+FROM (
+  VALUES
+    (100, 'idx_audit_logs_table_record_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_audit_logs_table_record_created_at ON public.audit_logs USING btree (table_name, record_id, created_at DESC);'),
+    (101, 'idx_audit_logs_org_table_operation_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_audit_logs_org_table_operation_created_at ON public.audit_logs USING btree (org_id, table_name, operation, created_at DESC);'),
+    (102, 'idx_stats_app_id_action_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stats_app_id_action_created_at ON public.stats USING btree (app_id, action, created_at);'),
+    (103, 'idx_stats_app_id_version_name_created_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stats_app_id_version_name_created_at ON public.stats USING btree (app_id, version_name, created_at);')
+) AS items(ord, index_name, sql_stmt)
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM pg_catalog.pg_index AS i
+  JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
+  JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relname = items.index_name
+    AND i.indisvalid
+)
+ORDER BY items.ord
+\gexec
+
+RESET client_connection_check_interval;
+\endif
+
 -- Guarded ANALYZE: keep the outer guard catalog-only so completed rollouts take zero locks
 -- on public.channel_devices. Only when the expression index is valid and missing pg_stats
 -- do we emit the DO block to check non-emptiness and run ANALYZE.
@@ -248,6 +324,10 @@ FROM (
     ('delta_files_entry_key_idx', 'delta_files_entry_key_cover_idx'),
     ('delta_files_path_key_idx', 'delta_files_path_key_cover_idx'),
     ('idx_channel_devices_app_normalized_device_id', 'idx_channel_devices_normalized_device_id_app'),
+    ('idx_stats_app_id_action', 'idx_stats_app_id_action_created_at'),
+    ('idx_stats_app_id_version_name', 'idx_stats_app_id_version_name_created_at'),
+    ('idx_audit_logs_table_name', 'idx_audit_logs_table_record_created_at'),
+    ('idx_build_requests_org', 'idx_build_requests_owner_org_created_at'),
     -- 20270101084000_index_webhook_deliveries_and_deploy_history.sql: leading-prefix duplicates.
     ('webhook_deliveries_webhook_id_idx', 'idx_webhook_deliveries_webhook_created_at'),
     ('deploy_history_app_id_idx', 'idx_deploy_history_app_deployed_at_id'),
