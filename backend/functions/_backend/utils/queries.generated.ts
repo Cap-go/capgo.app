@@ -363,6 +363,7 @@ export const checkPreviewVersionOwnership = /*#__PURE__*/ reylo.definePostgresQu
   sql: "SELECT NOT EXISTS (\n  SELECT 1\n  FROM public.app_versions av\n  CROSS JOIN LATERAL (\n    SELECT public.current_app_preview_apikey_rbac_id(av.owner_org, av.app_id) AS rbac_id\n  ) caller\n  WHERE av.id = :versionId::int8\n    AND caller.rbac_id IS NOT NULL\n    AND av.created_by_apikey_rbac_id IS DISTINCT FROM caller.rbac_id\n) AS allowed\n",
   params: ["versionId"],
   cardinality: "one",
+  readOnly: true,
   text: "SELECT NOT EXISTS (\n  SELECT 1\n  FROM public.app_versions av\n  CROSS JOIN LATERAL (\n    SELECT public.current_app_preview_apikey_rbac_id(av.owner_org, av.app_id) AS rbac_id\n  ) caller\n  WHERE av.id = $1::int8\n    AND caller.rbac_id IS NOT NULL\n    AND av.created_by_apikey_rbac_id IS DISTINCT FROM caller.rbac_id\n) AS allowed",
   order: ["versionId"],
   marks: [[200,202]],
