@@ -8,7 +8,8 @@
 -- 20270101084000_index_webhook_deliveries_and_deploy_history.sql,
 -- 20270101082000_index_deleted_account_email_and_stable_is_not_deleted.sql,
 -- 20270101070000_pgmq_cleanup_and_bounded_waker.sql,
--- 20261230073000_index_version_and_bandwidth_usage.sql.
+-- 20261230073000_index_version_and_bandwidth_usage.sql,
+-- 20270101100000_drop_dead_onboarding_idx_and_email_indexes.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
@@ -84,7 +85,9 @@ WHERE n.nspname = 'public'
     'idx_version_usage_app_version_time',
     'idx_version_usage_app_time_version',
     'idx_version_usage_timestamp',
-    'idx_bandwidth_usage_app_time'
+    'idx_bandwidth_usage_app_time',
+    'idx_orgs_lower_management_email',
+    'idx_users_lower_email'
   )
 ORDER BY c.relname
 \gexec
@@ -177,7 +180,12 @@ FROM (
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orgs_id_cover_customer_id ON public.orgs USING btree (id) INCLUDE (customer_id) WHERE (customer_id IS NOT NULL);'),
     -- Index for public.is_not_deleted(email_check) RLS/auth probes and restore_deleted_account() deletes.
     (13, 'idx_deleted_account_email',
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deleted_account_email ON public.deleted_account USING btree (email);')
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deleted_account_email ON public.deleted_account USING btree (email);'),
+    -- Case-insensitive email lookups on public.orgs and public.users.
+    (23, 'idx_orgs_lower_management_email',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orgs_lower_management_email ON public.orgs USING btree (pg_catalog.lower(management_email));'),
+    (24, 'idx_users_lower_email',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_lower_email ON public.users USING btree (pg_catalog.lower(email::text));')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
@@ -279,24 +287,34 @@ RESET client_connection_check_interval;
 \endif
 
 -- Guarded ANALYZE: keep the outer guard catalog-only so completed rollouts take zero locks
--- on public.channel_devices. Only when the expression index is valid and missing pg_stats
+-- on expression-indexed tables. Only when an expression index is valid and missing pg_stats
 -- do we emit the DO block to check non-emptiness and run ANALYZE.
-SELECT $do$DO $an$ BEGIN IF EXISTS (SELECT 1 FROM public.channel_devices LIMIT 1) THEN ANALYZE public.channel_devices; END IF; END $an$;$do$
+SELECT pg_catalog.format(
+  $do$DO $an$ BEGIN IF EXISTS (SELECT 1 FROM public.%1$I LIMIT 1) THEN ANALYZE public.%1$I; END IF; END $an$;$do$,
+  expr_idx.table_name
+)
+FROM (
+  VALUES
+    (1, 'channel_devices', 'idx_channel_devices_normalized_device_id_app'),
+    (2, 'orgs', 'idx_orgs_lower_management_email'),
+    (3, 'users', 'idx_users_lower_email')
+) AS expr_idx(ord, table_name, index_name)
 WHERE EXISTS (
   SELECT 1
   FROM pg_catalog.pg_index AS i
   JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
   JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
   WHERE n.nspname = 'public'
-    AND c.relname = 'idx_channel_devices_normalized_device_id_app'
+    AND c.relname = expr_idx.index_name
     AND i.indisvalid
 )
 AND NOT EXISTS (
   SELECT 1
   FROM pg_catalog.pg_stats
   WHERE schemaname = 'public'
-    AND tablename = 'idx_channel_devices_normalized_device_id_app'
+    AND tablename = expr_idx.index_name
 )
+ORDER BY expr_idx.ord
 \gexec
 
 SELECT $do$DO $an$ BEGIN IF EXISTS (SELECT 1 FROM public.apps LIMIT 1) THEN ANALYZE public.apps; END IF; END $an$;$do$
@@ -350,6 +368,18 @@ AND EXISTS (
     AND c.relname = pairs.old_idx
 )
 ORDER BY pairs.old_idx
+\gexec
+
+-- Guarded drop of dead indexes with no replacement (zero table lock on steady-state deploys).
+SELECT 'DROP INDEX CONCURRENTLY IF EXISTS public.app_onboarding_refresh_schedule_idx;'
+WHERE EXISTS (
+  SELECT 1
+  FROM pg_catalog.pg_class AS c
+  JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relkind = 'i'
+    AND c.relname = 'app_onboarding_refresh_schedule_idx'
+)
 \gexec
 
 -- Keep this build separate from the other maintenance budgets. A serial
