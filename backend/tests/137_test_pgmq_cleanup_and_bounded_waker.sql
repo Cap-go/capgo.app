@@ -1,4 +1,4 @@
--- 20261230105100_pgmq_cleanup_and_bounded_waker: verify cleanup_queue_messages,
+-- 20270101030600_pgmq_cleanup_and_bounded_waker: verify cleanup_queue_messages,
 -- partial stuck-message indexes, bounded process_function_queue counts, and
 -- O(1) wake_cron_bandwidth_zone_queue probes.
 BEGIN;

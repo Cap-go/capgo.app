@@ -2,7 +2,7 @@
 -- 20261225120000_optimize_top_postgres_queries.sql,
 -- 20261229171500_fix_channel_devices_normalized_index.sql,
 -- 20261231001000_delta_unfinished_upload_index.sql,
--- 20261230105100_pgmq_cleanup_and_bounded_waker.sql,
+-- 20270101030600_pgmq_cleanup_and_bounded_waker.sql,
 -- 20261230073000_index_version_and_bandwidth_usage.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
@@ -119,7 +119,7 @@ WHERE NOT EXISTS (
 ORDER BY items.ord
 \gexec
 
--- Partial stuck-message indexes for cleanup_queue_messages (20261230105100_pgmq_cleanup_and_bounded_waker.sql).
+-- Partial stuck-message indexes for cleanup_queue_messages (20270101030600_pgmq_cleanup_and_bounded_waker.sql).
 -- Dynamic over existing pgmq.q_* tables so large/busy production queues build concurrently with zero write lock.
 SELECT pg_catalog.format(
   'CREATE INDEX CONCURRENTLY IF NOT EXISTS %I ON pgmq.%I (msg_id) WHERE (read_ct > 5);',
