@@ -64,7 +64,6 @@ let membersMap: Map<string, { uid: string, email: string }> | undefined
 const isLoading = ref(true)
 const search = ref('')
 const currentPage = ref(1)
-const total = ref(0)
 const hasMore = ref(false)
 const pageSize = 20
 let latestFetchId = 0
@@ -407,11 +406,9 @@ async function loadMembers(isCurrent: () => boolean) {
 }
 
 function buildAuditLogsQuery(requestedOrgId: string, sort: { key: 'created_at' | 'table_name' | 'operation', ascending: boolean }) {
-  // Estimated: exact up to PostgREST's row cap, planner estimate beyond it, so a
-  // large organization's audit trail is never counted row by row per page.
   let query = capgo
     .from('audit_logs')
-    .select(AUDIT_LOG_LIST_SELECT, { count: 'estimated' })
+    .select(AUDIT_LOG_LIST_SELECT)
     .eq('org_id', requestedOrgId)
     .order(sort.key, { ascending: sort.ascending })
   if (sort.key !== 'created_at')
@@ -439,7 +436,9 @@ function attachAuditLogMembers(rows: ExtendedAuditLog[]) {
   }
 }
 
-function applyAuditLogPage(rows: ExtendedAuditLog[], count: number | null, append: boolean) {
+function applyAuditLogPage(page: ExtendedAuditLog[], append: boolean) {
+  const rows = page.slice(0, pageSize)
+  attachAuditLogMembers(rows)
   if (append) {
     const seenIds = new Set(auditLogs.value.map(item => item.id))
     const nextRows = rows.filter(item => !seenIds.has(item.id))
@@ -448,8 +447,7 @@ function applyAuditLogPage(rows: ExtendedAuditLog[], count: number | null, appen
   else {
     auditLogs.value = rows
   }
-  total.value = count ?? auditLogs.value.length
-  hasMore.value = rows.length === pageSize && (total.value === 0 || auditLogs.value.length < total.value)
+  hasMore.value = page.length > pageSize
 }
 
 async function fetchAuditLogs({ append = false } = {}) {
@@ -460,8 +458,9 @@ async function fetchAuditLogs({ append = false } = {}) {
   const isCurrent = () => !unmounted && requestId === latestFetchId && props.orgId === requestedOrgId
   isLoading.value = true
   try {
-    const { data, error, count } = await buildAuditLogsQuery(requestedOrgId, sort)
-      .range((requestedPage - 1) * pageSize, requestedPage * pageSize - 1)
+    // The inclusive end fetches one extra row for Load older without counting the entire audit trail.
+    const { data, error } = await buildAuditLogsQuery(requestedOrgId, sort)
+      .range((requestedPage - 1) * pageSize, requestedPage * pageSize)
 
     if (!isCurrent())
       return
@@ -474,14 +473,13 @@ async function fetchAuditLogs({ append = false } = {}) {
       return
     }
 
-    const rows = (data ?? []) as ExtendedAuditLog[]
-    if (!membersMap && rows.some(fallbackMemberId)) {
+    const page = (data ?? []) as ExtendedAuditLog[]
+    if (!membersMap && page.slice(0, pageSize).some(fallbackMemberId)) {
       await loadMembers(isCurrent)
       if (!isCurrent())
         return
     }
-    attachAuditLogMembers(rows)
-    applyAuditLogPage(rows, count, append)
+    applyAuditLogPage(page, append)
   }
   catch (error) {
     if (!isCurrent())

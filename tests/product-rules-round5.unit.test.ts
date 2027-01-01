@@ -283,62 +283,26 @@ describe('AuditLogTable record ID search', () => {
 })
 
 describe('AuditLogTable product rules', () => {
-  it('appends rows on load-older, hides load-older on short page, applies sort order, and resets on org switch', async () => {
-    const queryCalls: Array<{ orgId?: string, orders: Array<[string, boolean]>, range?: [number, number] }> = []
-    const page1 = Array.from({ length: 20 }, (_, i) => ({
+  async function mountAuditLog(size: number) {
+    const rows = Array.from({ length: size }, (_, i) => ({
       id: i + 1,
-      created_at: `2026-12-07T00:${String(i).padStart(2, '0')}:00Z`,
-      table_name: 'apps',
+      created_at: new Date(Date.UTC(2026, 11, 7, 0, -i)).toISOString(),
+      table_name: 'channels',
       record_id: `rec-${i + 1}`,
       operation: 'UPDATE',
-      user_id: null,
       org_id: 'org-1',
-      old_record: null,
-      new_record: null,
-      changed_fields: ['name'],
+      changed_fields: [`field-${i + 1}`],
       actor_type: 'system',
-      actor_user_id: null,
-      actor_user_email: null,
-      actor_apikey_id: null,
-      actor_apikey_name: null,
     }))
-    const page2 = [
-      { ...page1[0], id: 21, record_id: 'rec-21' },
-      { ...page1[0], id: 22, record_id: 'rec-22' },
-    ]
-    const org2Rows = [{ ...page1[0], id: 99, org_id: 'org-2', record_id: 'rec-org2' }]
-
-    const responses = [
-      { data: page1, error: null, count: 25 },
-      { data: page2, error: null, count: 25 },
-      { data: page1.slice(0, 5), error: null, count: 5 },
-      { data: org2Rows, error: null, count: 1 },
-    ]
-
-    mocks.from.mockImplementation(() => {
-      const call = { orders: [] as Array<[string, boolean]> } as { orgId?: string, orders: Array<[string, boolean]>, range?: [number, number] }
-      queryCalls.push(call)
-      const builder: any = {
-        select: () => builder,
-        eq: (col: string, val: string) => {
-          if (col === 'org_id')
-            call.orgId = val
-          return builder
-        },
-        order: (col: string, opts: { ascending: boolean }) => {
-          call.orders.push([col, opts.ascending])
-          return builder
-        },
-        or: () => builder,
-        ilike: () => builder,
-        range: async (from: number, to: number) => {
-          call.range = [from, to]
-          return responses.shift() ?? { data: [], error: null, count: 0 }
-        },
-      }
-      return builder
-    })
-
+    const query = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      or: vi.fn().mockReturnThis(),
+      ilike: vi.fn().mockReturnThis(),
+      range: vi.fn(async (from: number, to: number) => ({ data: rows.slice(from, to + 1), error: null })),
+    }
+    mocks.from.mockReturnValue(query)
     const { default: AuditLogTable } = await import('../src/components/tables/AuditLogTable.vue')
     const orgId = ref('org-1')
     const Wrapper = defineComponent({
@@ -346,35 +310,103 @@ describe('AuditLogTable product rules', () => {
         return () => h(AuditLogTable, { orgId: orgId.value })
       },
     })
-    const { host } = mountWithI18n(Wrapper, {}, {
-      Spinner: defineComponent({ template: '<span />' }),
-    })
+    const { host } = mountWithI18n(Wrapper)
     await flushPromises()
+    const older = () => host.querySelector<HTMLButtonElement>('nav button')
+    const visibleFields = () => Array.from(host.querySelectorAll('tbody td:nth-child(5)'), cell => cell.textContent?.trim())
+    return { host, orgId, rows, query, older, visibleFields }
+  }
 
-    expect(host.querySelectorAll('tbody tr')).toHaveLength(20)
-    const loadOlderBtn = Array.from(host.querySelectorAll('button')).find(btn => btn.textContent?.includes(messages['load-older']))
-    expect(loadOlderBtn).toBeTruthy()
+  it.each([0, 19, 20, 21, 40, 41])('pages through %i rows without counting, skipping or displaying the lookahead row', async (size) => {
+    const { rows, query, older, visibleFields } = await mountAuditLog(size)
+    for (let offset = 0; offset < Math.max(size, 1); offset += 20) {
+      if (offset > 0) {
+        older()!.click()
+        await flushPromises()
+      }
+      expect(query.select).toHaveBeenLastCalledWith('id, created_at, table_name, record_id, operation, user_id, org_id, changed_fields, actor_type, actor_user_id, actor_user_email, actor_apikey_id, actor_apikey_name')
+      expect(query.range).toHaveBeenLastCalledWith(offset, offset + 20)
+      expect(visibleFields()).toEqual(rows.slice(0, offset + 20).map(row => row.changed_fields[0]))
+      expect(Boolean(older())).toBe(size > offset + 20)
+    }
+  })
 
-    loadOlderBtn!.click()
+  it('uses the raw page length even when a new entry shifts a duplicate onto the next page', async () => {
+    const { rows, older, visibleFields } = await mountAuditLog(40)
+    rows.unshift({ ...rows[0], id: 100 })
+    older()!.click()
     await flushPromises()
-
-    // Appends page 2 instead of wiping page 1, and hides Load older because page 2 returned < 20 rows.
-    expect(host.querySelectorAll('tbody tr')).toHaveLength(22)
-    const loadOlderAfter = Array.from(host.querySelectorAll('button')).find(btn => btn.textContent?.includes(messages['load-older']))
-    expect(loadOlderAfter).toBeUndefined()
-
-    // Clicking the Resource column header sorts by table_name asc.
-    const resourceHeader = host.querySelectorAll('thead th')[1] as HTMLElement
-    resourceHeader.click()
+    expect(visibleFields()).toHaveLength(39)
+    older()!.click()
     await flushPromises()
-    expect(queryCalls[2].orders[0]).toEqual(['table_name', true])
+    expect(visibleFields()).toEqual(rows.slice(1).map(row => row.changed_fields[0]))
+    expect(older()).toBeNull()
+  })
 
-    // Switching orgId resets pagination and queries org-2.
+  it('restarts on filter, search, sort, reload and org switch and ignores a late append', async () => {
+    const { host, orgId, query, rows, older, visibleFields } = await mountAuditLog(41)
+    const slow = Promise.withResolvers<Awaited<ReturnType<typeof query.range>>>()
+    query.range.mockReturnValueOnce(slow.promise)
+    older()!.click()
+    await flushPromises()
+    expect(older()!.disabled).toBe(true)
+    host.querySelector<HTMLElement>('thead th:nth-child(2)')!.click()
+    await flushPromises()
+    expect(query.order.mock.calls.slice(-2)).toEqual([['table_name', { ascending: true }], ['created_at', { ascending: false }]])
+    expect(query.range).toHaveBeenLastCalledWith(0, 20)
+    slow.resolve({ data: rows.slice(20), error: null })
+    await flushPromises()
+    expect(visibleFields()).toHaveLength(20)
+
+    host.querySelector<HTMLButtonElement>('button.d-btn-outline')!.click()
+    await nextTick()
+    document.querySelector<HTMLInputElement>('#filter-radio-example-7')!.click()
+    await flushPromises()
+    expect(query.or).toHaveBeenCalledWith('and(table_name.eq.channels,operation.eq.UPDATE)')
+    vi.useFakeTimers()
+    try {
+      const search = host.querySelector('input')!
+      search.value = '14'
+      search.dispatchEvent(new Event('input'))
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(query.ilike).toHaveBeenCalledWith('record_id', '%14%')
+    }
+    finally {
+      vi.useRealTimers()
+    }
+
+    older()!.click()
+    await flushPromises()
+    expect(query.range).toHaveBeenLastCalledWith(20, 40)
+    expect(query.or).toHaveBeenLastCalledWith('and(table_name.eq.channels,operation.eq.UPDATE)')
+    expect(query.ilike).toHaveBeenLastCalledWith('record_id', '%14%')
+    host.querySelector<HTMLButtonElement>(`button[aria-label="${messages.reload}"]`)!.click()
+    await flushPromises()
+    expect(query.range).toHaveBeenLastCalledWith(0, 20)
+    expect(visibleFields()).toHaveLength(20)
+
+    query.range.mockResolvedValueOnce({ data: [rows[40]], error: null })
     orgId.value = 'org-2'
     await flushPromises()
-    expect(queryCalls[3].orgId).toBe('org-2')
-    expect(queryCalls[3].range).toEqual([0, 19])
-    expect(host.querySelectorAll('tbody tr')).toHaveLength(1)
+    expect(query.eq).toHaveBeenLastCalledWith('org_id', 'org-2')
+    expect(query.range).toHaveBeenLastCalledWith(0, 20)
+    expect(visibleFields()).toEqual(['field-41'])
+    expect(older()).toBeNull()
+  })
+
+  it('keeps the previous page and retries the same offset after a dropped request', async () => {
+    const { query, older, visibleFields } = await mountAuditLog(21)
+    query.range.mockRejectedValueOnce(new Error('offline'))
+    older()!.click()
+    await flushPromises()
+    expect(mocks.toastError).toHaveBeenCalledWith(messages['error-fetching-audit-logs'])
+    expect(visibleFields()).toHaveLength(20)
+    older()!.click()
+    await flushPromises()
+    expect(query.range.mock.calls).toEqual([[0, 20], [20, 40], [20, 40]])
+    expect(visibleFields().at(-1)).toBe('field-21')
+    expect(older()).toBeNull()
   })
 })
 
