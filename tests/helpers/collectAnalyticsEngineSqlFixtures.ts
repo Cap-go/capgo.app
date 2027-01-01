@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import {
   buildDeviceVersionCountsCFQuery,
+  buildNativeObserveIssueSummaryCFQuery,
   buildNativeObservePluginTotalDevicesCFQuery,
   buildNativeObservePluginVersionsCFQuery,
   buildReadDevicesCFQuery,
@@ -303,6 +304,16 @@ export async function collectAnalyticsEngineSqlFixtures(): Promise<AnalyticsEngi
             'download_manifest_start',
           ],
           limit: 50_000,
+        }),
+      },
+      {
+        name: 'buildNativeObserveIssueSummaryCFQuery.default',
+        query: buildNativeObserveIssueSummaryCFQuery({
+          app_id: SAMPLE_APP_ID,
+          start_date: SAMPLE_START,
+          end_date: SAMPLE_END,
+          actions: ['app_crash', 'app_launch_ready'],
+          issue_actions: ['app_crash'],
         }),
       },
       {

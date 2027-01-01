@@ -1,4 +1,4 @@
-import type { NavigationGuardNext, RouteLocationNormalized } from 'vue-router'
+import type { NavigationGuardNext, RouteLocation, RouteLocationNormalized } from 'vue-router'
 import type { ConsoleClient, User } from '~/services/consoleClient'
 import type { UserModule } from '~/types'
 import { ADMIN_DASHBOARD_URL } from '~/constants/adminDashboard'
@@ -75,7 +75,7 @@ export async function withSignInReads(finishSignIn: () => Promise<unknown>) {
   if (session && !session.user.factors?.length) {
     const main = useMainStore()
     if (!main.auth)
-      signInReads = { token: session.access_token, startedAt: Date.now(), reads: startEarlyReads(capgo, main, session.user) }
+      signInReads = { token: session.access_token, startedAt: Date.now(), reads: startEarlyReads(capgo, main, session.user, false) }
     startSignInSsoCheck(session)
   }
   try {
@@ -264,6 +264,12 @@ function getPostRestorePath(to: RouteLocationNormalized) {
   return validateRedirectPath(target, '/dashboard', { blockedPrefixes: ['/accountDisabled'] })
 }
 
+// Set when a guard run just read an empty organization list. When that run redirects, the guard
+// runs again for the same navigation and must not read the list twice. Only the very next run can
+// use it, for the same navigation and session: anything else reads the list again, so a new
+// organization or invitation still shows at once.
+let emptyOrganizationsRead: { navigation: RouteLocation, authGeneration: number } | undefined
+
 async function guard(
   next: NavigationGuardNext,
   to: RouteLocationNormalized,
@@ -292,10 +298,17 @@ async function guard(
     : null
   const isCliLoginRoute = isCliLoginPath(to.path) || isMcpAuthorizePath(to.path) || isAgentClaimPath(to.path)
   const organizationFetchOptions = { loadImages: !isCliLoginRoute }
+  // vue-router keeps the first location of a redirect chain here.
+  const navigation = to.redirectedFrom ?? to
+  const previousEmptyRead = emptyOrganizationsRead
+  emptyOrganizationsRead = undefined
 
   async function tryLoadOrganizations(fetcher: () => Promise<void>) {
+    const authGeneration = main.authGeneration
     try {
       await fetcher()
+      if (organizationStore.organizations.length === 0)
+        emptyOrganizationsRead = { navigation, authGeneration }
       return true
     }
     catch (error) {
@@ -601,7 +614,9 @@ async function guard(
       await updateUser(main, capgo)
     await loadPlansIfNeeded(pricingGeneration)
 
-    let organizationsLoaded = await tryLoadOrganizations(() => organizationStore.dedupFetchOrganizations(organizationFetchOptions))
+    const justReadEmpty = previousEmptyRead?.navigation === navigation && previousEmptyRead.authGeneration === main.authGeneration
+    let organizationsLoaded = justReadEmpty
+      || await tryLoadOrganizations(() => organizationStore.dedupFetchOrganizations(organizationFetchOptions))
     if (shouldRedirectToPendingInviteOnboarding(organizationsLoaded)) {
       return next({
         path: '/onboarding/invitation',

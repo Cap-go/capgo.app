@@ -182,6 +182,9 @@ const appAccessBindings = ref<RoleBinding[]>([])
 const availableAppRoles = ref<Role[]>([])
 const isAppAccessLoading = ref(false)
 const isAppAccessSubmitting = ref(false)
+// False while the saved access is unknown, for example after a dropped connection.
+let appAccessBindingsLoaded = false
+const APP_ACCESS_SAVE_BATCH_SIZE = 5
 const appAccessRoleTouched = ref(false)
 
 function isInviteMember(member: OrganizationMemberRow) {
@@ -274,15 +277,17 @@ const filteredAppAccessApps = computed(() => {
   })
 })
 
-const appAccessBindingByAppId = computed(() => {
+function mapBindingsByAppId(bindings: RoleBinding[]) {
   const map = new Map<string, RoleBinding>()
-  for (const binding of appAccessBindings.value) {
+  for (const binding of bindings) {
     if (binding.scope_type === 'app' && binding.app_id) {
       map.set(binding.app_id, binding)
     }
   }
   return map
-})
+}
+
+const appAccessBindingByAppId = computed(() => mapBindingsByAppId(appAccessBindings.value))
 
 function getInheritedAppAccessLabel(roleName?: string): string | null {
   if (!roleName)
@@ -1327,32 +1332,40 @@ async function fetchAvailableAppRoles() {
   }
 }
 
-async function fetchMemberAppBindings(member: OrganizationMemberRow) {
-  if (!currentOrganization.value)
+/** Returns this member's saved access, or undefined when it could not be read. */
+async function fetchMemberAppBindings(member: OrganizationMemberRow, orgId = currentOrganization.value?.gid): Promise<RoleBinding[] | undefined> {
+  if (!orgId)
     return
+  appAccessBindingsLoaded = false
   try {
-    const { data, error } = await invokeCapgoApi(`private/role_bindings/${currentOrganization.value.gid}`, {
+    const { data, error } = await invokeCapgoApi(`private/role_bindings/${orgId}`, {
       method: 'GET',
     })
 
     if (error)
       throw error
-
-    appAccessBindings.value = (data || []).filter((binding: RoleBinding) => {
+    const bindings: RoleBinding[] = (data || []).filter((binding: RoleBinding) => {
       return binding.scope_type === 'app'
         && binding.principal_type === 'user'
         && binding.principal_id === member.uid
     })
+    // The dialog was closed, or it now shows another member: leave the screen alone.
+    if (appAccessMember.value?.uid !== member.uid)
+      return bindings
+
+    appAccessBindingsLoaded = true
+    appAccessBindings.value = bindings
 
     if (appAccessSelectedAppIds.value.length === 1 && !appAccessSelectedRole.value && !appAccessRoleTouched.value) {
       const binding = appAccessBindings.value.find(b => b.app_id === appAccessSelectedAppIds.value[0])
       if (binding)
         appAccessSelectedRole.value = binding.role_name
     }
+    return bindings
   }
   catch (error) {
+    // Keep the last known access on screen.
     console.error('Error fetching role bindings:', error)
-    appAccessBindings.value = []
   }
 }
 
@@ -1384,6 +1397,7 @@ async function openAppAccessModal(member: OrganizationMemberRow) {
   appAccessSelection.value = new Set()
   appAccessSelectedRole.value = ''
   appAccessRoleTouched.value = false
+  appAccessBindings.value = []
 
   dialogStore.openDialog({
     id: 'org-member-app-access',
@@ -1505,23 +1519,36 @@ async function handleAppAccessAssign() {
   isAppAccessSubmitting.value = true
   updateAppAccessSaveButton()
   try {
-    const bindingMap = appAccessBindingByAppId.value
+    // Read before any wait: the dialog can be closed and show another member meanwhile.
+    let bindings = appAccessBindings.value
+    // Without the saved access, an app that is already saved would be sent again and refused.
+    if (!appAccessBindingsLoaded)
+      bindings = await fetchMemberAppBindings(input.member, input.orgId) ?? bindings
+    const bindingMap = mapBindingsByAppId(bindings)
     let createdCount = 0
     let updatedCount = 0
 
-    for (const appId of input.appIds) {
-      const result = await upsertAppAccessBinding(input, appId, bindingMap)
-      createdCount += result === 'created' ? 1 : 0
-      updatedCount += result === 'updated' ? 1 : 0
+    for (let start = 0; start < input.appIds.length; start += APP_ACCESS_SAVE_BATCH_SIZE) {
+      const batch = input.appIds.slice(start, start + APP_ACCESS_SAVE_BATCH_SIZE)
+      // Wait for the whole batch, so nothing is still being saved when an error is shown.
+      const results = await Promise.allSettled(batch.map(appId => upsertAppAccessBinding(input, appId, bindingMap)))
+      for (const result of results) {
+        if (result.status === 'rejected')
+          throw result.reason
+        createdCount += result.value === 'created' ? 1 : 0
+        updatedCount += result.value === 'updated' ? 1 : 0
+      }
     }
 
     showAppAccessAssignResult(createdCount, updatedCount)
-    await fetchMemberAppBindings(input.member)
+    await fetchMemberAppBindings(input.member, input.orgId)
     return true
   }
   catch (error: unknown) {
     console.error('Error assigning app role:', error)
     toast.error(t('error-assigning-role'))
+    // Some apps may be saved: show them, and let a retry send only the others.
+    await fetchMemberAppBindings(input.member, input.orgId)
     return false
   }
   finally {

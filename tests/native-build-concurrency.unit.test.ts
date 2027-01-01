@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  ACTIVE_SIMULATOR_STATUSES,
   assertNativeBuildConcurrencyAvailable,
   buildNativeBuildConcurrencyErrorMessage,
   getPlansUpgradeUrl,
+  NON_ACTIVE_NATIVE_BUILD_STATUSES,
   occupiedBuilderSlotsSql,
   reserveNativeBuildSlot,
   reserveSimulatorSlot,
@@ -202,6 +204,26 @@ describe('native build concurrency limits', () => {
     expect(occupiedBuilderSlotsSql()).toContain('public.simulator_sessions')
   })
 
+  it('emits static status predicates matching the partial slot indexes for both tables', () => {
+    const sqlWithoutExclude = occupiedBuilderSlotsSql()
+    const sqlWithExclude = occupiedBuilderSlotsSql(input.buildRequestId)
+
+    const expectedBuildPredicate = `status NOT IN (${NON_ACTIVE_NATIVE_BUILD_STATUSES.map(s => `'${s}'`).join(', ')})`
+    const expectedSimPredicate = `status IN (${ACTIVE_SIMULATOR_STATUSES.map(s => `'${s}'`).join(', ')})`
+
+    expect(sqlWithoutExclude).toContain(`owner_org = $1 AND ${expectedBuildPredicate}`)
+    expect(sqlWithoutExclude).not.toContain('id <> $2::uuid')
+    expect(sqlWithoutExclude).not.toContain('ANY($')
+
+    expect(sqlWithExclude).toContain(`owner_org = $1 AND id <> $2::uuid AND ${expectedBuildPredicate}`)
+    expect(sqlWithExclude).not.toContain('ANY($')
+
+    expect(sqlWithoutExclude).toContain(`owner_org = $1 AND ${expectedSimPredicate}`)
+    expect(sqlWithExclude).toContain(`owner_org = $1 AND ${expectedSimPredicate}`)
+    expect(sqlWithoutExclude).not.toContain(`status NOT IN ('stopped', 'errored')`)
+    expect(sqlWithExclude).not.toContain(`status NOT IN ('stopped', 'errored')`)
+  })
+
   it('reserves a simulator slot when one slot is still free', async () => {
     mockPgClient({
       activeCount: 1,
@@ -286,17 +308,15 @@ function mockPgClient(options: {
         expect(query).toContain('public.simulator_sessions')
         expect(query).toContain('max_duration_minutes')
         expect(query).toContain('public.build_requests')
+        expect(query).toContain(`status NOT IN ('pending', 'succeeded', 'failed', 'expired', 'released', 'cancelled', 'canceled')`)
+        expect(query).toContain(`status IN ('new', 'queued', 'starting', 'in-progress')`)
         if (mode === 'assert') {
-          expect(params).toEqual([
-            '91f8cce5-76bc-48f7-8c0e-f4ca64fa2f57',
-            ['pending', 'succeeded', 'failed', 'expired', 'released', 'cancelled', 'canceled'],
-          ])
+          expect(params).toEqual(['91f8cce5-76bc-48f7-8c0e-f4ca64fa2f57'])
         }
         else {
           expect(params).toEqual([
             '91f8cce5-76bc-48f7-8c0e-f4ca64fa2f57',
             'db70bda5-99a9-49e2-a671-e62327e9737f',
-            ['pending', 'succeeded', 'failed', 'expired', 'released', 'cancelled', 'canceled'],
           ])
         }
         return respond({ rowCount: 1, rows: [{ active_count: String(options.activeCount) }] })

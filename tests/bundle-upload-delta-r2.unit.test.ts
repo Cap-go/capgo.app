@@ -2,14 +2,19 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import type { DeltaPackFile } from '../backend/functions/_backend/utils/bundle_zip.ts'
 import type { UploadSessionClaims } from '../backend/functions/_backend/public/bundle/upload_session.ts'
+import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
+import AdmZip from 'adm-zip'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const persistEntriesMock = vi.fn(async () => ({ inserted: 0, alreadyPresent: false }))
 const s3StatObjectMock = vi.fn()
 const s3PutObjectMock = vi.fn()
 const s3RemoveObjectMock = vi.fn()
+const s3GetObjectRangeMock = vi.fn()
+const s3ReadObjectStreamMock = vi.fn()
 const capabilitySignerMock = vi.fn()
+const sha256HexCalls: number[] = []
 
 vi.mock('../backend/functions/_backend/utils/manifest_persist.ts', () => ({
   persistVersionManifestEntries: persistEntriesMock,
@@ -24,6 +29,19 @@ vi.mock('../backend/functions/_backend/utils/s3.ts', async (importOriginal) => {
       statObject: s3StatObjectMock,
       putObject: s3PutObjectMock,
       removeObject: s3RemoveObjectMock,
+      getObjectRange: s3GetObjectRangeMock,
+      readObjectStream: s3ReadObjectStreamMock,
+    },
+  }
+})
+
+vi.mock('../backend/functions/_backend/utils/bundle_zip.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../backend/functions/_backend/utils/bundle_zip.ts')>()
+  return {
+    ...original,
+    sha256Hex: (bytes: Uint8Array) => {
+      sha256HexCalls.push(bytes.byteLength)
+      return original.sha256Hex(bytes)
     },
   }
 })
@@ -39,7 +57,7 @@ vi.mock('../backend/functions/_backend/utils/manifest_upload_capability.ts', asy
   }
 })
 
-const { writeDeltaManifest, R2_DELTA_LIST_MIN_FILES, R2_DELTA_STORAGE_CONCURRENCY } = await import('../backend/functions/_backend/public/bundle/upload_session.ts')
+const { inspectBundle, writeDeltaManifest, R2_DELTA_LIST_MIN_FILES, R2_DELTA_STORAGE_CONCURRENCY } = await import('../backend/functions/_backend/public/bundle/upload_session.ts')
 const { bundleStorage, getDirectR2Bucket } = await import('../backend/functions/_backend/utils/bundle_storage.ts')
 const { createManifestUploadResponse, resolveManifestUploadPaths, validateManifestUploadRequest } = await import('../backend/functions/_backend/utils/manifest_upload.ts')
 
@@ -218,6 +236,7 @@ async function expectedPathsFor(files: DeltaPackFile[], options: { sessionKey?: 
 
 beforeEach(() => {
   vi.clearAllMocks()
+  sha256HexCalls.length = 0
 })
 
 describe('writeDeltaManifest with direct R2 ATTACHMENT_BUCKET', () => {
@@ -545,5 +564,63 @@ describe('bundleStorage direct R2 binding routing', () => {
     expect(s3StatObjectMock).toHaveBeenCalledTimes(2)
     expect(s3PutObjectMock).toHaveBeenCalledTimes(2)
     expect(s3RemoveObjectMock).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('inspectBundle double-hash elimination', () => {
+  it('hashes uncompressed (<8 KB and incompressible) delta files once and brotli-compressed files twice', async () => {
+    const smallHtml = Buffer.from('<html><script src="assets/app.js"></script></html>')
+    const smallJs = Buffer.from('CapacitorUpdater.notifyAppReady()')
+    // 12 KB incompressible blob (>= BROTLI_MIN_SIZE, brotli bails out -> payload === content)
+    const seed = createHash('sha512').update('incompressible-seed').digest()
+    const incompressible = Buffer.concat(Array.from({ length: 192 }, (_, i) => createHash('sha512').update(seed).update(String(i)).digest()))
+    // 16 KB compressible JS (>= BROTLI_MIN_SIZE, brotli shrinks -> payload !== content)
+    const compressible = Buffer.from('export const repeated = "hello world";\n'.repeat(450))
+
+    const zip = new AdmZip()
+    zip.addFile('index.html', smallHtml)
+    zip.addFile('assets/app.js', smallJs)
+    zip.addFile('assets/random.bin', incompressible)
+    zip.addFile('assets/large.js', compressible)
+    const zipBytes = new Uint8Array(zip.toBuffer())
+
+    s3GetObjectRangeMock.mockImplementation(async (_c: unknown, _path: string, offset: number, length: number) =>
+      zipBytes.subarray(offset, offset + length))
+    s3ReadObjectStreamMock.mockImplementation(async () => new Response(zipBytes))
+
+    const result = await inspectBundle(makeContext({}), makeClaims(), {
+      size: zipBytes.byteLength,
+      etag: 'etag-zip-1',
+      lastModified: null,
+    })
+
+    expect(result.checksum).toBe(sha256(zipBytes))
+    expect(result.deltaFiles).not.toBeNull()
+    const byName = new Map(result.deltaFiles!.map(file => [file.file_name, file]))
+
+    const htmlEntry = byName.get('index.html')!
+    const jsEntry = byName.get('assets/app.js')!
+    const binEntry = byName.get('assets/random.bin')!
+    const largeEntry = byName.get('assets/large.js.br')!
+
+    expect(htmlEntry.compression).toBe('none')
+    expect(htmlEntry.file_hash).toBe(sha256(smallHtml))
+    expect(htmlEntry.sha256).toBe(htmlEntry.file_hash)
+
+    expect(jsEntry.compression).toBe('none')
+    expect(jsEntry.file_hash).toBe(sha256(smallJs))
+    expect(jsEntry.sha256).toBe(jsEntry.file_hash)
+
+    expect(binEntry.compression).toBe('none')
+    expect(binEntry.file_hash).toBe(sha256(incompressible))
+    expect(binEntry.sha256).toBe(binEntry.file_hash)
+
+    expect(largeEntry.compression).toBe('brotli')
+    expect(largeEntry.file_hash).toBe(sha256(compressible))
+    expect(largeEntry.sha256).toBe(sha256(largeEntry.payload))
+    expect(largeEntry.sha256).not.toBe(largeEntry.file_hash)
+
+    // 3 uncompressed files hashed once each + 1 brotli-compressed file hashed twice (content + compressed payload) = 5 total.
+    expect(sha256HexCalls).toHaveLength(5)
   })
 })

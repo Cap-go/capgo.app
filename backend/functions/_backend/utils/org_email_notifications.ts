@@ -6,7 +6,8 @@ import {
   listUserEmailsByIds,
   listUsersEmailAndPreferences,
 } from '../plugin_runtime/notification_queries.generated.ts'
-import { isBentoConfigured, trackBentoEvent } from './bento.ts'
+import type { BentoBatchOutcome, BentoMultiEmailBatchEvent, TrackBentoEventBatchOptions } from './bento.ts'
+import { isBentoConfigured, trackBentoEventBatch } from './bento.ts'
 import { CacheHelper } from './cache.ts'
 import { mapWithConcurrency } from './concurrency.ts'
 import { cloudlog } from './logging.ts'
@@ -464,6 +465,24 @@ async function buildOneTimeRecipientNotifUniqId(uniqId: string, email: string): 
   return `${uniqId}:${hash}`
 }
 
+function queueBentoEventBatchInBackground(
+  c: Context,
+  events: readonly BentoMultiEmailBatchEvent[],
+  logContext: Record<string, unknown>,
+) {
+  backgroundTask(c, (async () => {
+    const accepted = await trackBentoEventBatch(c, events)
+    if (accepted === false) {
+      cloudlog({
+        requestId: c.get('requestId'),
+        message: 'orgEmailNotifications: background Bento batch delivery failed',
+        ...logContext,
+        totalEvents: events.length,
+      })
+    }
+  })())
+}
+
 /**
  * Send an email notification to all eligible org members (admin/super_admin with preference enabled).
  * Also sends to management_email if it's different from admin emails and org preference is enabled.
@@ -536,10 +555,17 @@ export async function prepareEmailToOrgMembers(
 
   return {
     send(eventData) {
-      // Send emails in background - don't await
-      for (const email of allEmails) {
-        backgroundTask(c, trackBentoEvent(c, email, eventData, eventName))
-      }
+      // Send emails in background as a batched Bento request - don't await
+      queueBentoEventBatchInBackground(
+        c,
+        allEmails.map(email => ({ email, event: eventName, data: eventData })),
+        {
+          caller: 'sendEmailToOrgMembers',
+          eventName,
+          preferenceKey,
+          orgId,
+        },
+      )
 
       cloudlog({
         requestId: c.get('requestId'),
@@ -555,6 +581,128 @@ export async function prepareEmailToOrgMembers(
       return allEmails.length
     },
   }
+}
+
+export interface OrgEmailReport {
+  orgId: string
+  eventData: Record<string, unknown>
+}
+
+/**
+ * Resolve recipients for every distinct org in `reports` sequentially on a
+ * single shared read-only PG client before dispatching any sends, then deliver
+ * all resulting Bento events through batched `/api/v1/batch/events` requests
+ * (<= 1,000/POST).
+ */
+export async function sendEmailBatchToOrgMembers(
+  c: Context,
+  eventName: string,
+  preferenceKey: EmailPreferenceKey,
+  reports: readonly OrgEmailReport[],
+  pgDb?: ReturnType<typeof getPgExecutor>,
+  options: {
+    requireCompleteRecipients?: boolean
+    retryOnExplicitRejection?: boolean
+    totalTimeoutMs?: number
+  } = {},
+): Promise<number> {
+  if (reports.length === 0 || !isBentoConfigured(c))
+    return 0
+
+  const distinctOrgIds = Array.from(new Set(reports.map(report => report.orgId)))
+  const ownedPgClient = pgDb ? undefined : await getPgClient(c, true)
+  const resolvedTargets: PreparedEligibleEmailTargetsResult[] = []
+  try {
+    const client = pgDb ?? getPgExecutor(ownedPgClient!)
+    for (const orgId of distinctOrgIds)
+      resolvedTargets.push(await getPreparedEligibleEmailTargets(c, orgId, preferenceKey, client))
+  }
+  finally {
+    if (ownedPgClient)
+      await closeClient(c, ownedPgClient)
+  }
+
+  const recipientsByOrg = new Map<string, PreparedEligibleEmailTargets>()
+  for (let i = 0; i < distinctOrgIds.length; i++) {
+    const orgId = distinctOrgIds[i]!
+    const target = resolvedTargets[i]!
+    if (options.requireCompleteRecipients && target.resolutionFailed)
+      throw new Error('Email recipient resolution failed before delivery')
+    if (!target.recipients) {
+      cloudlog({ requestId: c.get('requestId'), message: 'sendEmailBatchToOrgMembers: org not found', orgId })
+      continue
+    }
+    if (target.recipients.allEmails.length === 0) {
+      cloudlog({
+        requestId: c.get('requestId'),
+        message: 'sendEmailBatchToOrgMembers: no eligible recipients',
+        eventName,
+        preferenceKey,
+        orgId,
+      })
+      continue
+    }
+    recipientsByOrg.set(orgId, target.recipients)
+  }
+
+  const events: BentoMultiEmailBatchEvent[] = []
+  for (const { orgId, eventData } of reports) {
+    const recipients = recipientsByOrg.get(orgId)
+    if (!recipients)
+      continue
+    for (const email of recipients.allEmails)
+      events.push({ email, event: eventName, data: eventData })
+  }
+
+  if (events.length === 0)
+    return 0
+
+  let outcome: BentoBatchOutcome | undefined
+  const batchOptions: TrackBentoEventBatchOptions | undefined = (options.retryOnExplicitRejection || options.totalTimeoutMs !== undefined)
+    ? {
+        ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
+        onOutcome: (result) => {
+          outcome = result
+        },
+      }
+    : undefined
+  const accepted = batchOptions
+    ? await trackBentoEventBatch(c, events, undefined, batchOptions)
+    : await trackBentoEventBatch(c, events)
+
+  if (accepted === false) {
+    cloudlog({
+      requestId: c.get('requestId'),
+      message: 'sendEmailBatchToOrgMembers: delivery failed',
+      eventName,
+      preferenceKey,
+      orgCount: recipientsByOrg.size,
+      reportCount: reports.length,
+      totalEvents: events.length,
+      ...(outcome
+        ? {
+            acceptedEvents: outcome.acceptedEvents,
+            failedEvents: outcome.failedEvents,
+            retryable: outcome.retryable,
+          }
+        : {}),
+    })
+    if (options.retryOnExplicitRejection && outcome?.retryable)
+      throw new Error(`Bento batch delivery rejected before acceptance for ${eventName}`)
+    return outcome?.acceptedEvents ?? 0
+  }
+
+  cloudlog({
+    requestId: c.get('requestId'),
+    message: 'sendEmailBatchToOrgMembers: sent',
+    eventName,
+    preferenceKey,
+    orgCount: recipientsByOrg.size,
+    reportCount: reports.length,
+    totalEvents: events.length,
+  })
+
+  return events.length
 }
 
 /**
@@ -625,8 +773,17 @@ export async function sendNotifToOrgMembers(
     return false
   }
 
-  for (const email of additionalEmails) {
-    backgroundTask(c, trackBentoEvent(c, email, eventData, eventName))
+  if (additionalEmails.length > 0) {
+    queueBentoEventBatchInBackground(
+      c,
+      additionalEmails.map(email => ({ email, event: eventName, data: eventData })),
+      {
+        caller: 'sendNotifToOrgMembers',
+        eventName,
+        preferenceKey,
+        orgId,
+      },
+    )
   }
 
   cloudlog({

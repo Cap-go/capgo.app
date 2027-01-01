@@ -238,7 +238,7 @@ export interface CompatibilityAutoResolve {
 export function decideAutoResolves(
   unresolvedEvents: readonly UnresolvedCompatibilityEvent[],
   currentDefaultByPlatform: readonly CurrentDefaultForPlatform[],
-  bundlesById: ReadonlyMap<number, CompatibilityBundle>,
+  bundlesById: ReadonlyMap<number, CompatibilityBundle | null>,
 ): CompatibilityAutoResolve[] {
   const currentByPlatform = new Map(currentDefaultByPlatform.map(entry => [entry.platform, entry.bundle]))
   const resolves: CompatibilityAutoResolve[] = []

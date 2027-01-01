@@ -17,12 +17,17 @@ const state = vi.hoisted(() => ({
   stripe: true,
   canRead: true,
   allowedPerms: null as Set<string> | null,
+  allowedOrgIds: null as Set<string> | null,
+  allowedAppIds: null as Set<string> | null,
   allowedChannelPerms: null as Set<string> | null,
   allowedChannelIds: new Set<number>(),
   channelBindings: [] as Array<{ channel_id: number, expires_at: string | null }>,
   rows: new Map<string, object | null>(),
   userRows: [] as object[],
   queries: [] as string[],
+  pgClientCount: 0,
+  releaseCount: 0,
+  pgError: null as Error | null,
   cardTrial: vi.fn(async () => false),
   dbEmail: null as string | null,
 }))
@@ -42,9 +47,13 @@ vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
       return state.allowedChannelIds.has(scope.channelId) && (state.allowedChannelPerms ? state.allowedChannelPerms.has(permission) : state.canRead)
     return state.allowedPerms ? state.allowedPerms.has(permission) : state.canRead
   }),
-  checkPermissionsBatch: vi.fn(async (_c: unknown, checks: Array<{ permission: string, scope?: { channelId?: number } }>) => checks.map((ch) => {
+  checkPermissionsBatch: vi.fn(async (_c: unknown, checks: Array<{ permission: string, scope?: { orgId?: string, appId?: string, channelId?: number } }>) => checks.map((ch) => {
     if (ch.scope?.channelId !== undefined)
       return state.allowedChannelIds.has(ch.scope.channelId) && (state.allowedChannelPerms ? state.allowedChannelPerms.has(ch.permission) : false)
+    if (ch.scope?.appId !== undefined && state.allowedAppIds !== null)
+      return state.allowedAppIds.has(ch.scope.appId) && (state.allowedPerms ? state.allowedPerms.has(ch.permission) : true)
+    if (ch.scope?.appId === undefined && ch.scope?.orgId !== undefined && state.allowedOrgIds !== null)
+      return state.allowedOrgIds.has(ch.scope.orgId) && (state.allowedPerms ? state.allowedPerms.has(ch.permission) : true)
     return state.allowedPerms ? state.allowedPerms.has(ch.permission) : state.canRead
   })),
 }))
@@ -57,32 +66,39 @@ vi.mock('../backend/functions/_backend/utils/shared_queries/lookups.ts', async i
 }))
 vi.mock('../backend/functions/_backend/utils/pg.ts', async importOriginal => ({
   ...(await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>()),
-  getPgClient: async () => mockPgClient(async (text: string, values?: readonly unknown[]) => {
-    state.queries.push(text)
-    if (text.includes('member_orgs'))
-      return { rows: state.userRows as Record<string, unknown>[] }
-    if (text.includes('FROM public.app_versions AS av')) {
-      const row = state.rows.get(`version:${String(values?.[0])}`)
-      return { rows: row ? [row as Record<string, unknown>] : [] }
-    }
-    if (text.includes('FROM public.apps AS a') && text.includes('INNER JOIN public.channels AS c'))
-      return { rows: state.channelBindings as Record<string, unknown>[] }
-    if (text.includes('FROM public.apps AS a')) {
-      const row = state.rows.get(`app:${String(values?.[0])}`)
-      return { rows: row ? [row as Record<string, unknown>] : [] }
-    }
-    if (text.includes('ANY(')) {
-      const ids = String(values?.[0] ?? '').replace(/^\{|\}$/g, '').split(',').map(id => id.replaceAll('"', '')).filter(Boolean)
-      return { rows: ids.map(id => state.rows.get(`org:${id}`)).filter(Boolean) as Record<string, unknown>[] }
-    }
-    if (text.includes('FROM public.orgs AS o')) {
-      const row = state.rows.get(`org:${String(values?.[0])}`)
-      return { rows: row ? [row as Record<string, unknown>] : [] }
-    }
-    return { rows: [] }
-  }),
+  getPgClient: async () => {
+    state.pgClientCount += 1
+    return mockPgClient(async (text: string, values?: readonly unknown[]) => {
+      state.queries.push(text)
+      if (state.pgError)
+        throw state.pgError
+      if (text.includes('member_orgs'))
+        return { rows: state.userRows as Record<string, unknown>[] }
+      if (text.includes('FROM public.app_versions AS av')) {
+        const row = state.rows.get(`version:${String(values?.[0])}`)
+        return { rows: row ? [row as Record<string, unknown>] : [] }
+      }
+      if (text.includes('FROM public.apps AS a') && text.includes('INNER JOIN public.channels AS c'))
+        return { rows: state.channelBindings as Record<string, unknown>[] }
+      if (text.includes('FROM public.apps AS a')) {
+        const row = state.rows.get(`app:${String(values?.[0])}`)
+        return { rows: row ? [row as Record<string, unknown>] : [] }
+      }
+      if (text.includes('ANY(')) {
+        const ids = String(values?.[0] ?? '').replace(/^\{|\}$/g, '').split(',').map(id => id.replaceAll('"', '')).filter(Boolean)
+        return { rows: ids.map(id => state.rows.get(`org:${id}`)).filter(Boolean) as Record<string, unknown>[] }
+      }
+      if (text.includes('FROM public.orgs AS o')) {
+        const row = state.rows.get(`org:${String(values?.[0])}`)
+        return { rows: row ? [row as Record<string, unknown>] : [] }
+      }
+      return { rows: [] }
+    })
+  },
   closeClient: vi.fn(),
-  releasePgClient: vi.fn(),
+  releasePgClient: vi.fn(() => {
+    state.releaseCount += 1
+  }),
 }))
 
 // Route tests: authentication is faked, handlers are stubs answering 200.
@@ -161,12 +177,17 @@ beforeEach(() => {
   state.stripe = true
   state.canRead = true
   state.allowedPerms = null
+  state.allowedOrgIds = null
+  state.allowedAppIds = null
   state.allowedChannelPerms = null
   state.allowedChannelIds = new Set()
   state.channelBindings = []
   state.rows.clear()
   state.userRows = []
   state.queries = []
+  state.pgClientCount = 0
+  state.releaseCount = 0
+  state.pgError = null
   state.cardTrial.mockReset()
   state.cardTrial.mockResolvedValue(false)
   state.dbEmail = 'customer@example.com'
@@ -284,6 +305,179 @@ describe('requireOrgBillingActive', () => {
   it('leaves unknown orgs and invalid ids to the route', async () => {
     await expect(gate.requireOrgBillingActive(context(), { orgId: ORG_ID })).resolves.toBeUndefined()
     await expect(gate.requireOrgBillingActive(context(), { orgId: 'not-a-uuid' })).resolves.toBeUndefined()
+  })
+})
+
+describe('requireOrgsBillingActive', () => {
+  function orgIdAt(index: number) {
+    return `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
+  }
+
+  it('batches 100 distinct orgs into a single listOrgsBillingGate query and 1 PG client', async () => {
+    const ids: string[] = []
+    for (let i = 1; i <= 100; i++) {
+      const id = orgIdAt(i)
+      ids.push(id)
+      state.rows.set(`org:${id}`, billingRow({ org_id: id }))
+    }
+    await expect(gate.requireOrgsBillingActive(context(), ids, USER_ID)).resolves.toBeUndefined()
+    expect(state.queries).toHaveLength(1)
+    expect(state.queries[0]).toContain('ANY(')
+    expect(state.pgClientCount).toBe(1)
+  })
+
+  it('deduplicates repeated org IDs across mixed UUID spellings into one query', async () => {
+    state.rows.set(`org:${ORG_ID}`, billingRow({ org_id: ORG_ID }))
+    await expect(gate.requireOrgsBillingActive(
+      context(),
+      [ORG_ID, ORG_ID.toUpperCase(), `{${ORG_ID}}`, ORG_ID.replaceAll('-', '')],
+      USER_ID,
+    )).resolves.toBeUndefined()
+    expect(state.queries).toHaveLength(1)
+    expect(state.pgClientCount).toBe(1)
+  })
+
+  it('detects 1 canceled org among 100 active orgs in a single DB query', async () => {
+    const ids: string[] = []
+    for (let i = 1; i <= 100; i++) {
+      const id = orgIdAt(i)
+      ids.push(id)
+      state.rows.set(`org:${id}`, billingRow({ org_id: id, ...(i === 100 ? { stripe_status: 'canceled', canceled_at: PAST } : {}) }))
+    }
+    expect(await errorOf(gate.requireOrgsBillingActive(context(), ids, USER_ID))).toMatchObject({
+      status: 402,
+      code: 'payment_required',
+      moreInfo: { org_id: orgIdAt(100), billing_state: 'canceled' },
+    })
+    expect(state.queries).toHaveLength(1)
+    expect(state.pgClientCount).toBe(1)
+  })
+
+  it('preserves deterministic input order when multiple orgs are denied', async () => {
+    const orgA = orgIdAt(1)
+    const orgB = orgIdAt(2)
+    state.rows.set(`org:${orgA}`, billingRow({ org_id: orgA, stripe_status: 'failed' }))
+    state.rows.set(`org:${orgB}`, billingRow({ org_id: orgB, stripe_status: 'canceled', canceled_at: PAST }))
+    // Pass orgB before orgA: even though SQL queries sorted IDs, orgB must trigger first.
+    expect(await errorOf(gate.requireOrgsBillingActive(context(), [orgB, orgA], USER_ID))).toMatchObject({
+      status: 402,
+      moreInfo: { org_id: orgB, billing_state: 'canceled' },
+    })
+  })
+
+  it('preserves non-oracle semantics for unauthorized callers and skips unreadable denied orgs', async () => {
+    const orgA = orgIdAt(1)
+    const orgB = orgIdAt(2)
+    state.rows.set(`org:${orgA}`, billingRow({ org_id: orgA, stripe_status: 'canceled', canceled_at: PAST }))
+    state.rows.set(`org:${orgB}`, billingRow({ org_id: orgB, stripe_status: 'failed' }))
+
+    // Caller cannot read either org -> falls through without 402 oracle.
+    state.canRead = false
+    await expect(gate.requireOrgsBillingActive(context(), [orgA, orgB], USER_ID)).resolves.toBeUndefined()
+    await expect(gate.requireOrgsBillingActive(context(undefined), [orgA, orgB], USER_ID)).resolves.toBeUndefined()
+
+    // Caller can only read orgB -> orgA is skipped without leaking, orgB triggers 402.
+    state.canRead = true
+    state.allowedOrgIds = new Set([orgB])
+    expect(await errorOf(gate.requireOrgsBillingActive(context(), [orgA, orgB], USER_ID))).toMatchObject({
+      status: 402,
+      moreInfo: { org_id: orgB, billing_state: 'payment_failed' },
+    })
+
+    // callerAuthorized skips read checks and denies the first denied org directly.
+    state.canRead = false
+    state.allowedOrgIds = new Set()
+    expect(await errorOf(gate.requireOrgsBillingActive(context(), [orgA, orgB], USER_ID, { callerAuthorized: true }))).toMatchObject({
+      status: 402,
+      moreInfo: { org_id: orgA, billing_state: 'canceled' },
+    })
+  })
+
+  it('handles empty orgIds, invalid UUIDs, missing orgs, and Stripe disabled', async () => {
+    // Empty orgIds falls back to user orgs when userId is provided.
+    state.userRows = [{ ...canceledRow, membership_expires_at: null }]
+    expect(await errorOf(gate.requireOrgsBillingActive(context(), [], USER_ID))).toMatchObject({ status: 402 })
+
+    // Empty orgIds without userId is a no-op with 0 DB queries.
+    state.queries = []
+    await expect(gate.requireOrgsBillingActive(context(), [], null)).resolves.toBeUndefined()
+    expect(state.queries).toHaveLength(0)
+
+    // Invalid non-UUID orgIds neither query Postgres nor fall back to user orgs.
+    state.queries = []
+    await expect(gate.requireOrgsBillingActive(context(), ['not-a-uuid'], USER_ID)).resolves.toBeUndefined()
+    expect(state.queries).toHaveLength(0)
+
+    // Missing org rows in DB fall through cleanly.
+    await expect(gate.requireOrgsBillingActive(context(), [ORG_ID, OTHER_ORG_ID], USER_ID)).resolves.toBeUndefined()
+    expect(state.queries).toHaveLength(1)
+
+    // Stripe disabled is a no-op with 0 queries.
+    state.queries = []
+    state.stripe = false
+    state.rows.set(`org:${ORG_ID}`, canceledRow)
+    await expect(gate.requireOrgsBillingActive(context(), [ORG_ID], USER_ID)).resolves.toBeUndefined()
+    expect(state.queries).toHaveLength(0)
+  })
+
+  it('batches pre-resolved appTargets with orgIds in 1 query and enforces app-only admin and non-oracle rules', async () => {
+    const app1 = 'com.example.app-one'
+    const app2 = 'com.example.app-two'
+    state.rows.set(`org:${ORG_ID}`, canceledRow)
+    state.rows.set(`org:${OTHER_ORG_ID}`, billingRow({ org_id: OTHER_ORG_ID }))
+
+    // App-only admin (no org permissions, only app2 permission) still hits 402 on app2's canceled org.
+    state.allowedOrgIds = new Set()
+    state.allowedAppIds = new Set([app2])
+    expect(await errorOf(gate.requireOrgsBillingActive(
+      context(),
+      [ORG_ID, OTHER_ORG_ID],
+      USER_ID,
+      {
+        appTargets: [
+          { appId: app1, orgId: ORG_ID },
+          { appId: app2, orgId: ORG_ID },
+          { appId: 'com.example.other', orgId: OTHER_ORG_ID },
+          { appId: 'com.example.invalid-org', orgId: 'not-a-uuid' },
+        ],
+      },
+    ))).toMatchObject({ status: 402, moreInfo: { org_id: ORG_ID, billing_state: 'canceled' } })
+    // 1 batched listOrgsBillingGate query (plus 1 channel-binding check on app1 before app2 matched).
+    expect(state.queries.filter(q => q.includes('ANY('))).toHaveLength(1)
+    expect(state.queries.filter(q => q.includes('INNER JOIN public.channels AS c'))).toHaveLength(1)
+
+    // Former member with neither org nor app permissions gets no 402 oracle.
+    state.queries = []
+    state.allowedAppIds = new Set()
+    await expect(gate.requireOrgsBillingActive(
+      context(),
+      [ORG_ID, OTHER_ORG_ID],
+      USER_ID,
+      { appTargets: [{ appId: app1, orgId: ORG_ID }] },
+    )).resolves.toBeUndefined()
+    expect(state.queries.filter(q => q.includes('ANY('))).toHaveLength(1)
+  })
+
+  it('chunks >500 orgs into batches of 500 on a single PG client and catches a denied org in the final chunk', async () => {
+    const ids: string[] = []
+    for (let i = 1; i <= 1050; i++) {
+      const id = orgIdAt(i)
+      ids.push(id)
+      state.rows.set(`org:${id}`, billingRow({ org_id: id, ...(i === 1050 ? { stripe_status: 'canceled', canceled_at: PAST } : {}) }))
+    }
+    expect(await errorOf(gate.requireOrgsBillingActive(context(), ids, USER_ID))).toMatchObject({
+      status: 402,
+      moreInfo: { org_id: orgIdAt(1050), billing_state: 'canceled' },
+    })
+    expect(state.queries.filter(q => q.includes('ANY('))).toHaveLength(3)
+    expect(state.pgClientCount).toBe(1)
+  })
+
+  it('propagates dropped DB connection errors and releases the client instead of swallowing them', async () => {
+    const err = Object.assign(new Error('Connection terminated unexpectedly'), { code: '08006' })
+    state.pgError = err
+    await expect(gate.requireOrgsBillingActive(context(), [ORG_ID, OTHER_ORG_ID], USER_ID)).rejects.toThrow('Connection terminated unexpectedly')
+    expect(state.releaseCount).toBe(1)
   })
 })
 

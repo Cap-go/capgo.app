@@ -27595,13 +27595,15 @@ COMMENT ON FUNCTION "public"."soft_delete_versions_for_long_canceled_orgs"("p_ba
 
 
 CREATE OR REPLACE FUNCTION "public"."strip_html"("input" "text") RETURNS "text"
-    LANGUAGE "sql" IMMUTABLE
+    LANGUAGE "plpgsql" IMMUTABLE
     SET "search_path" TO ''
     AS $$
-  SELECT CASE
-    WHEN input IS NULL THEN NULL
-    ELSE btrim(regexp_replace(input, '<[^>]*>', '', 'g'))
-  END;
+BEGIN
+  IF strpos(input, '<') > 0 THEN
+    RETURN btrim(regexp_replace(input, '<[^>]*>', '', 'g'));
+  END IF;
+  RETURN btrim(input);
+END;
 $$;
 
 
