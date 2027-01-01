@@ -1,3 +1,4 @@
+import type { AppTodoProgress } from './app/todo'
 import type { OnboardingCheckOptions } from './onboarding/background'
 import type { PreparedOnboardingCheck } from './onboarding/background-check'
 import type { LocalOnboardingStep } from './onboarding/setup-notices'
@@ -9,7 +10,7 @@ import { prepareOnboardingCheck } from './onboarding/background-preparation'
 import { relaySetupDebug, setupDebug, setupError } from './onboarding/setup-diagnostics'
 import { readSetupProgress } from './onboarding/setup-notice-evaluation'
 import { shouldRefreshSetupProgress } from './onboarding/setup-notice-policy'
-import { getSetupNotice, getTrialNotice, reconcileSetupProgress } from './onboarding/setup-notices'
+import { getSetupNotice, getTrialNotice, isSetupSettled, reconcileSetupProgress } from './onboarding/setup-notices'
 import { sendEvent } from './utils'
 
 function runScanWorker(workerUrl: URL, data: PreparedOnboardingCheck, scan: string): Promise<LocalOnboardingStep | undefined> {
@@ -69,10 +70,19 @@ async function runOnboardingChecks(options: OnboardingCheckOptions): Promise<voi
   const attemptIds = options.attemptIds ?? [options.attemptId ?? randomUUID(), randomUUID()]
   const earlyController = new AbortController()
   const earlyProgress = options.setupNotice ? readSetupProgress(prepared, earlyController.signal) : Promise.resolve(undefined)
+  let early: AppTodoProgress | undefined
+  void earlyProgress.then((progress) => {
+    early = progress
+  })
   // Start the fresh read immediately after a mutation succeeds, even if the
   // startup request or local scans are slow. Never queue two request budgets.
   const progressRead = refresh
     ? foregroundFinished.then(() => {
+        // An upload cannot reopen a finished checklist: nothing to show before means nothing after.
+        if (options.command === 'bundle upload' && early && isSetupSettled(prepared.project.appId, early, prepared.webHost)) {
+          setupDebug('progress refresh skipped', { reason: 'settled' })
+          return early
+        }
         setupDebug('progress refresh after foreground success')
         earlyController.abort()
         return readSetupProgress(prepared)
