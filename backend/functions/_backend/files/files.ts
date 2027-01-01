@@ -31,7 +31,7 @@ import { findReadyBundleByPath, listBundleVersionsByUploadPath } from './queries
 import { DEFAULT_RETRY_PARAMS, RetryBucket } from './retry.ts'
 import { buildDoPromotionCreateRequest, buildStatelessTusHeadFallbackResponse, resolveStatelessTusSession, STATELESS_TUS_SESSION_HEADER, stripStatelessTusTokenFromUrl, tryStatelessTusCompletedHead, tryStatelessTusCreate, tryStatelessTusPatch } from './statelessTusUpload.ts'
 import type { StatelessPromoteToDo } from './statelessTusUpload.ts'
-import { ALLOWED_HEADERS, ALLOWED_METHODS, buildFileHttpMetadata, decodeTusUploadStorageKey, decodeUploadLocationKey, encodeR2KeyForUploadLocation, EXPOSED_HEADERS, getSafeAttachmentReadCandidateKeys, headFirstExistingAttachmentCandidate, isRetryableDurableObjectResetError, isSafeAttachmentKey, MAX_UPLOAD_LENGTH_BYTES, NO_TRANSFORM_CACHE_CONTROL, parseAppScopedAttachmentPath, toBase64, TUS_EXTENSIONS, TUS_VERSION, UPLOAD_HANDLER_RESET_REASON, UPLOAD_HANDLER_RESET_URL, withNoTransformCacheControl, X_CHECKSUM_SHA256, X_UPLOAD_HANDLER_RESET, X_UPLOAD_HANDLER_RETRYABLE } from './util.ts'
+import { ALLOWED_HEADERS, ALLOWED_METHODS, decodeTusUploadStorageKey, decodeUploadLocationKey, encodeR2KeyForUploadLocation, EXPOSED_HEADERS, getSafeAttachmentReadCandidateKeys, headFirstExistingAttachmentCandidate, isRetryableDurableObjectResetError, isSafeAttachmentKey, MAX_UPLOAD_LENGTH_BYTES, NO_TRANSFORM_CACHE_CONTROL, parseAppScopedAttachmentPath, toBase64, TUS_EXTENSIONS, TUS_VERSION, UPLOAD_HANDLER_RESET_REASON, UPLOAD_HANDLER_RESET_URL, withNoTransformCacheControl, X_CHECKSUM_SHA256, X_UPLOAD_HANDLER_RESET, X_UPLOAD_HANDLER_RETRYABLE } from './util.ts'
 
 const DO_CALL_TIMEOUT = 1000 * 60 * 30 // 30 minutes
 const DO_FETCH_RETRY_ATTEMPTS = 3
