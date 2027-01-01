@@ -361,13 +361,7 @@ export async function handlePreviewRequest(c: Context<MiddlewareKeyVariables>): 
       let appError = !exactLookup.ok
 
       if (!appData && !appError) {
-        const escapedAppId = appId
-          .toLowerCase()
-          .replace(/\\/g, String.raw`\\`)
-          .replace(/%/g, String.raw`\%`)
-          .replace(/_/g, String.raw`\_`)
-
-        const fallbackLookup = await db.run(pg => getAppPreviewByIdIlike.run(pg, { pattern: escapedAppId }))
+        const fallbackLookup = await db.run(pg => getAppPreviewByIdIlike.run(pg, { appId }))
 
         appData = fallbackLookup.ok ? fallbackLookup.value : null
         appError = !fallbackLookup.ok
