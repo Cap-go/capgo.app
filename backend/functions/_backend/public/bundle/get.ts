@@ -6,7 +6,7 @@ import { quickError, simpleError } from '../../utils/hono.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { integerLikeSchema, numberLikeSchema, safeParseSchema } from '../../utils/schema_validation.ts'
 import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
-import { BUNDLE_SUMMARY_COLUMNS } from '../../../shared/bundle-columns.ts'
+import { BUNDLE_SDK_LIST_COLUMNS, BUNDLE_SUMMARY_COLUMNS } from '../../../shared/bundle-columns.ts'
 import { fetchLimit, isValidAppId } from '../../utils/utils.ts'
 import { limit, where } from '../../utils/reylo_clauses.ts'
 import { atMostOne } from '../../utils/reylo_rows.ts'
@@ -26,6 +26,8 @@ export const getBundleQuerySchema = z.object({
   limit: integerLikeSchema.refine(value => value >= 1 && value <= BUNDLE_LIST_MAX_LIMIT, { message: `limit must be between 1 and ${BUNDLE_LIST_MAX_LIMIT}` }).optional(),
   // `summary` leaves out the heavy per-file `manifest` and `native_packages` arrays.
   fields: z.enum(['full', 'summary']).optional(),
+  // Extra opt-in so older servers can ignore it and still return summaries.
+  sdk_list: z.string().optional(),
   // Version/id lookups only: also match soft-deleted bundles (name occupancy checks).
   include_deleted: z.union([z.boolean(), z.enum(['true', 'false', '1', '0'])]).optional(),
 })
@@ -113,10 +115,13 @@ export async function get(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown, 
   const fetchOffset = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 0
   const pageSize = body.limit ?? fetchLimit
   const from = fetchOffset * pageSize
+  const listColumns = body.fields === 'summary' && body.sdk_list === '1'
+    ? BUNDLE_SDK_LIST_COLUMNS
+    : columns
   let dataBundles: unknown[] = []
   try {
     dataBundles = await withRlsContext(c, principal, client =>
-      queryJson(client, `SELECT ${columns} FROM public.app_versions WHERE app_id = $1 AND deleted = false ORDER BY created_at DESC LIMIT $2 OFFSET $3`, [body.app_id, pageSize, from]))
+      queryJson(client, `SELECT ${listColumns} FROM public.app_versions WHERE app_id = $1 AND deleted = false ORDER BY created_at DESC LIMIT $2 OFFSET $3`, [body.app_id, pageSize, from]))
   }
   catch (dbError) {
     quickError(500, 'cannot_get_bundle', 'Cannot get bundle', { supabaseError: dbError })

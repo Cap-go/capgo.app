@@ -63,3 +63,26 @@ export function pageRoutePattern(file: string, pagesDir: string) {
   const override = routeBlockValue(file, 'path')
   return override ? toRoutePattern(override.split('/').filter(Boolean)) : fileRoutePattern(file, pagesDir)
 }
+
+/**
+ * Computes the transitive import closure starting from `startFiles`, skipping any
+ * chunk already present in `excludedFiles`.
+ */
+export function collectChunkImportClosure(
+  startFiles: Iterable<string>,
+  importsByFile: ReadonlyMap<string, readonly string[]>,
+  excludedFiles: ReadonlySet<string> = new Set(),
+): string[] {
+  const files = new Set<string>()
+  const stack = [...startFiles]
+  while (stack.length) {
+    const file = stack.pop()!
+    if (files.has(file) || excludedFiles.has(file))
+      continue
+    files.add(file)
+    const imports = importsByFile.get(file)
+    if (imports)
+      stack.push(...imports)
+  }
+  return [...files]
+}

@@ -2,12 +2,11 @@ import type { EmailPreferenceKey, EmailPreferences } from '../utils/org_email_no
 import type { Json } from '../utils/supabase.types.ts'
 import { z } from 'zod'
 import { getBentoSubscriberEmailByUuid, isBentoConfigured, unsubscribeBento } from '../utils/bento.ts'
-import { isBentoVisitorId, normalizeBentoVisitorId } from '../utils/bento_visitor_id.ts'
-import { CacheHelper } from '../utils/cache.ts'
+import { bentoVisitorIdRateLimitKey, isBentoVisitorId, normalizeBentoVisitorId } from '../utils/bento_visitor_id.ts'
 import { verifyCaptchaToken } from '../utils/captcha.ts'
 import { BRES, createHono, parseBody, simpleErrorWithStatus, simpleRateLimit, useCors } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
-import { getClientIP } from '../utils/rate_limit.ts'
+import { getClientIP, incrementFixedWindowLimit } from '../utils/rate_limit.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { limit, where } from '../utils/reylo_clauses.ts'
 import { usersRef } from '../utils/shared_queries/identity.generated.ts'
@@ -60,6 +59,7 @@ const uuidQuerySchema = z.object({
 
 const RATE_LIMIT_PATH = '/rate-limit/email-preferences'
 const RATE_LIMIT_EMAIL_PATH = '/rate-limit/email-preferences-email'
+const RATE_LIMIT_LOOKUP_EMAIL_PATH = '/rate-limit/email-preferences-lookup-email'
 const RATE_LIMIT_TTL_SECONDS = 60 * 15
 const RATE_LIMIT_MAX_PER_IP = 20
 const RATE_LIMIT_MAX_PER_EMAIL = 10
@@ -85,9 +85,9 @@ export function escapeIlikeExact(value: string) {
   return value.replace(/\\/g, String.raw`\\`).replace(/%/g, String.raw`\%`).replace(/_/g, String.raw`\_`)
 }
 
-/** Accept `uuid`, or a visitor id mistakenly sent as legacy `email` / `id` query params. */
+/** Accept `uuid`, `bento_uuid`, `id`, or a visitor id mistakenly sent as legacy `email` query param. */
 export function resolveVisitorUuidFromRequestQuery(getQuery: (key: string) => string | undefined): string | null {
-  for (const key of ['uuid', 'email', 'id'] as const) {
+  for (const key of ['uuid', 'bento_uuid', 'id', 'email'] as const) {
     const value = getQuery(key)?.trim() ?? ''
     const normalized = normalizeBentoVisitorId(value)
     if (normalized)
@@ -96,16 +96,29 @@ export function resolveVisitorUuidFromRequestQuery(getQuery: (key: string) => st
   return null
 }
 
-/** Bento footers sometimes still use `email={{ visitor.uuid }}`; treat that as uuid, not an address. */
+/** Bento footers sometimes still use `email={{ visitor.uuid }}` or append `bento_uuid`; treat those as uuid, not an address. */
 export function normalizeEmailPreferencesBody(raw: Record<string, unknown>): Record<string, unknown> {
   const out = { ...raw }
-  const email = typeof out.email === 'string' ? out.email.trim() : ''
-  const uuid = typeof out.uuid === 'string' ? out.uuid.trim() : ''
-  const normalizedEmailAsUuid = email ? normalizeBentoVisitorId(email) : null
-  if (!uuid && normalizedEmailAsUuid) {
-    out.uuid = normalizedEmailAsUuid
+  if (typeof out.email === 'string' && out.email.trim() === '')
     delete out.email
+  if (typeof out.uuid === 'string' && out.uuid.trim() === '')
+    delete out.uuid
+
+  let resolvedUuid: string | null = null
+  for (const key of ['uuid', 'bento_uuid', 'id', 'email'] as const) {
+    const value = typeof out[key] === 'string' ? out[key].trim() : ''
+    const normalized = value ? normalizeBentoVisitorId(value) : null
+    if (normalized) {
+      resolvedUuid = normalized
+      break
+    }
   }
+  if (resolvedUuid)
+    out.uuid = resolvedUuid
+
+  const email = typeof out.email === 'string' ? out.email.trim() : ''
+  if (email && normalizeBentoVisitorId(email))
+    delete out.email
   return out
 }
 
@@ -147,26 +160,40 @@ async function bumpRateLimit(
   keyParams: Record<string, string>,
   max: number,
 ) {
-  const cacheHelper = new CacheHelper(c)
-  const cacheKey = cacheHelper.buildRequest(path, keyParams)
-  const data = await cacheHelper.matchJson<{ count: number }>(cacheKey)
-  const count = (data?.count ?? 0) + 1
-  await cacheHelper.putJson(cacheKey, { count }, RATE_LIMIT_TTL_SECONDS)
-  return count > max
+  const { alreadyLimited } = await incrementFixedWindowLimit(c, {
+    path,
+    params: keyParams,
+    limit: max,
+    windowSeconds: RATE_LIMIT_TTL_SECONDS,
+  })
+  return alreadyLimited
 }
 
-async function isEmailPreferencesRateLimited(
+async function isEmailPreferencesIpRateLimited(
   c: Parameters<typeof getClientIP>[0],
-  email: string,
 ): Promise<boolean> {
   const ip = getClientIP(c)
-  if (ip !== 'unknown') {
-    if (await bumpRateLimit(c, RATE_LIMIT_PATH, { ip }, RATE_LIMIT_MAX_PER_IP))
-      return true
-  }
+  if (ip === 'unknown')
+    return false
+  return await bumpRateLimit(c, RATE_LIMIT_PATH, { ip }, RATE_LIMIT_MAX_PER_IP)
+}
 
-  const emailKey = await hashRateLimitKey(email)
-  return await bumpRateLimit(c, RATE_LIMIT_EMAIL_PATH, { email: emailKey }, RATE_LIMIT_MAX_PER_EMAIL)
+async function isEmailPreferencesTargetRateLimited(
+  c: Parameters<typeof getClientIP>[0],
+  target: string,
+  path: string = RATE_LIMIT_EMAIL_PATH,
+): Promise<boolean> {
+  const emailKey = await hashRateLimitKey(target)
+  return await bumpRateLimit(c, path, { email: emailKey }, RATE_LIMIT_MAX_PER_EMAIL)
+}
+
+async function isEmailPreferencesLookupRateLimited(
+  c: Parameters<typeof getClientIP>[0],
+  target: string,
+): Promise<boolean> {
+  if (await isEmailPreferencesIpRateLimited(c))
+    return true
+  return await isEmailPreferencesTargetRateLimited(c, target, RATE_LIMIT_LOOKUP_EMAIL_PATH)
 }
 
 async function resolvePreferenceEmail(
@@ -187,7 +214,7 @@ async function resolvePreferenceEmail(
 /**
  * Resolve a Bento visitor UUID to an email so the public form can prefill
  * without putting the address in the page URL.
- * Always returns the same JSON shape; `email` is null when lookup misses.
+ * Returns `{ status: 'ok', email }` on hit, `404` when lookup misses, or `503` when Bento lookup fails.
  */
 app.get('/', async (c) => {
   if (c.req.raw.method === 'HEAD')
@@ -199,7 +226,7 @@ app.get('/', async (c) => {
     return simpleErrorWithStatus(c, 400, 'invalid_payload', 'Invalid email preferences payload')
   }
 
-  if (await isEmailPreferencesRateLimited(c, parsed.data.uuid))
+  if (await isEmailPreferencesLookupRateLimited(c, bentoVisitorIdRateLimitKey(parsed.data.uuid)))
     return simpleRateLimit({ reason: 'email_preferences_rate_limit' })
 
   const email = await getBentoSubscriberEmailByUuid(c, parsed.data.uuid)
@@ -226,8 +253,8 @@ app.post('/', async (c) => {
     return c.json({ error: 'invalid_payload', status: 'Error', message: 'Invalid email preferences payload' }, 400)
   }
 
-  const rateLimitKey = parsed.data.email ? normalizeEmail(parsed.data.email) : parsed.data.uuid!
-  if (await isEmailPreferencesRateLimited(c, rateLimitKey))
+  // Enforce per-IP throttling before Turnstile verification to shield captcha checks from IP floods.
+  if (await isEmailPreferencesIpRateLimited(c))
     return simpleRateLimit({ reason: 'email_preferences_rate_limit' })
 
   const captchaSecret = getEnv(c, 'CAPTCHA_SECRET_KEY')
@@ -237,6 +264,11 @@ app.post('/', async (c) => {
     }
     await verifyCaptchaToken(c, parsed.data.captcha_token, captchaSecret)
   }
+
+  // Enforce per-email/UUID throttling after captcha so unverified callers cannot lock out a victim's opt-out.
+  const rateLimitKey = parsed.data.email ? normalizeEmail(parsed.data.email) : bentoVisitorIdRateLimitKey(parsed.data.uuid!)
+  if (await isEmailPreferencesTargetRateLimited(c, rateLimitKey))
+    return simpleRateLimit({ reason: 'email_preferences_rate_limit' })
 
   const unsubscribeAll = parsed.data.unsubscribe_all === true
   const preferenceOptOuts = sanitizeOptOutPreferences(parsed.data.preferences)

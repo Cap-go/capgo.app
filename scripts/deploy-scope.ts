@@ -29,7 +29,8 @@ const backendUtilityMatchers = [
   /^backend\/functions\/_backend\/utils\//,
 ]
 
-const mcpCatalogMatchers = [
+const apiCliMatchers = [
+  /^cli\/src\/ai\/sse\.ts$/,
   /^cli\/src\/mcp\/(skill-catalog\.ts|skills\.generated\.json)$/,
 ]
 
@@ -114,13 +115,13 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   ],
   api: [
     ...workerDependencyMatchers,
-    ...mcpCatalogMatchers,
+    ...apiCliMatchers,
     ...backendUtilityMatchers,
     /^cloudflare_workers\/api\//,
     /^cloudflare_workers\/mcp\//,
     ...apiPluginRuntimeMatchers,
     // Keep in sync with the API and MCP import walk in deploy-scope.unit.test.ts.
-    /^backend\/functions\/shared\/(bank-transfer|billing-profile|bundle-columns|code-sync-inputs|invite-name|invoice-email|invoice-pdf|openai-click-reference|plan-usage-pace|signup-attribution|stripe-amount)\.ts$/,
+    /^backend\/functions\/shared\/(bank-transfer|billing-profile|bounded-formatter-cache|bundle-columns|code-sync-inputs|invite-name|invoice-email|invoice-pdf|openai-click-reference|plan-usage-pace|signup-attribution|stripe-amount)\.ts$/,
     /^backend\/functions\/_backend\/auth\//,
     /^backend\/functions\/_backend\/files\/(file_read_cache|preview-host-headers|queries\.generated|util)\.ts$/,
     /^backend\/functions\/_backend\/mcp\//,
@@ -137,7 +138,7 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   files: [
     ...workerDependencyMatchers,
     ...backendUtilityMatchers,
-    /^backend\/functions\/_backend\/plugin_runtime\/utils\/analyticsEngineWrite\.ts$/,
+    /^backend\/functions\/_backend\/plugin_runtime\/utils\/(analyticsEngineWrite|cache)\.ts$/,
     /^cloudflare_workers\/files\//,
     /^backend\/functions\/_backend\/files\//,
     /^backend\/functions\/_backend\/private\/(download_link|upload_link)\.ts$/,

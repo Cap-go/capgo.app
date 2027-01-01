@@ -6,7 +6,6 @@ import { Hono } from 'hono/tiny'
 import { app as download_link } from '../private/download_link.ts'
 import { app as upload_link } from '../private/upload_link.ts'
 import { app as ok } from '../public/ok.ts'
-import { sendDiscordAlert } from '../utils/discord.ts'
 import { quickError, simpleError, simpleRateLimit } from '../utils/hono.ts'
 import { middlewareKey } from '../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
@@ -16,22 +15,23 @@ import { MANIFEST_UPLOAD_CAPABILITY_HEADER, verifyManifestUploadCapability } fro
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { throwDatabaseLookupError } from '../utils/pg_auth_lookup.ts'
 import { getAppPlanStatePg, getUserIdFromApikey, withFreshPgRetry } from '../utils/pg_files.ts'
+import { requirePreviewVersionOwnership } from '../utils/preview_version_ownership.ts'
 import { isIPRateLimited, recordFailedAuth } from '../utils/rate_limit.ts'
 import { buildRateLimitInfo, onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { checkPermissionPgFreshRetry } from '../utils/rbac.ts'
 import { createStatsBandwidth } from '../utils/stats.ts'
 import { backgroundTask, getEnv } from '../utils/utils.ts'
 import { usesZoneBandwidth } from '../utils/zoneBandwidth.ts'
-import { buildFileReadCacheRequest, deletionEvidenceAllowsRestore, getFileReadCache, isAttachmentVersionDeleted, isAttachmentVersionDeletedForRestore } from './file_read_cache.ts'
+import { buildFileReadCacheRequest, getFileReadCache, isAttachmentVersionDeleted } from './file_read_cache.ts'
 import { enforceFileServingPolicy, withFileServingHeaders } from './file_serving_policy.ts'
 import { FILES_SNIPPET_HEADER } from './files_edge_fill.ts'
 import { app as files_config } from './files_config.ts'
 import { parseUploadMetadata } from './parse.ts'
-import { findReadyBundleByPath } from './queries.generated.ts'
+import { findReadyBundleByPath, listBundleVersionsByUploadPath } from './queries.generated.ts'
 import { DEFAULT_RETRY_PARAMS, RetryBucket } from './retry.ts'
 import { buildDoPromotionCreateRequest, buildStatelessTusHeadFallbackResponse, resolveStatelessTusSession, STATELESS_TUS_SESSION_HEADER, stripStatelessTusTokenFromUrl, tryStatelessTusCompletedHead, tryStatelessTusCreate, tryStatelessTusPatch } from './statelessTusUpload.ts'
 import type { StatelessPromoteToDo } from './statelessTusUpload.ts'
-import { ALLOWED_HEADERS, ALLOWED_METHODS, buildFileHttpMetadata, decodeTusUploadStorageKey, decodeUploadLocationKey, encodeR2KeyForUploadLocation, EXPOSED_HEADERS, getSafeAttachmentReadCandidateKeys, headFirstExistingAttachmentCandidate, isRetryableDurableObjectResetError, isSafeAttachmentKey, MAX_UPLOAD_LENGTH_BYTES, NO_TRANSFORM_CACHE_CONTROL, parseAppScopedAttachmentPath, toBase64, TUS_EXTENSIONS, TUS_VERSION, withNoTransformCacheControl, X_CHECKSUM_SHA256, X_UPLOAD_HANDLER_RETRYABLE } from './util.ts'
+import { ALLOWED_HEADERS, ALLOWED_METHODS, decodeTusUploadStorageKey, decodeUploadLocationKey, encodeR2KeyForUploadLocation, EXPOSED_HEADERS, getSafeAttachmentReadCandidateKeys, headFirstExistingAttachmentCandidate, isRetryableDurableObjectResetError, isSafeAttachmentKey, MAX_UPLOAD_LENGTH_BYTES, NO_TRANSFORM_CACHE_CONTROL, parseAppScopedAttachmentPath, toBase64, TUS_EXTENSIONS, TUS_VERSION, UPLOAD_HANDLER_RESET_REASON, UPLOAD_HANDLER_RESET_URL, withNoTransformCacheControl, X_CHECKSUM_SHA256, X_UPLOAD_HANDLER_RESET, X_UPLOAD_HANDLER_RETRYABLE } from './util.ts'
 
 const DO_CALL_TIMEOUT = 1000 * 60 * 30 // 30 minutes
 const DO_FETCH_RETRY_ATTEMPTS = 3
@@ -54,6 +54,13 @@ const FILE_READ_CACHE_CONTROL = 'public, max-age=31536000, immutable'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 const legacyAttachmentUploadAuthentication = middlewareKey({ usePostgres: true, readOnly: false, rateLimitScope: 'upload' })
+
+type UploadHandlerStub = Pick<DurableObjectStub, 'fetch'>
+
+/** Takes a new stub for each call: one whose object was reset cannot be used again. */
+function getUploadHandler(ns: DurableObjectNamespace, r2Key: string): UploadHandlerStub {
+  return { fetch: (...args: Parameters<DurableObjectStub['fetch']>) => getAttachmentUploadDurableObjectStub(ns, ns.idFromName(r2Key)).fetch(...args) }
+}
 
 function isRetryableDurableObjectFetchError(error: unknown): boolean {
   return isRetryableDurableObjectResetError(error)
@@ -135,9 +142,29 @@ function isRetryableDurableObjectResponse(response: Response): boolean {
   return response.headers.get(X_UPLOAD_HANDLER_RETRYABLE) === '1'
 }
 
+// An upload object that still waits for R2 when its request ends must be reset, or it stays billed
+// (docs/durable-objects.md). Do it after its answer is read and before the client can resume.
+async function resetUploadHandlerIfAsked(c: Context, handler: UploadHandlerStub, response: Response): Promise<Response> {
+  if (response.headers.get(X_UPLOAD_HANDLER_RESET) !== '1')
+    return response
+
+  const body = response.body == null ? null : await response.arrayBuffer()
+  const headers = new Headers(response.headers)
+  headers.delete(X_UPLOAD_HANDLER_RESET)
+  try {
+    await handler.fetch(new Request(UPLOAD_HANDLER_RESET_URL, { method: 'POST' }))
+  }
+  catch (error) {
+    // The expected result of the reset. After any other error the object still resets itself.
+    if (!(error instanceof Error && error.message.includes(UPLOAD_HANDLER_RESET_REASON)))
+      cloudlogErr({ requestId: c.get('requestId'), message: 'upload handler - reset failed', error, fileId: c.get('fileId') })
+  }
+  return new Response(body, { status: response.status, headers })
+}
+
 async function recoverUploadOffsetFromDurableObject(
   c: Context,
-  handler: DurableObjectStub,
+  handler: UploadHandlerStub,
   request: Request,
   fallbackResponse: Response,
 ): Promise<Response> {
@@ -199,7 +226,7 @@ function retryableUploadUnavailableResponse(): Response {
 
 async function fetchUploadHandlerWithRetry(
   c: Context,
-  handler: DurableObjectStub,
+  handler: UploadHandlerStub,
   request: Request,
 ): Promise<Response> {
   const canRetryRequest = canReplayUploadRequest(request)
@@ -208,7 +235,7 @@ async function fetchUploadHandlerWithRetry(
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const response = await handler.fetch(buildDurableObjectRequest(request))
+      const response = await resetUploadHandlerIfAsked(c, handler, await handler.fetch(buildDurableObjectRequest(request)))
 
       const shouldRetryResponse = canRetryRequest
         && attempt < maxAttempts
@@ -294,14 +321,6 @@ function isHeadRequest(c: Context): boolean {
   return c.req.raw.method === 'HEAD'
 }
 
-function toHeadersOnlyResponse(response: Response): Response {
-  return new Response(null, {
-    headers: response.headers,
-    status: response.status,
-    statusText: response.statusText,
-  })
-}
-
 function notFoundAttachmentResponse(c: Context, isHead: boolean): Response {
   // HEAD must stay body-less (same HTTP/2 Content-Length trap as 200 hits).
   if (isHead)
@@ -347,7 +366,7 @@ function ensureNoTransformResponse(response: Response): Response {
 
   const headers = new Headers(response.headers)
   headers.set('cache-control', cacheControl)
-  return new Response(response.body, {
+  return new Response(response.status === 304 ? null : response.body, {
     headers,
     status: response.status,
     statusText: response.statusText,
@@ -418,12 +437,20 @@ async function fileDeliveryPolicy(c: Context, next: Next) {
   c.res = withFileServingHeaders(c.res)
 }
 
+function isSingleSuffixRange(range: string): boolean {
+  const match = /^bytes=-(\d+)$/i.exec(range)
+  if (!match)
+    return false
+  const length = Number(match[1])
+  return Number.isSafeInteger(length) && length > 0
+}
+
 async function getHandler(c: Context): Promise<Response> {
   const fileId = c.get('fileId')
   const isHead = isHeadRequest(c)
   // File reads stay off the primary DB. A deleted version may still be in the
   // edge cache after R2 trash; check the deleted marker or one indexed r2_path
-  // lookup before serving or restoring that cache entry.
+  // lookup before serving that cache entry.
 
   cloudlog({ requestId: c.get('requestId'), message: 'getHandler files', fileId })
   const bucket: R2Bucket = c.env.ATTACHMENT_BUCKET
@@ -449,10 +476,18 @@ async function getHandler(c: Context): Promise<Response> {
   // skipping the inner caches.default read/write avoids duplicate storage and cache churn.
   const fromFilesEdgeSnippet = c.req.header(FILES_SNIPPET_HEADER) === '1'
   const useInnerFileReadCache = !fromFilesEdgeSnippet || wantsReceipt
-  const cacheKey = buildFileReadCacheRequest(c.req.raw)
-  let response = cache && useInnerFileReadCache ? await cache.match(cacheKey) : null
+  const cacheMatchKey = buildFileReadCacheRequest(c.req.raw, { includeConditionalHeaders: true })
+  let response = cache && useInnerFileReadCache ? await cache.match(cacheMatchKey) : null
   if (response != null) {
-    if (await isAttachmentVersionDeleted(c, fileId)) {
+    let isDeleted = false
+    try {
+      isDeleted = await isAttachmentVersionDeleted(c, fileId)
+    }
+    catch (error) {
+      cancelR2Body(response.body)
+      throw error
+    }
+    if (isDeleted) {
       cancelR2Body(response.body)
       cloudlog({ requestId: c.get('requestId'), message: 'getHandler files cache hit for deleted version', fileId })
       return notFoundAttachmentResponse(c, isHead)
@@ -461,43 +496,6 @@ async function getHandler(c: Context): Promise<Response> {
     const cachedResponse = ensureNoTransformResponse(response)
     response = cachedResponse
     cloudlog({ requestId: c.get('requestId'), message: 'getHandler files cache hit' })
-    // Best-effort restore: if a live file is cached but missing in R2, write it back.
-    // Never from replica evidence: a replica behind a committed deletion would
-    // write the deleted object back to R2.
-    if (deletionEvidenceAllowsRestore(c)) {
-      await backgroundTask(c, (async () => {
-        // Clone before the first await, before the response body is handed to the client.
-        const cached = cachedResponse.clone()
-        try {
-          if (await isAttachmentVersionDeleted(c, fileId))
-            return
-
-          const retryBucket = new RetryBucket(bucket, DEFAULT_RETRY_PARAMS)
-          const existingObject = await headFirstExistingAttachmentCandidate(retryBucket, candidateKeys)
-          if (existingObject != null)
-            return
-
-          const data = await cached.arrayBuffer()
-          if (await isAttachmentVersionDeletedForRestore(c, fileId))
-            return
-
-          const contentType = cached.headers.get('content-type') || undefined
-          const httpMetadata = buildFileHttpMetadata(contentType, cached.headers.get('cache-control'))
-          await bucket.put(fileId, data, { httpMetadata })
-          cloudlog({ requestId: c.get('requestId'), message: 'Restored cached file to R2', fileId })
-          await sendDiscordAlert(c, {
-            content: `🛠️ Restored cached file to R2\nFile: ${fileId}\nRequest ID: ${c.get('requestId') ?? 'unknown'}`,
-          }, { notifyAgent: false })
-        }
-        catch (err) {
-          cloudlog({ requestId: c.get('requestId'), message: 'Failed to restore cached file to R2', fileId, error: String(err) })
-        }
-        finally {
-          if (!cached.bodyUsed)
-            void cached.body?.cancel().catch(() => {})
-        }
-      })())
-    }
     const cachedHeaders = new Headers(cachedResponse.headers)
     cachedHeaders.delete(MANIFEST_SIZE_RECEIPT_HEADER)
     const secret = getEnv(c, 'MANIFEST_SIZE_RECEIPT_SECRET')
@@ -514,24 +512,33 @@ async function getHandler(c: Context): Promise<Response> {
         const readStartedAt = Date.now()
         try {
           const objectInfo = await headFirstExistingAttachmentCandidate(new RetryBucket(bucket, DEFAULT_RETRY_PARAMS), candidateKeys)
-          if (!objectInfo || objectInfo.key !== fileId)
+          if (!objectInfo || objectInfo.key !== fileId) {
+            cancelR2Body(cachedResponse.body)
             return notFoundAttachmentResponse(c, isHead)
+          }
           await addManifestSizeReceipt(c, cachedHeaders, objectInfo, readStartedAt)
         }
         catch (error) {
+          cancelR2Body(cachedResponse.body)
           cloudlogErr({ requestId: c.get('requestId'), message: 'Cached file receipt R2 metadata unavailable', fileId, error })
           throw quickError(503, 'upstream_unavailable', 'File storage evidence temporarily unavailable', { fileId }, error, { alert: false })
         }
       }
     }
-    if (!isHead)
-      await saveBandwidthUsage(c, getTransferredBytesFromResponse(cachedResponse))
-    const responseWithRequestHeaders = new Response(cachedResponse.body, {
+    if (isHead || cachedResponse.status === 304) {
+      cancelR2Body(cachedResponse.body)
+      return new Response(null, {
+        headers: cachedHeaders,
+        status: cachedResponse.status,
+        statusText: cachedResponse.statusText,
+      })
+    }
+    await saveBandwidthUsage(c, getTransferredBytesFromResponse(cachedResponse))
+    return new Response(cachedResponse.body, {
       headers: cachedHeaders,
       status: cachedResponse.status,
       statusText: cachedResponse.statusText,
     })
-    return isHead ? toHeadersOnlyResponse(responseWithRequestHeaders) : responseWithRequestHeaders
   }
 
   // Overlap the .zip deletion check with the R2 lookup on misses so a
@@ -547,8 +554,10 @@ async function getHandler(c: Context): Promise<Response> {
     cloudlog({ requestId: c.get('requestId'), message: 'getHandler files range request', range: rangeHeaderFromRequest })
     let outOfRangeFileSize: number | null = null
     try {
-      const retryBucket = new RetryBucket(bucket, DEFAULT_RETRY_PARAMS)
-      const objectInfo = await headFirstExistingAttachmentCandidate(retryBucket, candidateKeys)
+      // A suffix has no explicit start to check against the size. R2 resolves it in the GET.
+      const objectInfo = isSingleSuffixRange(rangeHeaderFromRequest)
+        ? null
+        : await headFirstExistingAttachmentCandidate(new RetryBucket(bucket, DEFAULT_RETRY_PARAMS), candidateKeys)
       if (objectInfo != null) {
         const fileSize = objectInfo.size
         const rangeMatch = rangeHeaderFromRequest.match(/bytes=(\d+)-(\d*)/)
@@ -671,8 +680,9 @@ async function getHandler(c: Context): Promise<Response> {
   response = new Response(object.body, { headers })
   if (cache && useInnerFileReadCache && !await isAttachmentVersionDeleted(c, fileId)) {
     const cacheResponse = response.clone()
+    const cachePutKey = buildFileReadCacheRequest(c.req.raw)
     cloudlog({ requestId: c.get('requestId'), message: 'getHandler files cache saved', fileId })
-    await backgroundTask(c, cache.put(cacheKey, cacheResponse))
+    await backgroundTask(c, cache.put(cachePutKey, cacheResponse))
   }
   return response
 }
@@ -910,7 +920,7 @@ async function uploadHandler(c: Context) {
       cloudlog({ requestId: c.get('requestId'), message: 'files durableObjNs is null' })
       throw simpleError('invalid_bucket_configuration', 'Invalid bucket configuration')
     }
-    const handler = getAttachmentUploadDurableObjectStub(durableObjNs, durableObjNs.idFromName(r2Key))
+    const handler = getUploadHandler(durableObjNs, r2Key)
     const promotionRequest = buildDoPromotionCreateRequest(
       c.req.url,
       r2Key,
@@ -946,7 +956,7 @@ async function uploadHandler(c: Context) {
     throw simpleError('invalid_bucket_configuration', 'Invalid bucket configuration')
   }
 
-  const handler = getAttachmentUploadDurableObjectStub(durableObjNs, durableObjNs.idFromName(normalizedRequestId))
+  const handler = getUploadHandler(durableObjNs, normalizedRequestId)
   cloudlog({ requestId: c.get('requestId'), message: 'upload handler - forwarding to DO', method, url: c.req.url })
 
   // Pass requestId to DO via header so it can use it in logs. For create requests,
@@ -1367,6 +1377,28 @@ async function checkWriteAppAccess(c: Context, next: Next) {
           moreInfo: { app_id, requestId: c.get('requestId') },
         }),
       })
+    }
+
+    // r2_path can still be NULL while a bundle uploads, so match its default <name>.zip path too.
+    // Delta files are shared between versions and have no single creator.
+    const fileName = requestId.slice(`orgs/${owner_org}/apps/${app_id}/`.length)
+    if (!fileName.startsWith('delta/')) {
+      try {
+        const versions = await withFreshPgRetry(c, 'checkWriteAppAccess.bundleVersions', pgClient, client =>
+          listBundleVersionsByUploadPath.run(client, {
+            ownerOrg: owner_org,
+            appId: app_id,
+            bundleName: fileName.endsWith('.zip') ? fileName.slice(0, -'.zip'.length) : '',
+            r2Path: requestId,
+          }))
+        for (const version of versions)
+          await requirePreviewVersionOwnership(c, Number(version.id), pgClient)
+      }
+      catch (error) {
+        if (error instanceof HTTPException)
+          throw error
+        throwDatabaseLookupError(c, 'checkWriteAppAccess.bundleVersions', error, { app_id })
+      }
     }
 
     cloudlog({

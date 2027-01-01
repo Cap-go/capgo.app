@@ -30,6 +30,10 @@ export interface ManifestSizeReceiptFacts {
   objectIdentity: string | null
 }
 
+export interface ManifestSizeReceiptSigner {
+  create: (path: string, evidence: ManifestSizeReceiptEvidence) => Promise<string>
+}
+
 const encoder = new TextEncoder()
 const algorithm = { name: 'HMAC', hash: 'SHA-256' } as const
 // 60 fact bytes + 32 HMAC bytes encode to a 126-character v2 token. The
@@ -39,7 +43,9 @@ const RAW_ETAG_FLAG = 0x80
 const MAX_MULTIPART_PARTS = 10_000
 const SIGNATURE_BYTES = 32
 const VERIFY_CONCURRENCY = 32
+export const MANIFEST_SIZE_RECEIPT_CONCURRENCY = VERIFY_CONCURRENCY
 const MAX_TIME = 2 ** 48 - 1
+const CANONICAL_ETAG_RE = /^([a-f\d]{32})(?:-([1-9]\d{0,4}))?$/
 const key = (secret: string, usage: 'sign' | 'verify') => crypto.subtle.importKey('raw', encoder.encode(secret), algorithm, false, [usage])
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -76,7 +82,10 @@ function validTime(value: number): boolean {
   return Number.isSafeInteger(value) && value > 0 && value <= MAX_TIME
 }
 
-function validFacts(facts: ManifestSizeReceiptFacts, now: number): boolean {
+function validFacts(
+  facts: Pick<ManifestSizeReceiptFacts, 'size' | 'signedAt' | 'evidenceAt' | 'uploadedAt' | 'source'>,
+  now: number,
+): boolean {
   if (!Number.isSafeInteger(facts.size) || facts.size < 0 || !validTime(facts.signedAt!) || !validTime(facts.evidenceAt!))
     return false
   if (facts.signedAt! > now + MANIFEST_RECEIPT_CLOCK_SKEW_MS)
@@ -100,12 +109,19 @@ function decodedHash(bytes: Uint8Array): string | null {
   return bytes.some(byte => byte !== 0) ? toBase64Url(bytes) : null
 }
 
-function canonicalEtag(etag: string | undefined): { bytes: Uint8Array, parts: number } | null {
-  const match = /^([a-f\d]{32})(?:-([1-9]\d{0,4}))?$/.exec(etag ?? '')
+function writeCanonicalEtag(bytes: Uint8Array, etag: string | undefined): boolean {
+  if (!etag)
+    return false
+  const match = CANONICAL_ETAG_RE.exec(etag)
   const parts = Number(match?.[2] ?? 0)
   if (!match || parts > MAX_MULTIPART_PARTS)
-    return null
-  return { bytes: Uint8Array.from(match[1].match(/../g)!, hex => Number.parseInt(hex, 16)), parts }
+    return false
+  const hex = match[1]!
+  bytes[0] |= RAW_ETAG_FLAG
+  for (let i = 0; i < 16; i++)
+    bytes[26 + i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  writeInteger(bytes, 42, 2, parts)
+  return true
 }
 
 async function decodeFacts(bytes: Uint8Array): Promise<ManifestSizeReceiptFacts | null> {
@@ -146,29 +162,64 @@ export function manifestSizeReceiptEvidenceFromR2(object: R2Object, source: Mani
   }
 }
 
-export async function createManifestSizeReceipt(secret: string, bucket: string, path: string, evidence: ManifestSizeReceiptEvidence): Promise<string> {
-  const signedAt = Date.now()
-  const facts: ManifestSizeReceiptFacts = { ...evidence, version: 2, signedAt, uploadedAt: evidence.uploadedAt ?? null, etag: null, etagHash: null, objectVersionHash: null, objectIdentity: null }
-  if (!secret || !bucket || !path || !validFacts(facts, signedAt))
+async function signManifestSizeReceipt(
+  signKey: CryptoKey,
+  bucket: string,
+  path: string,
+  evidence: ManifestSizeReceiptEvidence,
+  signedAt = Date.now(),
+): Promise<string> {
+  if (!path || !validFacts({
+    size: evidence.size,
+    signedAt,
+    evidenceAt: evidence.evidenceAt,
+    uploadedAt: evidence.uploadedAt ?? null,
+    source: evidence.source,
+  }, signedAt)) {
     throw new Error('Cannot sign invalid manifest size receipt')
+  }
   const bytes = new Uint8Array(FACT_BYTES + SIGNATURE_BYTES)
   bytes[0] = evidence.source === 'r2_read' ? 1 : 2
   writeInteger(bytes, 1, 7, evidence.size)
   writeInteger(bytes, 8, 6, signedAt)
   writeInteger(bytes, 14, 6, evidence.evidenceAt)
   writeInteger(bytes, 20, 6, evidence.uploadedAt ?? 0)
-  const etag = canonicalEtag(evidence.etag)
-  if (etag) {
-    bytes[0] |= RAW_ETAG_FLAG
-    bytes.set(etag.bytes, 26)
-    writeInteger(bytes, 42, 2, etag.parts)
-  }
-  else {
+  if (!writeCanonicalEtag(bytes, evidence.etag) && evidence.etag)
     bytes.set(await metadataHash(evidence.etag), 26)
-  }
-  bytes.set(await metadataHash(evidence.objectVersion), 44)
-  bytes.set(new Uint8Array(await crypto.subtle.sign(algorithm, await key(secret, 'sign'), payload(bucket, path, bytes.slice(0, FACT_BYTES)))), FACT_BYTES)
+  if (evidence.objectVersion)
+    bytes.set(await metadataHash(evidence.objectVersion), 44)
+  bytes.set(
+    new Uint8Array(await crypto.subtle.sign(algorithm, signKey, payload(bucket, path, bytes.subarray(0, FACT_BYTES)))),
+    FACT_BYTES,
+  )
   return `v2.${toBase64Url(bytes)}`
+}
+
+/**
+ * Prepare a signer once and reuse its imported HMAC key for every path in a manifest.
+ */
+export async function createManifestSizeReceiptSigner(secret: string, bucket: string): Promise<ManifestSizeReceiptSigner> {
+  if (!secret || !bucket)
+    throw new Error('Cannot sign invalid manifest size receipt')
+  const signKey = await key(secret, 'sign')
+  return {
+    create: (path, evidence) => signManifestSizeReceipt(signKey, bucket, path, evidence),
+  }
+}
+
+export async function createManifestSizeReceipt(secret: string, bucket: string, path: string, evidence: ManifestSizeReceiptEvidence): Promise<string> {
+  const signedAt = Date.now()
+  if (!secret || !bucket || !path || !validFacts({
+    size: evidence.size,
+    signedAt,
+    evidenceAt: evidence.evidenceAt,
+    uploadedAt: evidence.uploadedAt ?? null,
+    source: evidence.source,
+  }, signedAt)) {
+    throw new Error('Cannot sign invalid manifest size receipt')
+  }
+  const signKey = await key(secret, 'sign')
+  return await signManifestSizeReceipt(signKey, bucket, path, evidence, signedAt)
 }
 
 async function verify(verifyKey: CryptoKey, bucket: string, path: string, receipt: string): Promise<ManifestSizeReceiptFacts | null> {

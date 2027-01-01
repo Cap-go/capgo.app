@@ -1,4 +1,5 @@
 tests/ai-onboarding-agent-postgres.test.ts
+tests/app-list-membership-inputs.test.ts
 tests/app-onboarding-builder-v4.db.test.ts
 tests/app-onboarding-double-intent.test.ts
 tests/app-onboarding-v3-postgres.test.ts
@@ -32,7 +33,6 @@ tests/delete-user-reauth.test.ts
 tests/delta-storage-v2.test.ts
 tests/deploy-report-state.test.ts
 tests/do-request-scope-pg.test.ts
-tests/file-read-cache-deleted-lookup.test.ts
 tests/files-tus-multipart-10024.test.ts
 tests/groups-rls.test.ts
 tests/hashed-apikey-rls.test.ts
@@ -83,6 +83,7 @@ tests/storage-gb-hours-migration-lock-concurrency.test.ts
 tests/storage-lifetimes-sql.test.ts
 tests/stripe-emulator.test.ts
 tests/stripe-subscribe-created-dedupe.test.ts
+tests/timing-stats-queries-sql.test.ts
 tests/updates-cache-purge-backoff.test.ts
 tests/updates-cache-purge-scope.test.ts
 tests/upsert-version-meta-rpc.test.ts

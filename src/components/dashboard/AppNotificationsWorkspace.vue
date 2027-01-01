@@ -14,6 +14,7 @@ import IconCheckCircle from '~/icons/check-circle.svg?component'
 import IconSearch from '~/icons/search.svg?component'
 import IconSend from '~/icons/send.svg?component'
 import { getConsoleApiHost, useConsole } from '~/services/console'
+import { formatCampaignDate } from '~/services/date'
 import { formatNumber, formatNumberValue } from '~/services/formatLocale'
 import { useDisplayStore } from '~/stores/display'
 
@@ -279,7 +280,7 @@ const campaignColumns = ref<TableColumn[]>([
     label: t('date'),
     key: 'created_at',
     mobile: false,
-    displayFunction: (campaign: NotificationCampaign) => formatShortDate(campaign.created_at),
+    displayFunction: (campaign: NotificationCampaign) => formatCampaignDate(campaign.created_at),
   },
   {
     key: 'action',
@@ -343,15 +344,6 @@ function statusClass(status: string) {
   if (status === 'queued' || status === 'sending' || status === 'scheduled')
     return 'border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200'
   return 'border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-300'
-}
-
-function formatShortDate(value: string) {
-  return new Date(value).toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
 }
 
 function shortKey(value: string) {
@@ -1075,7 +1067,7 @@ watch(activeNotificationTab, () => {
                         {{ t('date') }}
                       </dt>
                       <dd class="font-medium text-slate-900 dark:text-white">
-                        {{ formatShortDate(selectedCampaign.created_at) }}
+                        {{ formatCampaignDate(selectedCampaign.created_at) }}
                       </dd>
                     </div>
                   </dl>

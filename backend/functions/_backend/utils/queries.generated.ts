@@ -51,29 +51,29 @@ export declare namespace applyRlsContextWithoutRole {
 }
 
 export const checkActivePlatformImpersonation = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT EXISTS (\n  SELECT 1\n  FROM public.platform_impersonation_sessions AS s\n  WHERE s.target_user_id = :userId::uuid\n    AND s.expires_at > now()\n    AND s.session_id = :sessionId::uuid\n) AS is_active\n",
+  sql: "SELECT s.expires_at\nFROM public.platform_impersonation_sessions AS s\nWHERE s.target_user_id = :userId::uuid\n  AND s.session_id = :sessionId::uuid\nLIMIT 1\n",
   params: ["userId","sessionId"],
-  cardinality: "one",
+  cardinality: "maybeOne",
   readOnly: true,
-  text: "SELECT EXISTS (\n  SELECT 1\n  FROM public.platform_impersonation_sessions AS s\n  WHERE s.target_user_id = $1::uuid\n    AND s.expires_at > now()\n    AND s.session_id = $2::uuid\n) AS is_active",
+  text: "SELECT s.expires_at\nFROM public.platform_impersonation_sessions AS s\nWHERE s.target_user_id = $1::uuid\n  AND s.session_id = $2::uuid\nLIMIT 1",
   order: ["userId","sessionId"],
-  marks: [[105,107],[166,168]],
+  marks: [[94,96],[124,126]],
   inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"sessionId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["is_active","bool"]],
-  readers: { bool: reylo.readBool },
-  row: (v) => ({ "is_active": v[0] }),
-  outer: {},
+  columns: [["expires_at","timestamptz"]],
+  readers: { timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "expires_at": v[0] }),
+  outer: {"limit":true},
   source: "backend/functions/_backend/utils/queries/jwt_mfa_assurance/check_active_platform_impersonation.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<checkActivePlatformImpersonation.Params, checkActivePlatformImpersonation.Row, "one", "postgres", checkActivePlatformImpersonation.QueryError> & QueryColumns<checkActivePlatformImpersonation.Row> & {
+}) as Query<checkActivePlatformImpersonation.Params, checkActivePlatformImpersonation.Row, "maybeOne", "postgres", checkActivePlatformImpersonation.QueryError> & QueryColumns<checkActivePlatformImpersonation.Row> & {
   readonly source: string;
   readonly "~standard": checkActivePlatformImpersonation.StandardQuery;
 };
 export declare namespace checkActivePlatformImpersonation {
   type Params = { userId: string; sessionId: string };
-  type Row = { is_active: boolean };
+  type Row = { expires_at: string };
   type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "is_active"; decode(value: string): boolean }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "expires_at"; decode(value: string): string }] } }
 }
 
 export const checkApikeyHasAppScopedBinding = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -152,6 +152,33 @@ export declare namespace checkCallerMissingRolePermission {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "missing_permission"; decode(value: string): boolean }] } }
 }
 
+export const checkCallerMissingRolePermissionsBatch = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH RECURSIVE input_checks AS (\n  SELECT\n    entry.idx,\n    entry.role_id,\n    entry.org_id,\n    entry.public_app_id,\n    entry.channel_id\n  FROM jsonb_to_recordset(:checks::jsonb) AS entry(\n    idx int4,\n    role_id uuid,\n    org_id uuid,\n    public_app_id text,\n    channel_id int8\n  )\n),\ndistinct_roles AS (\n  SELECT DISTINCT role_id\n  FROM input_checks\n),\ntarget_roles AS (\n  SELECT\n    roles.id AS root_role_id,\n    roles.id AS role_id,\n    roles.scope_type\n  FROM public.roles\n  INNER JOIN distinct_roles\n    ON distinct_roles.role_id = roles.id\n\n  UNION\n\n  SELECT\n    target_roles.root_role_id,\n    role_hierarchy.child_role_id,\n    target_roles.scope_type\n  FROM target_roles\n  INNER JOIN public.role_hierarchy\n    ON role_hierarchy.parent_role_id = target_roles.role_id\n  INNER JOIN public.roles AS child_role\n    ON child_role.id = role_hierarchy.child_role_id\n    AND child_role.scope_type = target_roles.scope_type\n),\nrequired_permissions AS (\n  SELECT DISTINCT\n    target_roles.root_role_id,\n    permission.key AS permission_key\n  FROM target_roles\n  INNER JOIN public.role_permissions AS role_permission\n    ON role_permission.role_id = target_roles.role_id\n  INNER JOIN public.permissions AS permission\n    ON permission.id = role_permission.permission_id\n  WHERE NOT EXISTS (\n    SELECT 1\n    FROM public.role_permissions AS baseline_permission\n    INNER JOIN public.roles AS baseline_role\n      ON baseline_role.id = baseline_permission.role_id\n    WHERE baseline_role.name = public.rbac_role_org_member()\n      AND baseline_permission.permission_id = permission.id\n  )\n)\nSELECT\n  input_checks.idx,\n  EXISTS (\n    SELECT 1\n    FROM required_permissions\n    WHERE required_permissions.root_role_id = input_checks.role_id\n      AND NOT public.rbac_check_permission_direct(\n        required_permissions.permission_key,\n        :callerUserId::uuid,\n        input_checks.org_id,\n        input_checks.public_app_id,\n        input_checks.channel_id,\n        :callerApikey::nullable(text)\n      )\n  ) AS missing_permission\nFROM input_checks\nORDER BY input_checks.idx\n",
+  params: ["checks","callerUserId","callerApikey"],
+  cardinality: "many",
+  readOnly: true,
+  text: "WITH RECURSIVE input_checks AS (\n  SELECT\n    entry.idx,\n    entry.role_id,\n    entry.org_id,\n    entry.public_app_id,\n    entry.channel_id\n  FROM jsonb_to_recordset($1::jsonb) AS entry(\n    idx int4,\n    role_id uuid,\n    org_id uuid,\n    public_app_id text,\n    channel_id int8\n  )\n),\ndistinct_roles AS (\n  SELECT DISTINCT role_id\n  FROM input_checks\n),\ntarget_roles AS (\n  SELECT\n    roles.id AS root_role_id,\n    roles.id AS role_id,\n    roles.scope_type\n  FROM public.roles\n  INNER JOIN distinct_roles\n    ON distinct_roles.role_id = roles.id\n\n  UNION\n\n  SELECT\n    target_roles.root_role_id,\n    role_hierarchy.child_role_id,\n    target_roles.scope_type\n  FROM target_roles\n  INNER JOIN public.role_hierarchy\n    ON role_hierarchy.parent_role_id = target_roles.role_id\n  INNER JOIN public.roles AS child_role\n    ON child_role.id = role_hierarchy.child_role_id\n    AND child_role.scope_type = target_roles.scope_type\n),\nrequired_permissions AS (\n  SELECT DISTINCT\n    target_roles.root_role_id,\n    permission.key AS permission_key\n  FROM target_roles\n  INNER JOIN public.role_permissions AS role_permission\n    ON role_permission.role_id = target_roles.role_id\n  INNER JOIN public.permissions AS permission\n    ON permission.id = role_permission.permission_id\n  WHERE NOT EXISTS (\n    SELECT 1\n    FROM public.role_permissions AS baseline_permission\n    INNER JOIN public.roles AS baseline_role\n      ON baseline_role.id = baseline_permission.role_id\n    WHERE baseline_role.name = public.rbac_role_org_member()\n      AND baseline_permission.permission_id = permission.id\n  )\n)\nSELECT\n  input_checks.idx,\n  EXISTS (\n    SELECT 1\n    FROM required_permissions\n    WHERE required_permissions.root_role_id = input_checks.role_id\n      AND NOT public.rbac_check_permission_direct(\n        required_permissions.permission_key,\n        $2::uuid,\n        input_checks.org_id,\n        input_checks.public_app_id,\n        input_checks.channel_id,\n        $3::text\n      )\n  ) AS missing_permission\nFROM input_checks\nORDER BY input_checks.idx",
+  order: ["checks","callerUserId","callerApikey"],
+  marks: [[166,168],[1837,1839],[1953,1955]],
+  inputs: {"checks":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"callerUserId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"callerApikey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true}},
+  columns: [["idx","int"],["missing_permission","bool"]],
+  readers: { bool: reylo.readBool, int: reylo.readNumber },
+  row: (v) => ({ "idx": v[0], "missing_permission": v[1] }),
+  jsonWriter: reylo.jsonWriter,
+  outer: {"order":true},
+  source: "backend/functions/_backend/utils/queries/rbac/check_caller_missing_role_permissions_batch.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkCallerMissingRolePermissionsBatch.Params, checkCallerMissingRolePermissionsBatch.Row, "many", "postgres", checkCallerMissingRolePermissionsBatch.QueryError> & QueryColumns<checkCallerMissingRolePermissionsBatch.Row> & {
+  readonly source: string;
+  readonly "~standard": checkCallerMissingRolePermissionsBatch.StandardQuery;
+};
+export declare namespace checkCallerMissingRolePermissionsBatch {
+  type Params = { checks: JsonInput; callerUserId: string; callerApikey?: string | null };
+  type Row = { idx: number | null; missing_permission: boolean };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "idx"; decode(value: string): number }, { readonly name: "missing_permission"; decode(value: string): boolean }] } }
+}
+
 export const checkCanCallerAssignOrgRole = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT\n    :principalType::text AS principal_type,\n    :principalId::uuid AS principal_id,\n    :orgId::uuid AS org_id,\n    :targetRoleName::text AS target_role_name\n),\ntarget_role AS (\n  SELECT r.priority_rank\n  FROM public.roles r\n  CROSS JOIN input\n  WHERE r.name = input.target_role_name\n    AND r.scope_type = public.rbac_scope_org()\n    AND r.is_assignable = true\n  LIMIT 1\n),\nactive_caller_bindings AS (\n  SELECT rb.role_id\n  FROM public.role_bindings rb\n  CROSS JOIN input\n  WHERE rb.principal_type = input.principal_type\n    AND rb.principal_id = input.principal_id\n    AND rb.org_id = input.org_id\n    AND rb.scope_type = public.rbac_scope_org()\n    AND (rb.expires_at IS NULL OR rb.expires_at > now())\n\n  UNION ALL\n\n  SELECT rb.role_id\n  FROM public.group_members gm\n  CROSS JOIN input\n  INNER JOIN public.groups g\n    ON g.id = gm.group_id\n    AND g.org_id = input.org_id\n  INNER JOIN public.role_bindings rb\n    ON rb.principal_type = public.rbac_principal_group()\n    AND rb.principal_id = gm.group_id\n    AND rb.org_id = g.org_id\n    AND rb.scope_type = public.rbac_scope_org()\n  WHERE input.principal_type = public.rbac_principal_user()\n    AND gm.user_id = input.principal_id\n    AND (rb.expires_at IS NULL OR rb.expires_at > now())\n),\ncaller_priority AS (\n  SELECT COALESCE(MAX(r.priority_rank), 0) AS max_priority\n  FROM active_caller_bindings acb\n  INNER JOIN public.roles r\n    ON r.id = acb.role_id\n    AND r.scope_type = public.rbac_scope_org()\n)\nSELECT\n  (SELECT max_priority FROM caller_priority) >= COALESCE(\n    (SELECT priority_rank FROM target_role),\n    2147483647\n  ) AS allowed\n",
   params: ["principalType","principalId","orgId","targetRoleName"],
@@ -181,6 +208,7 @@ export const checkIsPlatformAdmin = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.is_platform_admin() AS is_admin\n",
   params: [],
   cardinality: "one",
+  readOnly: true,
   text: "SELECT public.is_platform_admin() AS is_admin",
   order: [],
   marks: [],
@@ -308,6 +336,7 @@ export const checkPermissionsBatch = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT idx, allowed\nFROM public.rbac_check_permissions(:payload::jsonb)\n",
   params: ["payload"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT idx, allowed\nFROM public.rbac_check_permissions($1::jsonb)",
   order: ["payload"],
   marks: [[55,57]],
@@ -328,6 +357,31 @@ export declare namespace checkPermissionsBatch {
   type Row = { idx: number | null; allowed: boolean | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "idx"; decode(value: string): number }, { readonly name: "allowed"; decode(value: string): boolean }] } }
+}
+
+export const checkPreviewVersionOwnership = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT NOT EXISTS (\n  SELECT 1\n  FROM public.app_versions av\n  CROSS JOIN LATERAL (\n    SELECT public.current_app_preview_apikey_rbac_id(av.owner_org, av.app_id) AS rbac_id\n  ) caller\n  WHERE av.id = :versionId::int8\n    AND caller.rbac_id IS NOT NULL\n    AND av.created_by_apikey_rbac_id IS DISTINCT FROM caller.rbac_id\n) AS allowed\n",
+  params: ["versionId"],
+  cardinality: "one",
+  text: "SELECT NOT EXISTS (\n  SELECT 1\n  FROM public.app_versions av\n  CROSS JOIN LATERAL (\n    SELECT public.current_app_preview_apikey_rbac_id(av.owner_org, av.app_id) AS rbac_id\n  ) caller\n  WHERE av.id = $1::int8\n    AND caller.rbac_id IS NOT NULL\n    AND av.created_by_apikey_rbac_id IS DISTINCT FROM caller.rbac_id\n) AS allowed",
+  order: ["versionId"],
+  marks: [[200,202]],
+  inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["allowed","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "allowed": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/utils/queries/rbac/check_preview_version_ownership.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkPreviewVersionOwnership.Params, checkPreviewVersionOwnership.Row, "one", "postgres", checkPreviewVersionOwnership.QueryError> & QueryColumns<checkPreviewVersionOwnership.Row> & {
+  readonly source: string;
+  readonly "~standard": checkPreviewVersionOwnership.StandardQuery;
+};
+export declare namespace checkPreviewVersionOwnership {
+  type Params = { versionId: number | bigint | string };
+  type Row = { allowed: boolean };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "allowed"; decode(value: string): boolean }] } }
 }
 
 export const checkUserDeletionScheduled = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -705,11 +759,11 @@ export declare namespace finalizeDeletedVersionManifest {
 }
 
 export const findActiveApikeyById = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "WITH input AS (\n  SELECT :expectedUserId::nullable(uuid) AS expected_user_id\n)\nSELECT a.id, a.created_at, a.user_id, a.key, a.key_hash, a.updated_at, a.name, a.expires_at, a.rbac_id\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = :id\n  AND (a.expires_at IS NULL OR a.expires_at > now())\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)\nLIMIT 1\n",
+  sql: "WITH input AS (\n  SELECT :expectedUserId::nullable(uuid) AS expected_user_id\n)\nSELECT a.id, a.created_at, a.user_id, a.key, a.key_hash, a.updated_at, a.name, a.expires_at, a.rbac_id\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = :id\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)\nLIMIT 1\n",
   params: ["expectedUserId","id"],
   cardinality: "maybeOne",
   readOnly: true,
-  text: "WITH input AS (\n  SELECT $1::uuid AS expected_user_id\n)\nSELECT a.id, a.created_at, a.user_id, a.key, a.key_hash, a.updated_at, a.name, a.expires_at, a.rbac_id\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = $2\n  AND (a.expires_at IS NULL OR a.expires_at > now())\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)\nLIMIT 1",
+  text: "WITH input AS (\n  SELECT $1::uuid AS expected_user_id\n)\nSELECT a.id, a.created_at, a.user_id, a.key, a.key_hash, a.updated_at, a.name, a.expires_at, a.rbac_id\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = $2\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)\nLIMIT 1",
   order: ["expectedUserId","id"],
   marks: [[25,27],[211,213]],
   inputs: {"expectedUserId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"id":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
@@ -744,11 +798,11 @@ export declare namespace findActiveApikeyById {
 }
 
 export const findActiveApikeyByIdRows = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "WITH input AS (\n  SELECT :expectedUserId::nullable(uuid) AS expected_user_id\n)\nSELECT a.*\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = :id\n  AND (a.expires_at IS NULL OR a.expires_at > now())\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)\n",
+  sql: "WITH input AS (\n  SELECT :expectedUserId::nullable(uuid) AS expected_user_id\n)\nSELECT a.*\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = :id\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)\n",
   params: ["expectedUserId","id"],
   cardinality: "maybeOne",
   readOnly: true,
-  text: "WITH input AS (\n  SELECT $1::uuid AS expected_user_id\n)\nSELECT a.*\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = $2\n  AND (a.expires_at IS NULL OR a.expires_at > now())\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)",
+  text: "WITH input AS (\n  SELECT $1::uuid AS expected_user_id\n)\nSELECT a.*\nFROM public.apikeys a\nCROSS JOIN input\nWHERE a.id = $2\n  AND (input.expected_user_id IS NULL OR a.user_id = input.expected_user_id)",
   order: ["expectedUserId","id"],
   marks: [[25,27],[119,121]],
   inputs: {"expectedUserId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"id":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
@@ -936,17 +990,18 @@ export declare namespace getAppOrgBillingGate {
 }
 
 export const getAppOwner = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT\n  apps.owner_org,\n  apps.channel_device_count::float8,\n  apps.manifest_bundle_count::float8,\n  apps.rollout_channel_count::float8,\n  apps.rollout_paused_version_names,\n  apps.expose_metadata,\n  apps.allow_device_custom_id,\n  apps.block_provider_infra_requests,\n  apps.device_data_collection,\n  CASE\n    WHEN orgs.id IS NULL THEN NULL\n    ELSE json_build_object(\n      'created_by', orgs.created_by,\n      'id', orgs.id,\n      'management_email', orgs.management_email\n    )\n  END AS orgs,\n  (\n    EXISTS (\n      SELECT 1\n      FROM public.orgs o\n      WHERE o.id = apps.owner_org\n        AND COALESCE((to_jsonb(o) ->> 'has_usage_credits')::boolean, false) = true\n    )\n    OR EXISTS (\n      SELECT 1\n      FROM public.stripe_info\n      WHERE stripe_info.customer_id = (\n        SELECT o.customer_id\n        FROM public.orgs o\n        WHERE o.id = apps.owner_org\n      )\n      AND (\n        (stripe_info.trial_at::date > CURRENT_DATE)\n        OR stripe_info.status = 'succeeded'\n      )\n      AND (NOT :checkMau::boolean OR stripe_info.mau_exceeded = false)\n      AND (NOT :checkStorage::boolean OR stripe_info.storage_exceeded = false)\n    )\n    OR (\n      (SELECT o.customer_id FROM public.orgs o WHERE o.id = apps.owner_org) IS NULL\n    )\n  ) AS plan_valid\nFROM public.apps\nLEFT JOIN public.orgs ON apps.owner_org = orgs.id\nWHERE apps.app_id = :appId\nLIMIT 1\n",
-  params: ["checkMau","checkStorage","appId"],
+  sql: "SELECT\n  apps.owner_org,\n  apps.channel_device_count::float8,\n  apps.manifest_bundle_count::float8,\n  apps.rollout_channel_count::float8,\n  apps.rollout_paused_version_names,\n  apps.expose_metadata,\n  apps.allow_device_custom_id,\n  apps.block_provider_infra_requests,\n  apps.device_data_collection,\n  CASE\n    WHEN orgs.id IS NULL THEN NULL\n    ELSE json_build_object(\n      'created_by', orgs.created_by,\n      'id', orgs.id,\n      'management_email', orgs.management_email\n    )\n  END AS orgs,\n  (\n    EXISTS (\n      SELECT 1\n      FROM public.orgs o\n      WHERE o.id = apps.owner_org\n        AND COALESCE((to_jsonb(o) ->> 'has_usage_credits')::boolean, false) = true\n    )\n    OR EXISTS (\n      SELECT 1\n      FROM public.stripe_info\n      WHERE stripe_info.customer_id = (\n        SELECT o.customer_id\n        FROM public.orgs o\n        WHERE o.id = apps.owner_org\n      )\n      AND (\n        (stripe_info.trial_at::date > :todayDate::date)\n        OR stripe_info.status = 'succeeded'\n      )\n      AND (NOT :checkMau::boolean OR stripe_info.mau_exceeded = false)\n      AND (NOT :checkStorage::boolean OR stripe_info.storage_exceeded = false)\n    )\n    OR (\n      (SELECT o.customer_id FROM public.orgs o WHERE o.id = apps.owner_org) IS NULL\n    )\n  ) AS plan_valid\nFROM public.apps\nLEFT JOIN public.orgs ON apps.owner_org = orgs.id\nWHERE apps.app_id = :appId\nLIMIT 1\n",
+  params: ["todayDate","checkMau","checkStorage","appId"],
   cardinality: "maybeOne",
-  text: "SELECT\n  apps.owner_org,\n  apps.channel_device_count::float8,\n  apps.manifest_bundle_count::float8,\n  apps.rollout_channel_count::float8,\n  apps.rollout_paused_version_names,\n  apps.expose_metadata,\n  apps.allow_device_custom_id,\n  apps.block_provider_infra_requests,\n  apps.device_data_collection,\n  CASE\n    WHEN orgs.id IS NULL THEN NULL\n    ELSE json_build_object(\n      'created_by', orgs.created_by,\n      'id', orgs.id,\n      'management_email', orgs.management_email\n    )\n  END AS orgs,\n  (\n    EXISTS (\n      SELECT 1\n      FROM public.orgs o\n      WHERE o.id = apps.owner_org\n        AND COALESCE((to_jsonb(o) ->> 'has_usage_credits')::boolean, false) = true\n    )\n    OR EXISTS (\n      SELECT 1\n      FROM public.stripe_info\n      WHERE stripe_info.customer_id = (\n        SELECT o.customer_id\n        FROM public.orgs o\n        WHERE o.id = apps.owner_org\n      )\n      AND (\n        (stripe_info.trial_at::date > CURRENT_DATE)\n        OR stripe_info.status = 'succeeded'\n      )\n      AND (NOT $1::boolean OR stripe_info.mau_exceeded = false)\n      AND (NOT $2::boolean OR stripe_info.storage_exceeded = false)\n    )\n    OR (\n      (SELECT o.customer_id FROM public.orgs o WHERE o.id = apps.owner_org) IS NULL\n    )\n  ) AS plan_valid\nFROM public.apps\nLEFT JOIN public.orgs ON apps.owner_org = orgs.id\nWHERE apps.app_id = $3\nLIMIT 1",
-  order: ["checkMau","checkStorage","appId"],
-  marks: [[1008,1010],[1072,1074],[1335,1337]],
-  inputs: {"checkMau":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"checkStorage":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  text: "SELECT\n  apps.owner_org,\n  apps.channel_device_count::float8,\n  apps.manifest_bundle_count::float8,\n  apps.rollout_channel_count::float8,\n  apps.rollout_paused_version_names,\n  apps.expose_metadata,\n  apps.allow_device_custom_id,\n  apps.block_provider_infra_requests,\n  apps.device_data_collection,\n  CASE\n    WHEN orgs.id IS NULL THEN NULL\n    ELSE json_build_object(\n      'created_by', orgs.created_by,\n      'id', orgs.id,\n      'management_email', orgs.management_email\n    )\n  END AS orgs,\n  (\n    EXISTS (\n      SELECT 1\n      FROM public.orgs o\n      WHERE o.id = apps.owner_org\n        AND COALESCE((to_jsonb(o) ->> 'has_usage_credits')::boolean, false) = true\n    )\n    OR EXISTS (\n      SELECT 1\n      FROM public.stripe_info\n      WHERE stripe_info.customer_id = (\n        SELECT o.customer_id\n        FROM public.orgs o\n        WHERE o.id = apps.owner_org\n      )\n      AND (\n        (stripe_info.trial_at::date > $1::date)\n        OR stripe_info.status = 'succeeded'\n      )\n      AND (NOT $2::boolean OR stripe_info.mau_exceeded = false)\n      AND (NOT $3::boolean OR stripe_info.storage_exceeded = false)\n    )\n    OR (\n      (SELECT o.customer_id FROM public.orgs o WHERE o.id = apps.owner_org) IS NULL\n    )\n  ) AS plan_valid\nFROM public.apps\nLEFT JOIN public.orgs ON apps.owner_org = orgs.id\nWHERE apps.app_id = $4\nLIMIT 1",
+  order: ["todayDate","checkMau","checkStorage","appId"],
+  marks: [[927,929],[1004,1006],[1068,1070],[1331,1333]],
+  inputs: {"todayDate":{"type":{"kind":"date","min":"-4713-11-24","max":"+5874897-12-31","infinity":true,"label":"date"},"kind":"date","nullable":false},"checkMau":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"checkStorage":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
   columns: [["owner_org","text"],["channel_device_count","float"],["manifest_bundle_count","float"],["rollout_channel_count","float"],["rollout_paused_version_names","text[]"],["expose_metadata","bool"],["allow_device_custom_id","bool"],["block_provider_infra_requests","bool"],["device_data_collection","json"],["orgs","json"],["plan_valid","bool"]],
   readers: { bool: reylo.readBool, float: reylo.readNumber, json: reylo.readJson },
   row: (v) => ({ "owner_org": v[0], "channel_device_count": v[1], "manifest_bundle_count": v[2], "rollout_channel_count": v[3], "rollout_paused_version_names": v[4], "expose_metadata": v[5], "allow_device_custom_id": v[6], "block_provider_infra_requests": v[7], "device_data_collection": v[8], "orgs": v[9], "plan_valid": v[10] }),
   dimensions: reylo.arrayDimensions,
+  valueChecks: { time: reylo.timeCheck },
   outer: {"limit":true},
   source: "backend/functions/_backend/utils/queries/pg/get_app_owner.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
@@ -955,7 +1010,7 @@ export const getAppOwner = /*#__PURE__*/ reylo.definePostgresQuery({
   readonly "~standard": getAppOwner.StandardQuery;
 };
 export declare namespace getAppOwner {
-  type Params = { checkMau: boolean; checkStorage: boolean; appId: string };
+  type Params = { todayDate: string; checkMau: boolean; checkStorage: boolean; appId: string };
   type Row = {
     owner_org: string;
     channel_device_count: number;
@@ -981,6 +1036,7 @@ export const getAppVersionAppId = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT av.app_id\nFROM public.app_versions AS av\nWHERE av.id = :versionId::bigint\n",
   params: ["versionId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT av.app_id\nFROM public.app_versions AS av\nWHERE av.id = $1::bigint",
   order: ["versionId"],
   marks: [[62,64]],
@@ -1098,6 +1154,7 @@ export const getLegacyCliNoticeTarget = /*#__PURE__*/ reylo.definePostgresQuery(
   sql: "SELECT users.email,\n       org_users.org_id AS \"orgId\"\nFROM public.users\nINNER JOIN public.org_users ON org_users.user_id = users.id\nWHERE users.id = :userId AND org_users.is_invite = false\nORDER BY org_users.rbac_role_name IN ('org_super_admin', 'org_admin') DESC, org_users.id ASC\nLIMIT 1\n",
   params: ["userId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT users.email,\n       org_users.org_id AS \"orgId\"\nFROM public.users\nINNER JOIN public.org_users ON org_users.user_id = users.id\nWHERE users.id = $1 AND org_users.is_invite = false\nORDER BY org_users.rbac_role_name IN ('org_super_admin', 'org_admin') DESC, org_users.id ASC\nLIMIT 1",
   order: ["userId"],
   marks: [[150,152]],
@@ -1122,6 +1179,7 @@ export const getMonthlyReportBatchStats = /*#__PURE__*/ reylo.definePostgresQuer
   sql: "WITH input AS (\n  SELECT :appIds::text[] AS app_ids, :startAt::timestamptz AS start_at, :endAt::timestamptz AS end_at\n)\nSELECT\n  a.app_id,\n  a.owner_org,\n  (SELECT count(*)::int FROM public.app_versions av\n    WHERE av.app_id = a.app_id AND av.created_at >= input.start_at AND av.created_at < input.end_at) AS bundle_count,\n  (SELECT count(*)::int FROM public.deploy_history dh\n    WHERE dh.app_id = a.app_id AND dh.deployed_at >= input.start_at AND dh.deployed_at < input.end_at) AS publish_count\nFROM input\nJOIN public.apps a ON a.app_id = ANY(input.app_ids) AND a.owner_org IS NOT NULL\n",
   params: ["appIds","startAt","endAt"],
   cardinality: "many",
+  readOnly: true,
   text: "WITH input AS (\n  SELECT $1::text[] AS app_ids, $2::timestamptz AS start_at, $3::timestamptz AS end_at\n)\nSELECT\n  a.app_id,\n  a.owner_org,\n  (SELECT count(*)::int FROM public.app_versions av\n    WHERE av.app_id = a.app_id AND av.created_at >= input.start_at AND av.created_at < input.end_at) AS bundle_count,\n  (SELECT count(*)::int FROM public.deploy_history dh\n    WHERE dh.app_id = a.app_id AND dh.deployed_at >= input.start_at AND dh.deployed_at < input.end_at) AS publish_count\nFROM input\nJOIN public.apps a ON a.app_id = ANY(input.app_ids) AND a.owner_org IS NOT NULL",
   order: ["appIds","startAt","endAt"],
   marks: [[25,27],[48,50],[77,79]],
@@ -1318,6 +1376,7 @@ export const getSecurityUpdatesOptInSummary = /*#__PURE__*/ reylo.definePostgres
   sql: "WITH opted_users AS (\n  SELECT u.id\n  FROM public.users u\n  WHERE u.email_preferences @> '{\"security_updates\": true}'::jsonb\n),\nopted_orgs AS (\n  SELECT DISTINCT ou.org_id\n  FROM public.org_users ou\n  INNER JOIN opted_users oui ON oui.id = ou.user_id\n)\nSELECT\n  (SELECT COUNT(*)::int FROM opted_users) AS users_opted_in,\n  (SELECT COUNT(*)::int FROM opted_orgs) AS orgs_opted_in,\n  (\n    SELECT COUNT(*)::int\n    FROM public.apps a\n    WHERE a.owner_org IN (SELECT org_id FROM opted_orgs)\n  ) AS apps_in_opted_in_orgs\n",
   params: [],
   cardinality: "one",
+  readOnly: true,
   text: "WITH opted_users AS (\n  SELECT u.id\n  FROM public.users u\n  WHERE u.email_preferences @> '{\"security_updates\": true}'::jsonb\n),\nopted_orgs AS (\n  SELECT DISTINCT ou.org_id\n  FROM public.org_users ou\n  INNER JOIN opted_users oui ON oui.id = ou.user_id\n)\nSELECT\n  (SELECT COUNT(*)::int FROM opted_users) AS users_opted_in,\n  (SELECT COUNT(*)::int FROM opted_orgs) AS orgs_opted_in,\n  (\n    SELECT COUNT(*)::int\n    FROM public.apps a\n    WHERE a.owner_org IN (SELECT org_id FROM opted_orgs)\n  ) AS apps_in_opted_in_orgs",
   order: [],
   marks: [],
@@ -1368,6 +1427,7 @@ export const getUserIdFromApikey = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.get_user_id(:apikey) AS get_user_id\n",
   params: ["apikey"],
   cardinality: "one",
+  readOnly: true,
   text: "SELECT public.get_user_id($1) AS get_user_id",
   order: ["apikey"],
   marks: [[26,28]],
@@ -1662,6 +1722,31 @@ export declare namespace insertDocFeedback {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
+export const insertFailedWebhookDeliveriesBatch = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH input AS (\n  SELECT\n    :eventType::text AS event_type,\n    :requestPayload::jsonb AS request_payload,\n    :auditLogId::nullable(int8) AS audit_log_id,\n    :completedAt::timestamptz AS completed_at\n)\nINSERT INTO public.webhook_deliveries (\n  webhook_id,\n  org_id,\n  audit_log_id,\n  event_type,\n  request_payload,\n  delivery_version,\n  status,\n  response_status,\n  response_body,\n  completed_at,\n  duration_ms\n)\nSELECT\n  target.webhook_id,\n  target.org_id,\n  input.audit_log_id,\n  input.event_type,\n  CASE WHEN target.delivery_version = 'standard' THEN input.request_payload ELSE input.request_payload - 'type' END,\n  target.delivery_version,\n  'failed',\n  NULL,\n  target.response_body,\n  input.completed_at,\n  0\nFROM input\nCROSS JOIN unnest(:webhookIds::uuid[], :orgIds::uuid[], :deliveryVersions::text[], :responseBodies::text[]) AS target(webhook_id, org_id, delivery_version, response_body)\nJOIN public.webhooks AS webhook ON webhook.id = target.webhook_id\nFOR KEY SHARE OF webhook\nRETURNING id, webhook_id\n",
+  params: ["eventType","requestPayload","auditLogId","completedAt","webhookIds","orgIds","deliveryVersions","responseBodies"],
+  cardinality: "many",
+  text: "WITH input AS (\n  SELECT\n    $1::text AS event_type,\n    $2::jsonb AS request_payload,\n    $3::int8 AS audit_log_id,\n    $4::timestamptz AS completed_at\n)\nINSERT INTO public.webhook_deliveries (\n  webhook_id,\n  org_id,\n  audit_log_id,\n  event_type,\n  request_payload,\n  delivery_version,\n  status,\n  response_status,\n  response_body,\n  completed_at,\n  duration_ms\n)\nSELECT\n  target.webhook_id,\n  target.org_id,\n  input.audit_log_id,\n  input.event_type,\n  CASE WHEN target.delivery_version = 'standard' THEN input.request_payload ELSE input.request_payload - 'type' END,\n  target.delivery_version,\n  'failed',\n  NULL,\n  target.response_body,\n  input.completed_at,\n  0\nFROM input\nCROSS JOIN unnest($5::uuid[], $6::uuid[], $7::text[], $8::text[]) AS target(webhook_id, org_id, delivery_version, response_body)\nJOIN public.webhooks AS webhook ON webhook.id = target.webhook_id\nFOR KEY SHARE OF webhook\nRETURNING id, webhook_id",
+  order: ["eventType","requestPayload","auditLogId","completedAt","webhookIds","orgIds","deliveryVersions","responseBodies"],
+  marks: [[29,31],[57,59],[91,93],[121,123],[696,698],[708,710],[720,722],[732,734]],
+  inputs: {"eventType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"requestPayload":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"auditLogId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":true},"completedAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false},"webhookIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false},"orgIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false},"deliveryVersions":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"responseBodies":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
+  columns: [["id","text"],["webhook_id","text"]],
+  row: (v) => ({ "id": v[0], "webhook_id": v[1] }),
+  jsonWriter: reylo.jsonWriter,
+  valueChecks: { time: reylo.timeCheck },
+  source: "backend/functions/_backend/utils/queries/webhook/insert_failed_webhook_deliveries_batch.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<insertFailedWebhookDeliveriesBatch.Params, insertFailedWebhookDeliveriesBatch.Row, "many", "postgres", insertFailedWebhookDeliveriesBatch.QueryError> & QueryColumns<insertFailedWebhookDeliveriesBatch.Row> & {
+  readonly source: string;
+  readonly "~standard": insertFailedWebhookDeliveriesBatch.StandardQuery;
+};
+export declare namespace insertFailedWebhookDeliveriesBatch {
+  type Params = { eventType: string; requestPayload: JsonInput; auditLogId?: number | bigint | string | null; completedAt: string; webhookIds: string[]; orgIds: string[]; deliveryVersions: string[]; responseBodies: string[] };
+  type Row = { id: string; webhook_id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "webhook_id"; decode(value: string): string }] } }
+}
+
 export const insertMcpSubscription = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT :eventName::text AS event_name\n)\nINSERT INTO public.webhooks (\n  org_id, name, url, secret, enabled, events, delivery_version, created_by,\n  source, expires_at, mcp_event, mcp_arguments, mcp_verified_at\n)\nSELECT\n  :orgId,\n  :name,\n  :url,\n  :secret,\n  true,\n  ARRAY[input.event_name]::text[],\n  'standard',\n  :createdBy,\n  'mcp',\n  :expiresAt::timestamptz,\n  input.event_name,\n  :mcpArguments::jsonb,\n  NULL\nFROM input\nRETURNING id, xmin::text AS revision\n",
   params: ["eventName","orgId","name","url","secret","createdBy","expiresAt","mcpArguments"],
@@ -1761,13 +1846,13 @@ export declare namespace insertVersionUsage {
 }
 
 export const insertWebhookDeliveriesBatch = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "INSERT INTO public.webhook_deliveries (webhook_id, org_id, audit_log_id, event_type, request_payload, delivery_version, status)\nSELECT target.webhook_id, target.org_id, NULL, :eventType, :requestPayload::jsonb, :deliveryVersion, 'pending'\nFROM unnest(:webhookIds::uuid[], :orgIds::uuid[]) AS target(webhook_id, org_id)\nJOIN public.webhooks AS webhook ON webhook.id = target.webhook_id\nRETURNING id, webhook_id\n",
-  params: ["eventType","requestPayload","deliveryVersion","webhookIds","orgIds"],
+  sql: "WITH input AS (\n  SELECT\n    :eventType::text AS event_type,\n    :requestPayload::jsonb AS request_payload,\n    :auditLogId::nullable(int8) AS audit_log_id\n)\nINSERT INTO public.webhook_deliveries (webhook_id, org_id, audit_log_id, event_type, request_payload, delivery_version, status)\nSELECT\n  target.webhook_id,\n  target.org_id,\n  input.audit_log_id,\n  input.event_type,\n  CASE WHEN target.delivery_version = 'standard' THEN input.request_payload ELSE input.request_payload - 'type' END,\n  target.delivery_version,\n  'pending'\nFROM input\nCROSS JOIN unnest(:webhookIds::uuid[], :orgIds::uuid[], :deliveryVersions::text[]) AS target(webhook_id, org_id, delivery_version)\nJOIN public.webhooks AS webhook ON webhook.id = target.webhook_id\nFOR KEY SHARE OF webhook\nRETURNING id, webhook_id\n",
+  params: ["eventType","requestPayload","auditLogId","webhookIds","orgIds","deliveryVersions"],
   cardinality: "many",
-  text: "INSERT INTO public.webhook_deliveries (webhook_id, org_id, audit_log_id, event_type, request_payload, delivery_version, status)\nSELECT target.webhook_id, target.org_id, NULL, $1, $2::jsonb, $3, 'pending'\nFROM unnest($4::uuid[], $5::uuid[]) AS target(webhook_id, org_id)\nJOIN public.webhooks AS webhook ON webhook.id = target.webhook_id\nRETURNING id, webhook_id",
-  order: ["eventType","requestPayload","deliveryVersion","webhookIds","orgIds"],
-  marks: [[175,177],[179,181],[190,192],[216,218],[228,230]],
-  inputs: {"eventType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"requestPayload":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"deliveryVersion":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"webhookIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false},"orgIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false}},
+  text: "WITH input AS (\n  SELECT\n    $1::text AS event_type,\n    $2::jsonb AS request_payload,\n    $3::int8 AS audit_log_id\n)\nINSERT INTO public.webhook_deliveries (webhook_id, org_id, audit_log_id, event_type, request_payload, delivery_version, status)\nSELECT\n  target.webhook_id,\n  target.org_id,\n  input.audit_log_id,\n  input.event_type,\n  CASE WHEN target.delivery_version = 'standard' THEN input.request_payload ELSE input.request_payload - 'type' END,\n  target.delivery_version,\n  'pending'\nFROM input\nCROSS JOIN unnest($4::uuid[], $5::uuid[], $6::text[]) AS target(webhook_id, org_id, delivery_version)\nJOIN public.webhooks AS webhook ON webhook.id = target.webhook_id\nFOR KEY SHARE OF webhook\nRETURNING id, webhook_id",
+  order: ["eventType","requestPayload","auditLogId","webhookIds","orgIds","deliveryVersions"],
+  marks: [[29,31],[57,59],[91,93],[518,520],[530,532],[542,544]],
+  inputs: {"eventType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"requestPayload":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"auditLogId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":true},"webhookIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false},"orgIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false},"deliveryVersions":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
   columns: [["id","text"],["webhook_id","text"]],
   row: (v) => ({ "id": v[0], "webhook_id": v[1] }),
   jsonWriter: reylo.jsonWriter,
@@ -1778,7 +1863,7 @@ export const insertWebhookDeliveriesBatch = /*#__PURE__*/ reylo.definePostgresQu
   readonly "~standard": insertWebhookDeliveriesBatch.StandardQuery;
 };
 export declare namespace insertWebhookDeliveriesBatch {
-  type Params = { eventType: string; requestPayload: JsonInput; deliveryVersion: string; webhookIds: string[]; orgIds: string[] };
+  type Params = { eventType: string; requestPayload: JsonInput; auditLogId?: number | bigint | string | null; webhookIds: string[]; orgIds: string[]; deliveryVersions: string[] };
   type Row = { id: string; webhook_id: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "webhook_id"; decode(value: string): string }] } }
@@ -2173,6 +2258,7 @@ export const listDemoLogDevices = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT d.device_id,\n  CASE WHEN av.id IS NULL THEN NULL ELSE pg_catalog.json_build_object('name', av.name) END AS version\nFROM public.devices AS d\nLEFT JOIN public.app_versions AS av ON av.id = d.version\nWHERE d.app_id = :appId\nLIMIT 10\n",
   params: ["appId"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT d.device_id,\n  CASE WHEN av.id IS NULL THEN NULL ELSE pg_catalog.json_build_object('name', av.name) END AS version\nFROM public.devices AS d\nLEFT JOIN public.app_versions AS av ON av.id = d.version\nWHERE d.app_id = $1\nLIMIT 10",
   order: ["appId"],
   marks: [[221,223]],
@@ -2993,6 +3079,32 @@ export declare namespace readNativeVersionUsageRpc {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "date"; decode(value: string): string }, { readonly name: "platform"; decode(value: string): string }, { readonly name: "version_build"; decode(value: string): string }, { readonly name: "devices"; decode(value: string): bigint }] } }
 }
 
+export const readRolloutVersionTotals = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT totals.install, totals.fail\nFROM ROWS FROM (\n  pg_catalog.unnest(:channelIds::bigint[]),\n  pg_catalog.unnest(:periodStarts::timestamp[]),\n  pg_catalog.unnest(:versionNames::text[]),\n  pg_catalog.unnest(:channelNames::text[])\n) WITH ORDINALITY AS w(channel_id, period_start, version_name, channel_name, ord)\nCROSS JOIN LATERAL (\n  SELECT COALESCE(SUM(u.install), 0)::bigint AS install,\n         COALESCE(SUM(u.fail), 0)::bigint AS fail\n  FROM public.read_version_usage(\n    :appId::varchar, w.period_start, :periodEnd::timestamp,\n    CASE WHEN w.channel_id = 0 THEN w.channel_name END, w.channel_id\n  ) AS u\n  WHERE u.version_name COLLATE \"C\" = w.version_name\n) AS totals\nORDER BY w.ord\n",
+  params: ["channelIds","periodStarts","versionNames","channelNames","appId","periodEnd"],
+  cardinality: "many",
+  text: "SELECT totals.install, totals.fail\nFROM ROWS FROM (\n  pg_catalog.unnest($1::bigint[]),\n  pg_catalog.unnest($2::timestamp[]),\n  pg_catalog.unnest($3::text[]),\n  pg_catalog.unnest($4::text[])\n) WITH ORDINALITY AS w(channel_id, period_start, version_name, channel_name, ord)\nCROSS JOIN LATERAL (\n  SELECT COALESCE(SUM(u.install), 0)::bigint AS install,\n         COALESCE(SUM(u.fail), 0)::bigint AS fail\n  FROM public.read_version_usage(\n    $5::varchar, w.period_start, $6::timestamp,\n    CASE WHEN w.channel_id = 0 THEN w.channel_name END, w.channel_id\n  ) AS u\n  WHERE u.version_name COLLATE \"C\" = w.version_name\n) AS totals\nORDER BY w.ord",
+  order: ["channelIds","periodStarts","versionNames","channelNames","appId","periodEnd"],
+  marks: [[72,74],[107,109],[145,147],[178,180],[438,440],[467,469]],
+  inputs: {"channelIds":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false},"periodStarts":{"type":{"kind":"array","element":{"type":{"kind":"datetime","tick":"1/1000000","min":"-4713-11-24T00:00:00","max":"+294276-12-31T23:59:59.999999","infinity":true,"label":"timestamp"},"nullable":true},"label":"_timestamp"},"kind":"timestamp[]","nullable":false},"versionNames":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"channelNames":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"periodEnd":{"type":{"kind":"datetime","tick":"1/1000000","min":"-4713-11-24T00:00:00","max":"+294276-12-31T23:59:59.999999","infinity":true,"label":"timestamp"},"kind":"timestamp","nullable":false}},
+  columns: [["install","int8"],["fail","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "install": v[0], "fail": v[1] }),
+  valueChecks: { time: reylo.timeCheck },
+  outer: {"order":true},
+  source: "backend/functions/_backend/utils/queries/supabase/read_rollout_version_totals.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<readRolloutVersionTotals.Params, readRolloutVersionTotals.Row, "many", "postgres", readRolloutVersionTotals.QueryError> & QueryColumns<readRolloutVersionTotals.Row> & {
+  readonly source: string;
+  readonly "~standard": readRolloutVersionTotals.StandardQuery;
+};
+export declare namespace readRolloutVersionTotals {
+  type Params = { channelIds: (number | bigint | string)[]; periodStarts: string[]; versionNames: string[]; channelNames: string[]; appId: string; periodEnd: string };
+  type Row = { install: bigint; fail: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "install"; decode(value: string): bigint }, { readonly name: "fail"; decode(value: string): bigint }] } }
+}
+
 export const readStatsInsightsActions = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT\n    :hasActions::boolean AS has_actions,\n    :actions::public.stats_action[] AS actions,\n    :versionName::nullable(text) AS version_name\n)\nSELECT\n  s.action::text AS action,\n  COUNT(*)::text AS total,\n  COUNT(DISTINCT s.device_id)::text AS device_count,\n  COUNT(DISTINCT s.version_name)::text AS version_count,\n  MIN(s.created_at)::text AS first_seen,\n  MAX(s.created_at)::text AS last_seen,\n  COALESCE((ARRAY_AGG(s.version_name ORDER BY s.created_at DESC))[1], 'unknown') AS latest_version_name,\n  COALESCE((ARRAY_AGG(s.device_id ORDER BY s.created_at DESC))[1], '') AS latest_device_id\nFROM public.stats s\nCROSS JOIN input\nWHERE s.app_id = :appId\n  AND s.created_at >= :startDate::timestamptz\n  AND s.created_at < :endDate::timestamptz\n  AND (NOT input.has_actions OR s.action = ANY(input.actions))\n  AND (input.version_name IS NULL OR s.version_name = input.version_name)\nGROUP BY s.action\nORDER BY COUNT(*) DESC\nLIMIT 20\n",
   params: ["hasActions","actions","versionName","appId","startDate","endDate"],
@@ -3370,6 +3482,7 @@ export const shouldSkipVersionNotifications = /*#__PURE__*/ reylo.definePostgres
   sql: "WITH capgo_fresh_read AS (SELECT now()),\ninput AS (\n  SELECT :deploymentId::nullable(int8) AS deployment_id\n)\nSELECT (\n  COALESCE(v.deleted, false) OR v.deleted_at IS NOT NULL\n  OR EXISTS (\n    SELECT 1 FROM public.onboarding_demo_data demo\n    WHERE demo.app_id = v.app_id\n      AND demo.relation_name = 'app_versions'\n      AND demo.row_key = v.id::text\n  )\n  OR EXISTS (\n    SELECT 1 FROM public.onboarding_demo_data demo\n    WHERE demo.app_id = v.app_id\n      AND demo.relation_name = 'deploy_history'\n      AND demo.row_key = input.deployment_id::text\n  )\n  OR CASE\n    WHEN v.storage_provider = 'r2'\n      AND v.r2_path IS NULL AND v.external_url IS NULL\n      AND v.checksum IS NULL AND v.session_key IS NULL\n    THEN COALESCE((\n      SELECT bool_and(COALESCE(starts_with(paths.s3_path, 'demo/' || v.app_id || '/'), false))\n      FROM (\n        SELECT m.s3_path FROM public.manifest m WHERE m.app_version_id = v.id\n        UNION ALL\n        SELECT df.s3_path\n        FROM public.version_files vf\n        CROSS JOIN LATERAL pg_catalog.unnest(vf.file_ids) AS entry(file_id)\n        INNER JOIN public.delta_files df ON df.id = entry.file_id\n        WHERE vf.app_version_id = v.id\n        UNION ALL\n        SELECT entry.s3_path FROM pg_catalog.unnest(v.manifest) entry\n      ) paths\n    ), false)\n    ELSE false\n  END\n) AS skip_notifications\nFROM public.app_versions v\nCROSS JOIN input\nWHERE v.id = :versionId AND v.app_id = :appId\n  AND (input.deployment_id IS NULL OR EXISTS (\n    SELECT 1 FROM public.deploy_history deployment\n    WHERE deployment.id = input.deployment_id AND deployment.app_id = v.app_id\n      AND deployment.version_id = v.id\n  ))\n",
   params: ["deploymentId","versionId","appId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "WITH capgo_fresh_read AS (SELECT now()),\ninput AS (\n  SELECT $1::int8 AS deployment_id\n)\nSELECT (\n  COALESCE(v.deleted, false) OR v.deleted_at IS NOT NULL\n  OR EXISTS (\n    SELECT 1 FROM public.onboarding_demo_data demo\n    WHERE demo.app_id = v.app_id\n      AND demo.relation_name = 'app_versions'\n      AND demo.row_key = v.id::text\n  )\n  OR EXISTS (\n    SELECT 1 FROM public.onboarding_demo_data demo\n    WHERE demo.app_id = v.app_id\n      AND demo.relation_name = 'deploy_history'\n      AND demo.row_key = input.deployment_id::text\n  )\n  OR CASE\n    WHEN v.storage_provider = 'r2'\n      AND v.r2_path IS NULL AND v.external_url IS NULL\n      AND v.checksum IS NULL AND v.session_key IS NULL\n    THEN COALESCE((\n      SELECT bool_and(COALESCE(starts_with(paths.s3_path, 'demo/' || v.app_id || '/'), false))\n      FROM (\n        SELECT m.s3_path FROM public.manifest m WHERE m.app_version_id = v.id\n        UNION ALL\n        SELECT df.s3_path\n        FROM public.version_files vf\n        CROSS JOIN LATERAL pg_catalog.unnest(vf.file_ids) AS entry(file_id)\n        INNER JOIN public.delta_files df ON df.id = entry.file_id\n        WHERE vf.app_version_id = v.id\n        UNION ALL\n        SELECT entry.s3_path FROM pg_catalog.unnest(v.manifest) entry\n      ) paths\n    ), false)\n    ELSE false\n  END\n) AS skip_notifications\nFROM public.app_versions v\nCROSS JOIN input\nWHERE v.id = $2 AND v.app_id = $3\n  AND (input.deployment_id IS NULL OR EXISTS (\n    SELECT 1 FROM public.deploy_history deployment\n    WHERE deployment.id = input.deployment_id AND deployment.app_id = v.app_id\n      AND deployment.version_id = v.id\n  ))",
   order: ["deploymentId","versionId","appId"],
   marks: [[61,63],[1381,1383],[1399,1401]],

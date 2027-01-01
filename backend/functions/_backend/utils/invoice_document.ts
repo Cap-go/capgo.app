@@ -2,17 +2,46 @@ import type Stripe from 'stripe'
 import type { InvoiceDocument } from '../../shared/invoice-document.ts'
 import type { InAppBillingContext } from './stripe_in_app.ts'
 import { BILLING_COUNTRIES } from '../../shared/billing-profile.ts'
+import { BoundedFormatterCache } from '../../shared/bounded-formatter-cache.ts'
 import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import { simpleError } from './hono.ts'
 
+const MAX_INTL_CACHE_SIZE = 64
+
+const currencyFormatters = new BoundedFormatterCache<Intl.NumberFormat>(MAX_INTL_CACHE_SIZE)
+const dateTimeFormatters = new BoundedFormatterCache<Intl.DateTimeFormat>(MAX_INTL_CACHE_SIZE)
+const displayNamesFormatters = new BoundedFormatterCache<Intl.DisplayNames>(MAX_INTL_CACHE_SIZE)
+
+function getCurrencyFormatter(currency: string) {
+  const code = currency.toUpperCase()
+  return currencyFormatters.getOrCreate(
+    code,
+    () => new Intl.NumberFormat('en-US', { style: 'currency', currency: code, currencyDisplay: 'symbol', maximumFractionDigits: 8 }),
+  )
+}
+
+function getDateFormatter(month: 'long' | 'short') {
+  return dateTimeFormatters.getOrCreate(
+    month,
+    () => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric', month, day: 'numeric' }),
+  )
+}
+
+function getRegionDisplayNames() {
+  return displayNamesFormatters.getOrCreate('en:region', () => new Intl.DisplayNames(['en'], { type: 'region' }))
+}
+
 function date(seconds: number) {
-  return new Date(seconds * 1000).toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' })
+  const value = new Date(seconds * 1000)
+  if (Number.isNaN(value.getTime()))
+    return value.toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' })
+  return getDateFormatter('long').format(value)
 }
 
 function address(value: Stripe.Address | null | undefined): string[] {
   if (!value)
     return []
-  return [value.line1, value.line2, [value.postal_code, value.city, value.state].filter(Boolean).join(' '), value.country ? new Intl.DisplayNames(['en'], { type: 'region' }).of(value.country) : null].filter((line): line is string => !!line)
+  return [value.line1, value.line2, [value.postal_code, value.city, value.state].filter(Boolean).join(' '), value.country ? getRegionDisplayNames().of(value.country) : null].filter((line): line is string => !!line)
 }
 
 type Money = (amount: number) => string
@@ -103,7 +132,7 @@ function invoiceSeller(invoice: Stripe.Invoice, account: Stripe.Account, taxIds:
 
 function invoiceLine(line: Stripe.InvoiceLineItem, rates: Map<string, Stripe.TaxRate>, money: Money): InvoiceDocument['lines'][number] {
   const period = line.period
-    ? new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric' }).formatRange(new Date(line.period.start * 1000), new Date(line.period.end * 1000)).split('–').map(part => part.trim()).join('–')
+    ? getDateFormatter('short').formatRange(new Date(line.period.start * 1000), new Date(line.period.end * 1000)).split('–').map(part => part.trim()).join('–')
     : ''
   return {
     description: line.description ?? 'Subscription',
@@ -124,7 +153,8 @@ function invoiceLine(line: Stripe.InvoiceLineItem, rates: Map<string, Stripe.Tax
 export function buildInvoiceDocument(invoice: Stripe.Invoice, account: Stripe.Account, lines: Stripe.InvoiceLineItem[], taxIds: Stripe.TaxId[], rates: Map<string, Stripe.TaxRate>): InvoiceDocument {
   if (!invoice.number || !invoice.status || invoice.status === 'draft')
     throw simpleError('invoice_not_finalized', 'The invoice is not finalized')
-  const money: Money = amount => new Intl.NumberFormat('en-US', { style: 'currency', currency: invoice.currency.toUpperCase(), currencyDisplay: 'symbol', maximumFractionDigits: 8 }).format(stripeAmountToMajorUnits(amount, invoice.currency))
+  const formatter = getCurrencyFormatter(invoice.currency)
+  const money: Money = amount => formatter.format(stripeAmountToMajorUnits(amount, invoice.currency))
   return {
     number: invoice.number,
     issued: date(invoice.effective_at ?? invoice.status_transitions.finalized_at ?? invoice.created),
@@ -163,27 +193,98 @@ function sameTaxJurisdiction(left: InvoiceTaxId, right: InvoiceTaxId) {
   return !!country && left.type === right.type && country === taxCountry(right)
 }
 
+// Staff set this on the Stripe invoice, to the approved new country code (for example IT).
+// Naming the country keeps a later move elsewhere from reusing the approval.
+const APPROVED_BILLING_COUNTRY_METADATA_KEY = 'capgo_approved_billing_country'
+
+// Another country names its ID type differently: a gb_vat is replaced by an Italian eu_vat, never by an it_cf.
+function sameTaxKind(left: InvoiceTaxId, right: InvoiceTaxId) {
+  const kind = (taxId: InvoiceTaxId) => taxId.type.replace(/^[a-z]{2}_/, '')
+  return kind(left) === kind(right)
+}
+
+// Match every issued ID to the saved profile: unchanged, or a single replacement that isReplacement accepts.
+// Returns null when one is removed, ambiguous or of another type, so it is neither erased nor put beside new details.
+function correctIssuedTaxIds(issuedTaxIds: InvoiceTaxId[], savedTaxIds: InvoiceTaxId[], isReplacement: typeof sameTaxJurisdiction): InvoiceTaxId[] | null {
+  const corrected: InvoiceTaxId[] = []
+  for (const issued of issuedTaxIds) {
+    if (savedTaxIds.some(saved => saved.type === issued.type && saved.value === issued.value)) {
+      corrected.push(issued)
+      continue
+    }
+    const candidates = savedTaxIds.filter(saved => isReplacement(issued, saved))
+    const competing = issuedTaxIds.filter(other => isReplacement(issued, other))
+    if (candidates.length !== 1 || competing.length > 1)
+      return null
+    corrected.push(candidates[0])
+  }
+  return corrected
+}
+
+// Name, address and tax IDs are corrected together or not at all, so a document never mixes two identities.
 export function applySavedInvoiceDetails(invoice: Stripe.Invoice, customer: Stripe.Customer, savedTaxIds: InvoiceTaxId[]): Stripe.Invoice {
   const issuedCountry = invoice.customer_address?.country?.toUpperCase()
-  const canUpdateAddress = !!issuedCountry && !!customer.address?.line1 && customer.address.country?.toUpperCase() === issuedCountry
+  const savedCountry = customer.address?.country?.toUpperCase()
+  const savedName = customer.name?.trim()
+  if (!customer.address || !savedCountry || !issuedCountry)
+    return invoice
+  const savedStreet = customer.address.line1?.trim() || null
+  const savedAddress = { ...customer.address, line1: savedStreet }
   const issuedTaxIds = invoice.customer_tax_ids ?? []
-  // Keep an issued ID unless a single replacement has the same tax type/country.
-  // In particular, a removed ID or a changed billing country cannot rewrite history.
-  const customerTaxIds = issuedTaxIds.length
-    ? issuedTaxIds.map((issued) => {
-        const candidates = savedTaxIds.filter(saved => sameTaxJurisdiction(issued, saved))
-        if (candidates.some(saved => saved.value === issued.value))
-          return issued
-        const issuedInJurisdiction = issuedTaxIds.filter(other => sameTaxJurisdiction(issued, other))
-        return candidates.length === 1 && issuedInJurisdiction.length === 1 ? candidates[0] : issued
-      })
-    : savedTaxIds.filter(saved => !!issuedCountry && taxCountry(saved) === issuedCountry)
-  return {
-    ...invoice,
-    customer_name: customer.name?.trim() || invoice.customer_name,
-    customer_address: canUpdateAddress && customer.address ? customer.address : invoice.customer_address,
-    customer_tax_ids: customerTaxIds,
+  const savedInCountry = savedTaxIds.filter(saved => taxCountry(saved) === savedCountry)
+
+  if (savedCountry !== issuedCountry) {
+    const approvedCountry = invoice.metadata?.[APPROVED_BILLING_COUNTRY_METADATA_KEY]?.trim().toUpperCase()
+    if (approvedCountry !== savedCountry || !savedName || !savedStreet)
+      return invoice
+    // Do not silently drop a tax ID that is not recognized for the new country.
+    if (!savedInCountry.length && savedTaxIds.length)
+      return invoice
+    const replacedTaxIds = issuedTaxIds.length ? correctIssuedTaxIds(issuedTaxIds, savedInCountry, sameTaxKind) : savedInCountry
+    if (!replacedTaxIds)
+      return invoice
+    return { ...invoice, customer_name: savedName, customer_address: savedAddress, customer_tax_ids: replacedTaxIds }
   }
+
+  // Never replace an issued name or street with a profile that has none.
+  if ((!savedName && invoice.customer_name) || (!savedStreet && invoice.customer_address?.line1))
+    return invoice
+  const customerTaxIds = issuedTaxIds.length ? correctIssuedTaxIds(issuedTaxIds, savedTaxIds, sameTaxJurisdiction) : savedInCountry
+  if (!customerTaxIds)
+    return invoice
+  return { ...invoice, customer_name: savedName || null, customer_address: savedAddress, customer_tax_ids: customerTaxIds }
+}
+
+async function loadDocumentInvoice(ctx: InAppBillingContext, invoice: Stripe.Invoice): Promise<Stripe.Invoice> {
+  const customer = await ctx.stripe.customers.retrieve(ctx.customerId)
+  if (customer.deleted)
+    return invoice
+  const customerTaxIds: InvoiceTaxId[] = []
+  for await (const taxId of ctx.stripe.customers.listTaxIds(ctx.customerId, { limit: 100 })) {
+    if (customerTaxIds.length >= 100)
+      throw simpleError('too_many_billing_tax_ids', 'Contact support to download this invoice')
+    customerTaxIds.push({ type: taxId.type, value: taxId.value })
+  }
+  return applySavedInvoiceDetails(invoice, customer, customerTaxIds)
+}
+
+async function loadInvoiceLinesAndExtraRates(ctx: InAppBillingContext, invoiceId: string, knownRateIds: Set<string>) {
+  const lines: Stripe.InvoiceLineItem[] = []
+  for await (const line of ctx.stripe.invoices.listLineItems(invoiceId, { limit: 100 })) {
+    if (lines.length >= 1000)
+      throw simpleError('invoice_too_large', 'Contact support to download this invoice')
+    lines.push(line)
+  }
+  const extraRateIds = [...new Set(
+    lines
+      .flatMap(line => line.taxes ?? [])
+      .map(tax => tax.tax_rate_details?.tax_rate)
+      .filter((id): id is string => !!id && !knownRateIds.has(id)),
+  )]
+  const extraRates = extraRateIds.length
+    ? await Promise.all(extraRateIds.map(id => ctx.stripe.taxRates.retrieve(id)))
+    : []
+  return { lines, extraRates }
 }
 
 export async function getInvoiceDocument(ctx: InAppBillingContext, invoiceId: unknown): Promise<InvoiceDocument> {
@@ -198,27 +299,18 @@ export async function getInvoiceDocument(ctx: InAppBillingContext, invoiceId: un
     throw simpleError('invoice_not_finalized', 'The invoice is not finalized')
   if (invoice.issuer?.type === 'account' || invoice.on_behalf_of)
     throw simpleError('unsupported_invoice_issuer', 'This invoice has a different issuer')
-  const customer = await ctx.stripe.customers.retrieve(ctx.customerId)
-  let documentInvoice: Stripe.Invoice = invoice
-  if (!customer.deleted) {
-    const customerTaxIds: InvoiceTaxId[] = []
-    for await (const taxId of ctx.stripe.customers.listTaxIds(ctx.customerId, { limit: 100 })) {
-      if (customerTaxIds.length >= 100)
-        throw simpleError('too_many_billing_tax_ids', 'Contact support to download this invoice')
-      customerTaxIds.push({ type: taxId.type, value: taxId.value })
-    }
-    documentInvoice = applySavedInvoiceDetails(invoice, customer, customerTaxIds)
-  }
-  const lines: Stripe.InvoiceLineItem[] = []
-  for await (const line of ctx.stripe.invoices.listLineItems(invoiceId, { limit: 100 })) {
-    if (lines.length >= 1000)
-      throw simpleError('invoice_too_large', 'Contact support to download this invoice')
-    lines.push(line)
-  }
-  const [account, taxIds, rates] = await Promise.all([
+  const invoiceTaxRateIds = new Set(
+    (invoice.total_taxes ?? [])
+      .map(tax => tax.tax_rate_details?.tax_rate)
+      .filter((id): id is string => !!id),
+  )
+  const [documentInvoice, { lines, extraRates }, account, taxIds, invoiceRates] = await Promise.all([
+    loadDocumentInvoice(ctx, invoice),
+    loadInvoiceLinesAndExtraRates(ctx, invoiceId, invoiceTaxRateIds),
     ctx.stripe.accounts.retrieve(null),
     Promise.all((invoice.account_tax_ids ?? []).map(tax => typeof tax === 'string' ? ctx.stripe.taxIds.retrieve(tax) : tax)),
-    Promise.all([...new Set([...(invoice.total_taxes ?? []), ...lines.flatMap(line => line.taxes ?? [])].map(tax => tax.tax_rate_details?.tax_rate).filter((id): id is string => !!id))].map(id => ctx.stripe.taxRates.retrieve(id))),
+    Promise.all([...invoiceTaxRateIds].map(id => ctx.stripe.taxRates.retrieve(id))),
   ])
+  const rates = [...invoiceRates, ...extraRates]
   return buildInvoiceDocument(documentInvoice, account, lines, taxIds.filter((tax): tax is Stripe.TaxId => !tax.deleted), new Map(rates.map(rate => [rate.id, rate])))
 }

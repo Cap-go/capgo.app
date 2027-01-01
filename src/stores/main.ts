@@ -2,7 +2,8 @@ import type { AppUsageByApp, AppUsageGlobal, Plan } from './../services/console'
 import type { User } from '~/services/consoleClient'
 import type { Database } from '~/types/database.types'
 import { acceptHMRUpdate, defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { ref, shallowRef, watch } from 'vue'
+import { clearOrgProblemOccurrencesCache } from '~/services/compatibilityEvents'
 import {
   clearSpoof,
   findBestPlan,
@@ -58,6 +59,7 @@ export const useMainStore = defineStore('main', () => {
   const path = ref('')
   const user = ref<Database['public']['Tables']['users']['Row']>()
   const plans = ref<Plan[]>([])
+  const pendingPlans = shallowRef<{ promise: Promise<Plan[]>, background: boolean, retryOnEmpty?: boolean }>()
   const totalStats = ref<TotalStats>({
     mau: 0,
     storage: 0,
@@ -76,7 +78,8 @@ export const useMainStore = defineStore('main', () => {
   const dashboard = ref<AppUsageGlobal[]>([])
   const dashboardOrgId = ref<string | null>(null)
   const dashboardPlanOrgId = ref<string | null>(null)
-  const dashboardByapp = ref<AppUsageByApp[]>([])
+  // Replace the whole snapshot on refresh so the app table doesn't track each daily row.
+  const dashboardByapp = shallowRef<readonly Readonly<AppUsageByApp>[]>([])
   const totalDevices = ref<number>(0)
   const dashboardFetched = ref<boolean>(false)
   const initialLoad = createResettableDeferred<boolean>()
@@ -126,7 +129,10 @@ export const useMainStore = defineStore('main', () => {
 
   watch(auth, (next, previous) => {
     authGeneration.value += 1
+    pendingPlans.value = undefined
     if (previous?.id !== next?.id) {
+      plans.value = []
+      clearOrgProblemOccurrencesCache()
       clearSimulatorSessions()
       dashboardFetched.value = false
       initialLoad.reset()
@@ -149,6 +155,7 @@ export const useMainStore = defineStore('main', () => {
     reset(config.apiHost)
     clearSpoof()
     clearImageCache()
+    clearOrgProblemOccurrencesCache()
     if (error)
       console.error('Failed to log out', error)
   }
@@ -182,6 +189,7 @@ export const useMainStore = defineStore('main', () => {
    */
   const currentPlanLimits = async (orgId: string) => {
     try {
+      // Trial projections need an independent read if Apps pricing stalls or fails.
       const [planName, allPlans, extraMau] = await Promise.all([
         getCurrentPlanNameOrg(orgId),
         plans.value.length ? plans.value : getPlans(),
@@ -199,8 +207,10 @@ export const useMainStore = defineStore('main', () => {
    * `planFit` sizes the plan suggestion (see dashboardPlanFit): MAU and build time
    * count only the days from `cycleStart` (the range also covers the previous
    * cycle), then scale by `paceFactor` so a trial is sized for its whole cycle.
+   *
+   * `started` is an early request for this same org and range; if it failed, it is sent again.
    */
-  const updateDashboard = async (currentOrgId: string, rangeStart?: string, rangeEnd?: string, planFit: DashboardPlanFit = {}) => {
+  const updateDashboard = async (currentOrgId: string, rangeStart?: string, rangeEnd?: string, planFit: DashboardPlanFit = {}, started?: ReturnType<typeof getAllDashboard>) => {
     const { start, end } = normalizeDashboardDateRange(rangeStart, rangeEnd)
     const generation = authGeneration.value
     // A request sized for other billing inputs (a trial that just started paying) is not reused.
@@ -217,7 +227,10 @@ export const useMainStore = defineStore('main', () => {
     const isCurrent = () => loadId === dashboardLoadId && generation === authGeneration.value
     const request = (async () => {
       try {
-        const dashboardRes = await getAllDashboard(currentOrgId, start, end)
+        const startedRes = started && await started.catch(() => undefined)
+        if (!isCurrent())
+          return
+        const dashboardRes = startedRes ?? await getAllDashboard(currentOrgId, start, end)
         if (!isCurrent())
           return
         dashboardOrgId.value = currentOrgId
@@ -306,6 +319,7 @@ export const useMainStore = defineStore('main', () => {
     authGeneration,
     statsTime,
     plans,
+    pendingPlans,
     isAdmin,
     invalidatePlatformAdminStatus,
     refreshPlatformAdminStatus,

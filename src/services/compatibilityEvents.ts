@@ -45,6 +45,23 @@ export function isResolved(row: Pick<CompatibilityEventRow, 'resolved_at'>): boo
   return row.resolved_at != null
 }
 
+// History links need every surviving ID. Only the checksum tip needs packages,
+// and only for an open pair. Strategy gates are still loading in parallel.
+export function compatibilityVersionLookup(events: readonly CompatibilityEventRow[]) {
+  const ids = new Set<number>()
+  let includePackages = false
+  for (const event of events) {
+    const { current_version_id: current, previous_version_id: previous } = event
+    if (current != null)
+      ids.add(current)
+    if (previous != null)
+      ids.add(previous)
+    if (current != null && previous != null && !isResolved(event))
+      includePackages = true
+  }
+  return { versionIds: [...ids], includePackages }
+}
+
 type StrategyGateEvent = Pick<CompatibilityEventRow, 'id' | 'channel_id' | 'current_version_id' | 'current_version_name' | 'previous_version_name' | 'resolved_at'>
 
 /**
@@ -236,49 +253,58 @@ export function isSameOccurrence(a: string, b: string) {
   return Number.isFinite(timeA) && Number.isFinite(timeB) && Math.abs(timeA - timeB) <= OCCURRENCE_GAP_MS
 }
 
+function groupByTransition<T extends GroupableEvent>(events: readonly T[]) {
+  const byTransition = new Map<string, Array<{ event: T, occurredAtMs: number }>>()
+  for (const event of events) {
+    const key = transitionKey(event)
+    const entry = { event, occurredAtMs: Date.parse(event.change_occurred_at) }
+    const members = byTransition.get(key)
+    if (members)
+      members.push(entry)
+    else
+      byTransition.set(key, [entry])
+  }
+  return byTransition
+}
+
 /**
  * Group per-platform compatibility rows into one entry per channel change.
  * Shared by the history page and the dashboard banner so both count and render
  * occurrences identically.
  */
 export function groupCompatibilityEvents<T extends GroupableEvent>(events: readonly T[]): CompatibilityEventGroup<T>[] {
-  const byTransition = new Map<string, T[]>()
-  for (const event of events) {
-    const key = transitionKey(event)
-    const members = byTransition.get(key)
-    if (members)
-      members.push(event)
-    else
-      byTransition.set(key, [event])
-  }
-
-  const groups: CompatibilityEventGroup<T>[] = []
+  const byTransition = groupByTransition(events)
+  const sortableGroups: Array<{ group: CompatibilityEventGroup<T>, createdAtMs: number }> = []
   for (const members of byTransition.values()) {
     // Oldest-first so each occurrence is detected by its gap from the cluster start.
-    const byTime = [...members].sort((a, b) => Date.parse(a.change_occurred_at) - Date.parse(b.change_occurred_at))
+    if (members.length > 1)
+      members.sort((a, b) => a.occurredAtMs - b.occurredAtMs)
     let cluster: T[] = []
     let clusterStart = 0
-    for (const event of byTime) {
-      const at = Date.parse(event.change_occurred_at)
+    for (const { event, occurredAtMs } of members) {
       if (cluster.length === 0) {
         cluster = [event]
-        clusterStart = at
+        clusterStart = occurredAtMs
       }
-      else if (at - clusterStart <= OCCURRENCE_GAP_MS) {
+      else if (occurredAtMs - clusterStart <= OCCURRENCE_GAP_MS) {
         cluster.push(event)
       }
       else {
-        groups.push(buildEventGroup(cluster))
+        const group = buildEventGroup(cluster)
+        sortableGroups.push({ group, createdAtMs: Date.parse(group.representative.created_at) })
         cluster = [event]
-        clusterStart = at
+        clusterStart = occurredAtMs
       }
     }
-    if (cluster.length > 0)
-      groups.push(buildEventGroup(cluster))
+    if (cluster.length > 0) {
+      const group = buildEventGroup(cluster)
+      sortableGroups.push({ group, createdAtMs: Date.parse(group.representative.created_at) })
+    }
   }
 
   // Newest occurrence first (matches the Date column ordering).
-  return groups.sort((a, b) => Date.parse(b.representative.created_at) - Date.parse(a.representative.created_at))
+  sortableGroups.sort((a, b) => b.createdAtMs - a.createdAtMs)
+  return sortableGroups.map(entry => entry.group)
 }
 
 const pendingOccurrences = new WeakMap<ReturnType<typeof useConsole>, Map<string, ReturnType<typeof fetchProblemOccurrences>>>()
@@ -340,40 +366,243 @@ export interface OrgCompatibilityAlert {
 const ORG_COMPATIBILITY_PAGE_SIZE = 200
 const ORG_COMPATIBILITY_MAX_PAGES = 25
 
+interface PendingOrgClientState {
+  pending: Map<string, Promise<OrgCompatibilityAlert[]>>
+  generation: number
+  epoch: number
+}
+
+const pendingOrgStates = new WeakMap<ReturnType<typeof useConsole>, PendingOrgClientState>()
+let orgCacheEpoch = 0
+
+/**
+ * Drop all in-flight org compatibility alert lookups across all clients (for
+ * example on logout or account switch) so a new sign-in never shares a pending
+ * request started under the previous session and any superseded result is
+ * discarded.
+ */
+export function clearOrgProblemOccurrencesCache() {
+  orgCacheEpoch += 1
+}
+
+function getPendingOrgClientState(client: ReturnType<typeof useConsole>): PendingOrgClientState {
+  let state = pendingOrgStates.get(client)
+  if (!state) {
+    const nextState: PendingOrgClientState = {
+      pending: new Map(),
+      generation: 0,
+      epoch: orgCacheEpoch,
+    }
+    pendingOrgStates.set(client, nextState)
+    if (typeof client.auth?.onAuthStateChange === 'function') {
+      let userId: string | undefined
+      client.auth.onAuthStateChange((event, session) => {
+        const previousId = userId
+        userId = session?.user?.id
+        // Password changes also emit SIGNED_IN for the current account.
+        if (event === 'SIGNED_OUT' || (event === 'SIGNED_IN' && (!userId || userId !== previousId))) {
+          nextState.generation += 1
+          nextState.pending.clear()
+        }
+      })
+    }
+    state = nextState
+  }
+  else if (state.epoch !== orgCacheEpoch) {
+    state.pending.clear()
+    state.generation += 1
+    state.epoch = orgCacheEpoch
+  }
+  return state
+}
+
+function compareAppIds(a: string, b: string) {
+  if (a === b)
+    return 0
+  return a < b ? -1 : 1
+}
+
 /**
  * Bounded org-wide lookup of unresolved compatibility problem counts grouped by
  * app. Paginates by primary key (`id` desc) while caching channel/bundle
  * strategy metadata across pages so expected (strategy-gated) events do not
  * truncate older genuine problems. Runs 1 query when no open events exist and
  * 3 queries total for the common case (< 200 open rows).
+ *
+ * Only overlaps concurrent in-flight lookups for the same client and set of app
+ * ids (order- and duplicate-insensitive). A later refresh always fetches fresh
+ * data so newly resolved events or rollbacks are observed immediately.
  */
-export async function loadOrgProblemOccurrences(
+export function loadOrgProblemOccurrences(
   client: ReturnType<typeof useConsole>,
   appIds: readonly string[],
 ): Promise<OrgCompatibilityAlert[]> {
   const uniqueAppIds = [...new Set(appIds.filter(Boolean))]
   if (uniqueAppIds.length === 0)
-    return []
+    return Promise.resolve([])
 
+  const state = getPendingOrgClientState(client)
+  const key = [...uniqueAppIds].sort(compareAppIds).join('\0')
+  const existing = state.pending.get(key)
+  if (existing)
+    return existing
+
+  const startGeneration = state.generation
+  const startEpoch = orgCacheEpoch
+  const isSuperseded = () => state.generation !== startGeneration || orgCacheEpoch !== startEpoch
+
+  const request = fetchOrgProblemOccurrences(client, uniqueAppIds, isSuperseded)
+    .then(alerts => (isSuperseded() ? [] : alerts))
+    .catch((error) => {
+      if (isSuperseded())
+        return []
+      throw error
+    })
+    .finally(() => {
+      if (state.pending.get(key) === request)
+        state.pending.delete(key)
+    })
+  state.pending.set(key, request)
+  return request
+}
+
+type OrgEvent = GroupableEvent & StrategyGateEvent & { app_id: string | null }
+type OrgEventsByApp = Map<string, OrgEvent[]>
+
+function orgEventsPage(client: ReturnType<typeof useConsole>, appIds: readonly string[], cursorId: number | null) {
+  let query = client
+    .from('compatibility_events')
+    .select('id, app_id, platform, channel_id, current_version_id, current_version_name, previous_version_id, previous_version_name, source, change_occurred_at, created_at, resolved_at')
+    .in('app_id', appIds)
+    .is('resolved_at', null)
+    .order('id', { ascending: false })
+    .limit(ORG_COMPATIBILITY_PAGE_SIZE)
+  if (cursorId !== null)
+    query = query.lt('id', cursorId)
+  return query
+}
+
+function createOrgStrategyCache() {
   const strategyByChannel = new Map<number, string | null>()
   const minUpdateVersionByBundle = new Map<number, string | null>()
   const loadedChannelIds = new Set<number>()
   const loadedBundleIds = new Set<number>()
-  const byApp = new Map<string, (GroupableEvent & { app_id: string | null })[]>()
+  return { strategyByChannel, minUpdateVersionByBundle, loadedChannelIds, loadedBundleIds }
+}
+
+async function expectedOrgPageIds(
+  client: ReturnType<typeof useConsole>,
+  events: readonly StrategyGateEvent[],
+  cache: ReturnType<typeof createOrgStrategyCache>,
+  isSuperseded: () => boolean,
+): Promise<Set<number>> {
+  const { strategyByChannel, minUpdateVersionByBundle, loadedChannelIds, loadedBundleIds } = cache
+  const missingChannelIds = [...new Set(
+    events
+      .map(event => event.channel_id)
+      .filter((value): value is number => value !== null && !loadedChannelIds.has(value)),
+  )]
+  const missingBundleIds = [...new Set(
+    events
+      .map(event => event.current_version_id)
+      .filter((value): value is number => value !== null && !loadedBundleIds.has(value)),
+  )]
+
+  if (!missingChannelIds.length && !missingBundleIds.length)
+    return expectedEventIds(events, cache)
+
+  try {
+    const [channels, bundles] = await Promise.all([
+      missingChannelIds.length
+        ? client.from('channels').select('id, disable_auto_update').in('id', missingChannelIds)
+        : Promise.resolve({ data: [] as { id: number, disable_auto_update: string | null }[], error: null }),
+      missingBundleIds.length
+        ? client.from('app_versions').select('id, min_update_version').in('id', missingBundleIds)
+        : Promise.resolve({ data: [] as { id: number, min_update_version: string | null }[], error: null }),
+    ])
+    if (isSuperseded())
+      return new Set()
+    if (channels.error)
+      throw channels.error
+    if (bundles.error)
+      throw bundles.error
+    for (const id of missingChannelIds)
+      loadedChannelIds.add(id)
+    for (const id of missingBundleIds)
+      loadedBundleIds.add(id)
+    for (const channel of channels.data ?? [])
+      strategyByChannel.set(channel.id, channel.disable_auto_update)
+    for (const bundle of bundles.data ?? [])
+      minUpdateVersionByBundle.set(bundle.id, bundle.min_update_version)
+  }
+  catch (lookupError) {
+    if (!isSuperseded())
+      console.error('[compatibility] Cannot read org channel strategies, counting every open event on page', lookupError)
+    return new Set()
+  }
+  return expectedEventIds(events, cache)
+}
+
+function collectOrgProblems(byApp: OrgEventsByApp, events: readonly OrgEvent[], expected: ReadonlySet<number>) {
+  for (const event of events) {
+    if (expected.has(event.id) || !event.app_id)
+      continue
+    const list = byApp.get(event.app_id)
+    if (list)
+      list.push(event)
+    else
+      byApp.set(event.app_id, [event])
+  }
+}
+
+function buildOrgAlerts(byApp: OrgEventsByApp): OrgCompatibilityAlert[] {
+  const sortableAlerts: Array<{ alert: OrgCompatibilityAlert, latestAtMs: number }> = []
+  for (const [appId, appEvents] of byApp.entries()) {
+    const groups = groupCompatibilityEvents(appEvents)
+    if (groups.length > 0) {
+      const latestAt = groups[0].representative.created_at
+      sortableAlerts.push({
+        alert: {
+          appId,
+          count: groups.length,
+          latestAt,
+          occurrenceIds: groups.map(occurrenceId),
+        },
+        latestAtMs: Date.parse(latestAt),
+      })
+    }
+  }
+  sortableAlerts.sort((a, b) => b.latestAtMs - a.latestAtMs)
+  return sortableAlerts.map(entry => entry.alert)
+}
+
+function nextOrgCursor(events: readonly OrgEvent[], cursorId: number | null) {
+  if (events.length < ORG_COMPATIBILITY_PAGE_SIZE)
+    return null
+  const nextCursor = events.at(-1)?.id
+  if (nextCursor === undefined)
+    return null
+  if (cursorId !== null && nextCursor >= cursorId)
+    return null
+  return nextCursor
+}
+
+async function fetchOrgProblemOccurrences(
+  client: ReturnType<typeof useConsole>,
+  uniqueAppIds: readonly string[],
+  isSuperseded: () => boolean,
+): Promise<OrgCompatibilityAlert[]> {
+  const cache = createOrgStrategyCache()
+  const byApp: OrgEventsByApp = new Map()
   let cursorId: number | null = null
 
   for (let pageIndex = 0; pageIndex < ORG_COMPATIBILITY_MAX_PAGES; pageIndex++) {
-    let query = client
-      .from('compatibility_events')
-      .select('id, app_id, platform, channel_id, current_version_id, current_version_name, previous_version_id, previous_version_name, source, change_occurred_at, created_at, resolved_at')
-      .in('app_id', uniqueAppIds)
-      .is('resolved_at', null)
-      .order('id', { ascending: false })
-      .limit(ORG_COMPATIBILITY_PAGE_SIZE)
-    if (cursorId !== null)
-      query = query.lt('id', cursorId)
+    if (isSuperseded())
+      return []
 
-    const { data, error } = await query
+    const { data, error } = await orgEventsPage(client, uniqueAppIds, cursorId)
+    if (isSuperseded())
+      return []
     if (error)
       throw error
 
@@ -381,80 +610,18 @@ export async function loadOrgProblemOccurrences(
     if (events.length === 0)
       break
 
-    const missingChannelIds = [...new Set(
-      events
-        .map(event => event.channel_id)
-        .filter((value): value is number => value !== null && !loadedChannelIds.has(value)),
-    )]
-    const missingBundleIds = [...new Set(
-      events
-        .map(event => event.current_version_id)
-        .filter((value): value is number => value !== null && !loadedBundleIds.has(value)),
-    )]
+    const expected = await expectedOrgPageIds(client, events, cache, isSuperseded)
+    if (isSuperseded())
+      return []
+    collectOrgProblems(byApp, events, expected)
 
-    let strategyLookupFailed = false
-    if (missingChannelIds.length > 0 || missingBundleIds.length > 0) {
-      try {
-        const [channels, bundles] = await Promise.all([
-          missingChannelIds.length
-            ? client.from('channels').select('id, disable_auto_update').in('id', missingChannelIds)
-            : Promise.resolve({ data: [] as { id: number, disable_auto_update: string | null }[], error: null }),
-          missingBundleIds.length
-            ? client.from('app_versions').select('id, min_update_version').in('id', missingBundleIds)
-            : Promise.resolve({ data: [] as { id: number, min_update_version: string | null }[], error: null }),
-        ])
-        if (channels.error)
-          throw channels.error
-        if (bundles.error)
-          throw bundles.error
-        for (const id of missingChannelIds)
-          loadedChannelIds.add(id)
-        for (const id of missingBundleIds)
-          loadedBundleIds.add(id)
-        for (const channel of channels.data ?? [])
-          strategyByChannel.set(channel.id, channel.disable_auto_update)
-        for (const bundle of bundles.data ?? [])
-          minUpdateVersionByBundle.set(bundle.id, bundle.min_update_version)
-      }
-      catch (lookupError) {
-        strategyLookupFailed = true
-        console.error('[compatibility] Cannot read org channel strategies, counting every open event on page', lookupError)
-      }
-    }
-
-    const expected = strategyLookupFailed
-      ? new Set<number>()
-      : expectedEventIds(events, { strategyByChannel, minUpdateVersionByBundle })
-
-    for (const event of events) {
-      if (expected.has(event.id) || !event.app_id)
-        continue
-      const list = byApp.get(event.app_id)
-      if (list)
-        list.push(event)
-      else
-        byApp.set(event.app_id, [event])
-    }
-
-    if (events.length < ORG_COMPATIBILITY_PAGE_SIZE)
+    cursorId = nextOrgCursor(events, cursorId)
+    if (cursorId === null)
       break
-    const nextCursor = events[events.length - 1].id
-    if (cursorId !== null && nextCursor >= cursorId)
-      break
-    cursorId = nextCursor
   }
 
-  const alerts: OrgCompatibilityAlert[] = []
-  for (const [appId, appEvents] of byApp.entries()) {
-    const groups = groupCompatibilityEvents(appEvents)
-    if (groups.length > 0) {
-      alerts.push({
-        appId,
-        count: groups.length,
-        latestAt: groups[0].representative.created_at,
-        occurrenceIds: groups.map(occurrenceId),
-      })
-    }
-  }
-  return alerts.sort((a, b) => Date.parse(b.latestAt) - Date.parse(a.latestAt))
+  if (isSuperseded())
+    return []
+
+  return buildOrgAlerts(byApp)
 }

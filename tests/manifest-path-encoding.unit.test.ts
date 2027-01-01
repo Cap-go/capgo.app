@@ -70,11 +70,36 @@ describe('manifest path encoding', () => {
     expect(encodeManifestPathSegments('assets/logo.png')).toBe('assets/logo.png')
   })
 
+  it.concurrent.each([
+    'assets/chunks/app.min.js.br',
+    'assets/café/日本語.png',
+    'assets/logo_.dark.png',
+    'assets/100%.js',
+    'assets//.hidden',
+  ])('keeps only the original key for %s', (name) => {
+    const key = `orgs/org-id/apps/com.test.app/delta/${'a'.repeat(64)}_${name}`
+    expect(getDotfileDeltaStorageCandidateKeys(key)).toEqual([key])
+    expect(getManifestStorageCandidateKeys(key)).toEqual([key])
+  })
+
+  it.concurrent('preserves ordered aliases for encoded Unicode and malformed escapes', () => {
+    const prefix = `orgs/org-id/apps/com.test.app/delta/${'a'.repeat(64)}_assets/`
+    const encoded = `${prefix}%2ecaf%C3%A9.js`
+    const decoded = `${prefix}.café.js`
+    expect(getDotfileDeltaStorageCandidateKeys(encoded)).toEqual([encoded, decoded])
+    expect(getManifestStorageCandidateKeys(encoded)).toEqual([encoded, decoded, `${prefix}%252ecaf%25C3%25A9.js`])
+
+    const malformed = `${prefix}%2Ebad%zz.js`
+    expect(getDotfileDeltaStorageCandidateKeys(malformed)).toEqual([malformed])
+    expect(getManifestStorageCandidateKeys(malformed)).toEqual([malformed, `${prefix}%252Ebad%25zz.js`])
+  })
+
   it.concurrent('orders dotfile delta candidates as raw then legacy then encoded', () => {
     const hash = 'a'.repeat(64)
     const legacyPath = `orgs/org-id/apps/com.test.app/delta/${hash}_.htaccess`
     const safePath = `orgs/org-id/apps/com.test.app/delta/${hash}_%2Ehtaccess`
 
+    expect(getManifestStorageCandidateKeys(legacyPath)).toEqual([legacyPath, safePath])
     expect(getDotfileDeltaStorageCandidateKeys(legacyPath)).toEqual([
       legacyPath,
       safePath,
@@ -90,6 +115,7 @@ describe('manifest path encoding', () => {
     const hash = 'b'.repeat(64)
     const legacyPath = `orgs/org-id/apps/com.test.app/delta/${hash}_assets/.well-known/x`
     const safePath = `orgs/org-id/apps/com.test.app/delta/${hash}_assets/%2Ewell-known/x`
+    expect(getManifestStorageCandidateKeys(legacyPath)).toEqual([legacyPath, safePath])
     expect(getDotfileDeltaStorageCandidateKeys(legacyPath)).toEqual([
       legacyPath,
       safePath,

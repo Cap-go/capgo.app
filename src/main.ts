@@ -3,7 +3,7 @@ import type { RouteLocationNormalized, Router } from 'vue-router'
 import { Capacitor } from '@capacitor/core'
 import { setupLayouts } from 'virtual:generated-layouts'
 import { createApp } from 'vue'
-import { createRouter, createWebHistory } from 'vue-router'
+import { createRouter, createWebHistory, START_LOCATION } from 'vue-router'
 import { routes } from 'vue-router/auto-routes'
 import { isGuestRoutePath } from '~/constants/guestRoutes'
 import selectChevron from '~/icons/chevron-down.svg?raw'
@@ -11,13 +11,13 @@ import { i18n } from '~/modules/i18n'
 import { prefetchSsoEnforcement } from '~/modules/sso-enforcement'
 import { createChunkErrorRecovery, createToasterMountWaiter, isToasterMountedInDocument } from '~/services/chunkErrorRecovery'
 import { getLocalConfig } from '~/services/console'
-import { installDeepLinkHandler } from '~/services/deepLinks'
 import { isDocumentNavigationPending, replaceDocument } from '~/services/documentNavigation'
 import { getNativeExternalPurchaseRedirect, isNativeAppStoreContext, isNativeExternalPurchaseRestrictedPath } from '~/services/nativeCompliance'
 import { posthogLoader } from '~/services/posthog'
 import { captureConsoleAttributionFromLocation } from '~/services/signupAttribution'
 import { consumeChunkReloadToastPending, getErrorMessage, hasChunkReloadToastPending, isComponentResolutionErrorMessage, isKnownCrawlerNoiseErrorMessage, isStaleAssetErrorMessage } from '~/services/staleAssetErrors'
 import { installConsoleImageFallback } from '~/services/storage'
+import { shouldDeferRoutePreload } from '~/utils/routePreload'
 import { getAllowedConfirmationHosts, resolveConfirmationUrl } from '~/utils/safeRedirect'
 import App from './App.vue'
 import { getConsoleApiHost, getRemoteConfig } from './services/console'
@@ -296,11 +296,13 @@ router.afterEach((to) => {
 // vue-router only fetches lazy route chunks after every beforeEach guard resolved, and the auth
 // guard waits on the API. Start the chunk downloads and the SSO enforcement request now so they
 // run in parallel with it; the router's own import() later reuses the same module request.
-router.beforeEach((to) => {
+router.beforeEach((to, from) => {
   // A chunk error raised while this navigation loads its route reloads into it,
   // not back into the page the user is leaving.
   chunkErrorRecovery.setPendingNavigationTarget(to.fullPath, to)
   prefetchSsoEnforcement(to.path)
+  if (from === START_LOCATION && to.meta.middleware === 'auth' && shouldDeferRoutePreload(to.path, to.hash))
+    return
   for (const record of to.matched) {
     for (const component of Object.values(record.components ?? {})) {
       if (typeof component === 'function' && !('displayName' in component) && !('props' in component))
@@ -353,7 +355,11 @@ const moduleSetup = Promise.allSettled(Object.values(import.meta.glob<{ install:
   .map(i => i.install?.({ app, router })))
 
 app.use(router)
-void installDeepLinkHandler(router)
+if (Capacitor.isNativePlatform()) {
+  void import('~/services/deepLinks')
+    .then(({ installDeepLinkHandler }) => installDeepLinkHandler(router))
+    .catch(error => console.error('Cannot install deep link handler', error))
+}
 
 void Promise.all([router.isReady(), moduleSetup]).then(() => {
   if (isDocumentNavigationPending())

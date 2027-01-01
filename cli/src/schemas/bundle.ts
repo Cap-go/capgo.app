@@ -95,9 +95,9 @@ export const nativePackageMetadataSchema = z.object({
 export const zipResultSchema = z.object({
   bundle: z.string(),
   filename: z.string(),
-  // With --for-upload and v2 encryption this is the signed checksum `bundle upload` stores.
+  // Checksum for this ZIP, signed when --for-upload uses v2 encryption.
   checksum: z.string(),
-  // Upload metadata (additive; same values `bundle upload` computes).
+  // Upload metadata for this artifact.
   app_id: z.string().optional(),
   updater_version: z.string().optional(),
   updater_package: z.string().optional(),

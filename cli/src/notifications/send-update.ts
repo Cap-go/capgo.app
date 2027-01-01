@@ -1,6 +1,9 @@
 import { log, spinner } from '@clack/prompts'
 import { buildCliRequestHeaders } from '../analytics/cli-headers'
+import { runWorkerPool } from '../shared/worker-pool'
 import { findSavedKey, formatError, getLocalConfig } from '../utils'
+
+const UPDATE_NOTIFICATION_CONCURRENCY = 10
 
 interface SendUpdateNotificationsOptions {
   appId: string
@@ -33,20 +36,20 @@ export async function sendUpdateNotificationsForChannels(options: SendUpdateNoti
     throw new Error('Missing API key')
 
   const progress = spinner()
-  const results: UpdateCheckResponse[] = []
 
   try {
     const localConfig = await getLocalConfig(true)
     if (!options.silent)
       progress.start(channels.length === 1 ? 'Queueing update notification' : `Queueing update notifications for ${channels.length} channels`)
 
-    for (const channel of channels) {
+    const results = await runWorkerPool(channels.length, UPDATE_NOTIFICATION_CONCURRENCY, async (index) => {
+      const channel = channels[index]
       if (options.verbose)
         log.info(`[Verbose] Queueing update notification for ${channel} channel...`)
 
       const response = await fetch(`${localConfig.hostApi}/notifications/update-check`, {
         method: 'POST',
-headers: buildCliRequestHeaders({ 'Content-Type': 'application/json', capgkey: apikey }),
+        headers: buildCliRequestHeaders({ 'Content-Type': 'application/json', capgkey: apikey }),
         body: JSON.stringify({
           appId: options.appId,
           target: { broadcast: true },
@@ -63,8 +66,8 @@ headers: buildCliRequestHeaders({ 'Content-Type': 'application/json', capgkey: a
       if (!result.queued)
         throw new Error(`Cannot queue update notification for ${channel}: notifications are not enabled`)
 
-      results.push(result)
-    }
+      return result
+    })
 
     if (!options.silent)
       progress.stop(channels.length === 1 ? 'Update notification queued' : 'Update notifications queued')

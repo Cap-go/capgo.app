@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import type { ManifestSizeReceiptEvidence } from './manifest_size_receipt.ts'
 import { cloudlog } from './logging.ts'
-import { createManifestSizeReceipt, getManifestReceiptBucket } from './manifest_size_receipt.ts'
+import { createManifestSizeReceiptSigner, getManifestReceiptBucket, MANIFEST_SIZE_RECEIPT_CONCURRENCY } from './manifest_size_receipt.ts'
 import { s3 } from './s3.ts'
 import { getEnv } from './utils.ts'
 
@@ -315,14 +315,45 @@ export async function createManifestReuseReceipts(
   let failures = result.failures
   let receiptFailures = 0
   let firstFailure = result.firstFailure
-  for (const [path, { object, readStartedAt }] of result.found) {
+  if (result.found.size > 0) {
+    let signer: Awaited<ReturnType<typeof createManifestSizeReceiptSigner>> | null = null
     try {
-      receipts.set(path, await createManifestSizeReceipt(secret, bucket, path, manifestSizeReceiptEvidenceFromStoredObject(object, readStartedAt)))
+      signer = await createManifestSizeReceiptSigner(secret, bucket)
     }
     catch (error) {
-      failures++
-      receiptFailures++
+      failures += result.found.size
+      receiptFailures += result.found.size
       firstFailure ??= `receipt:${describeStorageFailure(error)}`
+    }
+    if (signer) {
+      const entries = [...result.found.entries()]
+      const signed = Array.from<string | null>({ length: entries.length }).fill(null)
+      const errors = Array.from<unknown>({ length: entries.length })
+      let nextIndex = 0
+      const workers = Array.from({ length: Math.min(MANIFEST_SIZE_RECEIPT_CONCURRENCY, entries.length) }, async () => {
+        while (nextIndex < entries.length) {
+          const index = nextIndex++
+          const [path, { object, readStartedAt }] = entries[index]!
+          try {
+            signed[index] = await signer.create(path, manifestSizeReceiptEvidenceFromStoredObject(object, readStartedAt))
+          }
+          catch (error) {
+            errors[index] = error
+          }
+        }
+      })
+      await Promise.all(workers)
+      for (let i = 0; i < entries.length; i++) {
+        const receipt = signed[i]
+        if (receipt !== null) {
+          receipts.set(entries[i]![0], receipt)
+        }
+        else {
+          failures++
+          receiptFailures++
+          firstFailure ??= `receipt:${describeStorageFailure(errors[i])}`
+        }
+      }
     }
   }
   // If any existing object failed receipt signing, it must fall back to upload_if_doesnt_exist (not 'upload').

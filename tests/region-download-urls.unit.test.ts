@@ -30,6 +30,14 @@ describe('enforcing download URLs', () => {
     const response = await manifestOnly.request('https://updates.example.com/', undefined, { PLUGIN_FILE_DOWNLOAD_BASE_URL: 'not a url' })
     expect(response.status).toBe(503)
   })
+  it('rejects enforcing file ingress URLs containing bare trailing ? or # delimiters', async () => {
+    for (const invalidBase of [
+      'https://files.example.com/files/read/attachments/?',
+      'https://files.example.com/files/read/attachments/#',
+    ]) {
+      expect((await app.request('https://updates.example.com/', undefined, { PLUGIN_FILE_DOWNLOAD_BASE_URL: invalidBase })).status).toBe(503)
+    }
+  })
   it('signs the admitted policy once into every zip and manifest URL', async () => {
     const secret = 'local-download-grant-test-secret-32-characters'
     const signed = new Hono()
@@ -116,56 +124,101 @@ describe('enforcing download URLs', () => {
     })
   })
 
-  it('produces byte-for-byte identical gated manifest URLs across special characters, dot segments, grants, and device ids', async () => {
+  it('produces byte-identical gated and ungated manifest URLs across edge-case s3_path strings and special query params', async () => {
     const baseHref = 'https://files.example.com/files/read/attachments/'
-    const referenceUrl = (s3Path: string, versionId: number, includeDeviceId: boolean, deviceId: string, grant: string | null) => {
+    const edgePaths = [
+      'orgs/org-1/apps/com.app/delta/0123456789abcdef_assets/index.html',
+      'orgs/org-1/apps/com.app/delta/hash_assets/with spaces/file name.js',
+      'orgs/org-1/apps/com.app/delta/hash_assets/café/猫.png',
+      'orgs/org-1/apps/com.app/delta/hash_assets/sad_post_grey%402x.png',
+      'orgs/org-1/apps/com.app/delta/hash_%2Ehtaccess',
+      'orgs/org-1/apps/com.app/delta/hash_100%25.txt',
+      'orgs/org-1/apps/com.app/delta/hash_query?a=1&b=2#frag',
+      'orgs/org-1/apps/com.app/delta/hash_plus+at@colon:semi;.js',
+      "orgs/org-1/apps/com.app/delta/hash_!~*'().js",
+      'orgs/org-1/apps/com.app/delta/hash_a/./b',
+      'orgs/org-1/apps/com.app/delta/hash_a/../b',
+      '.',
+      '..',
+      './leading-dot-seg',
+      '../leading-dotdot-seg',
+      'a/b/.',
+      'a/b/..',
+      'a/.hidden',
+      'a/..hidden',
+      'a/...',
+      'a/foo..bar',
+      'a/trailing-dot.',
+      '/leading/slash.js',
+      '//double/leading.js',
+      'a//b///c.js',
+      'a/b/',
+    ]
+    const referenceGatedUrl = (s3Path: string, versionId: number, deviceId: string | null, grant: string | null) => {
       const url = new URL(baseHref)
       url.pathname += s3Path.split('/').map(encodeURIComponent).join('/')
       url.searchParams.set('key', String(versionId))
-      if (includeDeviceId)
+      if (deviceId !== null)
         url.searchParams.set('device_id', deviceId)
       if (grant)
         url.searchParams.set(SERVING_GRANT_QUERY_PARAM, grant)
       return url.href
     }
 
-    const s3Paths = [
-      'orgs/org-1/apps/com.example/delta/abc_assets/index.html',
-      'orgs/org-1/apps/com.example/delta/abc_assets/file with spaces.js',
-      'orgs/org-1/apps/com.example/delta/abc_assets/icon@2x.png',
-      'orgs/org-1/apps/com.example/delta/abc_assets/icon%402x.png',
-      'orgs/org-1/apps/com.example/delta/abc_assets/a+b?c=1#d&e=2.js',
-      'orgs/org-1/apps/com.example/delta/abc_assets/unencoded-_.!~\'()*.js',
-      'orgs/org-1/apps/com.example/delta/abc_assets/café-日本語.woff2',
-      'orgs/org-1/apps/com.example/delta/abc_assets/.htaccess',
-      'orgs/org-1/apps/com.example/delta/./sub/../file.js',
-      'orgs/org-1/apps/com.example/delta/..',
-      '.',
-      '/leading-slash.js',
-    ]
-
     const manifestInput = [
-      ...s3Paths.map((s3_path, i) => ({ s3_path, file_name: `file-${i}`, file_hash: `hash-${i}` })),
-      { s3_path: null, file_name: 'skipped-null', file_hash: 'skip-1' },
-      { s3_path: '', file_name: 'skipped-empty', file_hash: 'skip-2' },
+      ...edgePaths.map((s3_path, i) => ({ s3_path, file_name: `file-${i}.js`, file_hash: `hash-${i}` })),
+      { s3_path: null, file_name: 'missing.js', file_hash: 'none' },
+      { s3_path: '', file_name: 'empty.js', file_hash: 'none' },
     ]
 
-    for (const { zoneTags, deviceId, grant } of [
-      { zoneTags: '', deviceId: 'dev with space&id=1', grant: null },
-      { zoneTags: '', deviceId: 'fake-device', grant: '1.1700000000.sig_abc-123' },
-      { zoneTags: '0123456789abcdef0123456789abcdef', deviceId: 'fake-device', grant: '1.1700000000.sig_abc-123' },
-      { zoneTags: '0123456789abcdef0123456789abcdef', deviceId: 'fake-device', grant: null },
+    for (const { deviceId, grant, zoneTags } of [
+      { deviceId: 'dev-1', grant: null, zoneTags: '' },
+      { deviceId: 'dev 1&2=3+é', grant: '1790957600.1.abcdefghijklmnopqrstuv', zoneTags: '' },
+      { deviceId: 'dev-ignored', grant: '1790957600.1.abcdefghijklmnopqrstuv', zoneTags: '0123456789abcdef0123456789abcdef' },
     ]) {
       vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', zoneTags)
-      const tester = new Hono().get('/', c => c.json(getManifestUrl(c, 456, manifestInput, deviceId, grant)))
-      const res = await tester.request('https://updates.example.com/', undefined, { PLUGIN_FILE_DOWNLOAD_BASE_URL: baseHref })
-      expect(res.status).toBe(200)
-      const entries = await res.json() as { download_url: string }[]
-      expect(entries).toHaveLength(s3Paths.length)
-      for (let i = 0; i < s3Paths.length; i++) {
-        expect(entries[i].download_url, `path=${s3Paths[i]} zone=${zoneTags} grant=${grant}`)
-          .toBe(referenceUrl(s3Paths[i], 456, !zoneTags, deviceId, grant))
+      state.epoch = 'test-download-epoch'
+      const gatedApp = new Hono().get('/', c => c.json(getManifestUrl(c, 456, manifestInput, deviceId, grant)))
+      const gatedResult = await (await gatedApp.request('https://updates.example.com/', undefined, { PLUGIN_FILE_DOWNLOAD_BASE_URL: baseHref })).json() as Array<{ download_url: string }>
+      expect(gatedResult).toHaveLength(edgePaths.length)
+      for (let i = 0; i < edgePaths.length; i++) {
+        expect(gatedResult[i]!.download_url).toBe(
+          referenceGatedUrl(edgePaths[i]!, 456, zoneTags ? null : deviceId, grant),
+        )
+      }
+
+      state.epoch = null
+      const ungatedApp = new Hono().get('/', c => c.json(getManifestUrl(c, 456, manifestInput, deviceId, grant)))
+      const ungatedResult = await (await ungatedApp.request('https://updates.example.com/')).json() as Array<{ download_url: string }>
+      expect(ungatedResult).toHaveLength(edgePaths.length)
+      const expectedSuffix = zoneTags ? '?key=456' : `?key=456&device_id=${deviceId}`
+      for (let i = 0; i < edgePaths.length; i++) {
+        expect(ungatedResult[i]!.download_url).toBe(`https://updates.example.com/files/read/attachments/${edgePaths[i]!}${expectedSuffix}`)
       }
     }
+  })
+
+  it('handles 5,000-entry gated and ungated manifests preserving order and skipping missing paths', async () => {
+    const baseHref = 'https://files.example.com/files/read/attachments/'
+    const grant = '1790957600.1.abcdefghijklmnopqrstuv'
+    const manifestInput = Array.from({ length: 5_000 }, (_, i) => ({
+      s3_path: i === 2_500 ? null : `orgs/org-1/apps/com.app/delta/${i.toString(16).padStart(64, '0')}_assets/file-${i}${i % 500 === 0 ? ' copy' : ''}.js`,
+      file_name: `assets/file-${i}.js`,
+      file_hash: i.toString(16).padStart(64, '0'),
+    }))
+
+    state.epoch = 'test-download-epoch'
+    const gatedApp = new Hono().get('/', c => c.json(getManifestUrl(c, 789, manifestInput, 'device-5k', grant)))
+    const gatedResult = await (await gatedApp.request('https://updates.example.com/', undefined, { PLUGIN_FILE_DOWNLOAD_BASE_URL: baseHref })).json() as Array<{ file_name: string, download_url: string }>
+    expect(gatedResult).toHaveLength(4_999)
+    expect(gatedResult[0]!.download_url).toBe(`${baseHref}${manifestInput[0]!.s3_path!.replaceAll(' ', '%20')}?key=789&device_id=device-5k&sg=${grant}`)
+    expect(gatedResult[1]!.download_url).toBe(`${baseHref}${manifestInput[1]!.s3_path!}?key=789&device_id=device-5k&sg=${grant}`)
+    expect(gatedResult[4_998]!.file_name).toBe('assets/file-4999.js')
+
+    state.epoch = null
+    const ungatedApp = new Hono().get('/', c => c.json(getManifestUrl(c, 789, manifestInput, 'device-5k', grant)))
+    const ungatedResult = await (await ungatedApp.request('https://updates.example.com/')).json() as Array<{ file_name: string, download_url: string }>
+    expect(ungatedResult).toHaveLength(4_999)
+    expect(ungatedResult[1]!.download_url).toBe(`https://updates.example.com/files/read/attachments/${manifestInput[1]!.s3_path!}?key=789&device_id=device-5k`)
   })
 })

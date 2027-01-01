@@ -1,7 +1,9 @@
 import { spawn, spawnSync } from 'node:child_process'
+import { defaultStarRepo } from './shared/github-constants'
+
+export { defaultStarRepo }
 
 const defaultStarOwner = 'Cap-go'
-export const defaultStarRepo = 'capacitor-updater'
 const defaultStarTarget = `${defaultStarOwner}/${defaultStarRepo}`
 const defaultStarPrefix = 'capacitor-'
 const additionalDefaultStarRepositories = [`${defaultStarOwner}/capgo`, `${defaultStarOwner}/capgo-skills`] as const
@@ -15,7 +17,10 @@ interface GhCommandResult {
   status: number
   stderr: string
   stdout: string
+  notInstalled?: boolean
 }
+
+const graphqlStarCheckBatchSize = 150
 
 export type StarAllRepositoryStatus = 'starred' | 'already_starred' | 'skipped' | 'failed'
 
@@ -156,13 +161,16 @@ async function getDefaultCapgoStarRepositories(onDiscovery?: (message: string) =
   throwIfAborted(signal)
   onDiscovery?.(`Discovering repositories in the ${defaultStarOwner} organization.`)
 
-  const apiResult = executeGhCommand([
+  const apiResult = await executeGhCommandAsync([
     'api',
     '--paginate',
     `orgs/${defaultStarOwner}/repos`,
     '--jq',
     `map(select(.name | startswith("${defaultStarPrefix}")) | .nameWithOwner)[]`,
-  ])
+  ], signal)
+
+  if (apiResult.status === 130 && signal?.aborted)
+    throw createAbortedError()
 
   if (apiResult.status === 0 && apiResult.stdout.trim().length > 0) {
     const repositories = apiResult.stdout
@@ -182,7 +190,10 @@ async function getDefaultCapgoStarRepositories(onDiscovery?: (message: string) =
     onDiscovery?.('Paginated GitHub API request failed. Trying a fallback request.')
   }
 
-  const fallbackResult = executeGhCommand(['api', `orgs/${defaultStarOwner}/repos?per_page=100`])
+  throwIfAborted(signal)
+  const fallbackResult = await executeGhCommandAsync(['api', `orgs/${defaultStarOwner}/repos?per_page=100`], signal)
+  if (fallbackResult.status === 130 && signal?.aborted)
+    throw createAbortedError()
   if (fallbackResult.status !== 0) {
     onDiscovery?.('Fallback request failed. Using the default repository list instead.')
     return [...fallbackStarRepositories]
@@ -255,8 +266,13 @@ function executeGhCommandAsync(args: string[], signal?: AbortSignal): Promise<Gh
       stderr += chunk
     })
 
-    child.on('error', () => {
-      finish({ status: 1, stderr: '`gh` command is not available in PATH.', stdout: '' })
+    child.on('error', (err: NodeJS.ErrnoException) => {
+      finish({
+        status: 1,
+        stderr: '`gh` command is not available in PATH.',
+        stdout: '',
+        notInstalled: err.code === 'ENOENT' || err.code === 'EACCES' || !err.code,
+      })
     })
 
     child.on('close', (status) => {
@@ -284,6 +300,16 @@ function executeGhCommand(args: string[]): GhCommandResult {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
 
+    if (result.error) {
+      const err = result.error as NodeJS.ErrnoException
+      return {
+        status: 1,
+        stderr: '`gh` command is not available in PATH.',
+        stdout: '',
+        notInstalled: err.code === 'ENOENT' || err.code === 'EACCES' || !err.code,
+      }
+    }
+
     return {
       status: result.status ?? 1,
       stderr: result.stderr?.toString() ?? '',
@@ -291,29 +317,43 @@ function executeGhCommand(args: string[]): GhCommandResult {
     }
   }
   catch {
-    return { status: 1, stderr: '`gh` command is not available in PATH.', stdout: '' }
+    return { status: 1, stderr: '`gh` command is not available in PATH.', stdout: '', notInstalled: true }
   }
 }
 
-function ensureGhReady() {
-  if (!isGhInstalled())
-    throw new Error('GitHub CLI (`gh`) is not installed. Install it from https://cli.github.com/')
-
-  if (!isGhLoggedIn())
-    throw new Error('GitHub CLI is not logged in. Run `gh auth login` first.')
+function isGhAuthError(result: GhCommandResult): boolean {
+  if (result.status === 4)
+    return true
+  const combined = `${result.stderr}\n${result.stdout}`.toLowerCase()
+  return (
+    combined.includes('gh auth login')
+    || combined.includes('not logged into any github hosts')
+    || combined.includes('http 401')
+    || combined.includes('bad credentials')
+    || combined.includes('authentication required')
+    || combined.includes('populate the gh_token')
+  )
 }
 
-async function getAlreadyStarredRepositories(
+function parseOwnerAndName(repository: string): { owner: string, name: string } | null {
+  const parts = repository.split('/')
+  if (parts.length !== 2 || !parts[0] || !parts[1])
+    return null
+  return { owner: parts[0], name: parts[1] }
+}
+
+function buildGraphqlStarCheckQuery(entries: Array<{ alias: string, owner: string, name: string }>): string {
+  const fields = entries.map(
+    ({ alias, owner, name }) => `${alias}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { viewerHasStarred }`,
+  )
+  return `query { ${fields.join(' ')} }`
+}
+
+async function getAlreadyStarredRepositoriesViaRest(
   repositories: string[],
-  onDiscovery?: (message: string) => void,
   signal?: AbortSignal,
-) {
-  if (repositories.length === 0)
-    return new Set<string>()
-
+): Promise<Set<string>> {
   const starredRepositories = new Set<string>()
-  onDiscovery?.(`Checking ${repositories.length} target repositories against your GitHub stars.`)
-
   await processInParallel(
     repositories,
     Math.min(repositories.length, 8),
@@ -337,6 +377,88 @@ async function getAlreadyStarredRepositories(
       throw new Error(`Unable to check star status for ${repository}. ${result.stderr || result.stdout}`.trim())
     },
   )
+  return starredRepositories
+}
+
+async function getAlreadyStarredRepositoriesViaGraphql(
+  repositories: string[],
+  signal?: AbortSignal,
+): Promise<Set<string> | null> {
+  const starredRepositories = new Set<string>()
+  const parsedEntries: Array<{ repository: string, owner: string, name: string }> = []
+  for (const repository of repositories) {
+    const parsed = parseOwnerAndName(repository)
+    if (!parsed)
+      return null
+    parsedEntries.push({ repository, ...parsed })
+  }
+
+  for (let start = 0; start < parsedEntries.length; start += graphqlStarCheckBatchSize) {
+    throwIfAborted(signal)
+    const batch = parsedEntries.slice(start, start + graphqlStarCheckBatchSize).map((entry, idx) => ({
+      ...entry,
+      alias: `r${idx}`,
+    }))
+    const query = buildGraphqlStarCheckQuery(batch)
+    const result = await executeGhCommandAsync(['api', 'graphql', '-f', `query=${query}`], signal)
+
+    if (result.status === 130 && signal?.aborted)
+      throw createAbortedError()
+
+    if (!result.stdout.trim())
+      return null
+
+    let parsed: {
+      data?: Record<string, { viewerHasStarred?: unknown } | null> | null
+      errors?: Array<{ type?: string }>
+    }
+    try {
+      parsed = JSON.parse(result.stdout)
+    }
+    catch {
+      return null
+    }
+
+    if (!parsed || typeof parsed !== 'object' || !parsed.data || typeof parsed.data !== 'object')
+      return null
+
+    const errors = Array.isArray(parsed.errors) ? parsed.errors : []
+    const hasUnexpectedError = errors.some(err => err?.type !== 'NOT_FOUND')
+    if (hasUnexpectedError || (result.status !== 0 && errors.length === 0))
+      return null
+
+    for (const entry of batch) {
+      if (!(entry.alias in parsed.data))
+        return null
+      const repoNode = parsed.data[entry.alias]
+      if (repoNode && repoNode.viewerHasStarred === true)
+        starredRepositories.add(normalizeRepositoryForCache(entry.repository))
+    }
+  }
+
+  return starredRepositories
+}
+
+function ensureGhReady() {
+  if (!isGhInstalled())
+    throw new Error('GitHub CLI (`gh`) is not installed. Install it from https://cli.github.com/')
+
+  if (!isGhLoggedIn())
+    throw new Error('GitHub CLI is not logged in. Run `gh auth login` first.')
+}
+
+async function getAlreadyStarredRepositories(
+  repositories: string[],
+  onDiscovery?: (message: string) => void,
+  signal?: AbortSignal,
+) {
+  if (repositories.length === 0)
+    return new Set<string>()
+
+  onDiscovery?.(`Checking ${repositories.length} target repositories against your GitHub stars.`)
+
+  const graphqlStarred = await getAlreadyStarredRepositoriesViaGraphql(repositories, signal)
+  const starredRepositories = graphqlStarred ?? await getAlreadyStarredRepositoriesViaRest(repositories, signal)
 
   onDiscovery?.(`Found ${starredRepositories.size} repositories already starred.`)
   return starredRepositories
@@ -385,8 +507,10 @@ function createStartRateLimiter(minDelayMs: number, maxDelayMs: number, signal?:
   }
 }
 
-function starRepositoryWithoutStatusChecks(repository: string) {
-  const starResult = executeGhCommand(['api', '-X', 'PUT', `/user/starred/${repository}`])
+async function starRepositoryWithoutStatusChecks(repository: string, signal?: AbortSignal) {
+  const starResult = await executeGhCommandAsync(['api', '-X', 'PUT', `/user/starred/${repository}`], signal)
+  if (starResult.status === 130 && signal?.aborted)
+    throw createAbortedError()
   if (starResult.status !== 0) {
     const message = starResult.stderr || starResult.stdout || `GitHub returned status ${starResult.status}`
     throw new Error(`Failed to star ${repository}: ${message.trim()}`)
@@ -443,21 +567,6 @@ export function normalizeGithubRepo(repository?: string): string {
   return `${defaultStarOwner}/${sanitized}`
 }
 
-function repositoryExists(repository: string) {
-  const result = executeGhCommand(['repo', 'view', repository, '--json', 'nameWithOwner'])
-  return result.status === 0
-}
-
-function checkIfStarred(repository: string) {
-  const result = executeGhCommand(['api', '-X', 'GET', `/user/starred/${repository}`])
-  if (result.status === 0)
-    return true
-  if (result.status === 1)
-    return false
-
-  throw new Error(`Unable to check star status for ${repository}.`)
-}
-
 export function isGhInstalled() {
   return executeGhCommand(['--version']).status === 0
 }
@@ -466,10 +575,11 @@ export function isGhLoggedIn() {
   return executeGhCommand(['auth', 'status']).status === 0
 }
 
-export function getRepoStarStatus(repositoryInput?: string): RepoStarStatus {
+export async function getRepoStarStatus(repositoryInput?: string): Promise<RepoStarStatus> {
   const repository = normalizeGithubRepo(repositoryInput)
+  const result = await executeGhCommandAsync(['repo', 'view', repository, '--json', 'viewerHasStarred'])
 
-  if (!isGhInstalled()) {
+  if (result.notInstalled) {
     return {
       repository,
       ghInstalled: false,
@@ -479,7 +589,25 @@ export function getRepoStarStatus(repositoryInput?: string): RepoStarStatus {
     }
   }
 
-  if (!isGhLoggedIn()) {
+  if (result.status === 0) {
+    try {
+      const parsed = JSON.parse(result.stdout) as { viewerHasStarred?: unknown }
+      if (typeof parsed?.viewerHasStarred === 'boolean') {
+        return {
+          repository,
+          ghInstalled: true,
+          ghLoggedIn: true,
+          repositoryExists: true,
+          starred: parsed.viewerHasStarred,
+        }
+      }
+    }
+    catch {
+      // Fall through to non-matching/error classification below
+    }
+  }
+
+  if (isGhAuthError(result)) {
     return {
       repository,
       ghInstalled: true,
@@ -489,23 +617,12 @@ export function getRepoStarStatus(repositoryInput?: string): RepoStarStatus {
     }
   }
 
-  const exists = repositoryExists(repository)
-  if (!exists) {
-    return {
-      repository,
-      ghInstalled: true,
-      ghLoggedIn: true,
-      repositoryExists: false,
-      starred: false,
-    }
-  }
-
   return {
     repository,
     ghInstalled: true,
     ghLoggedIn: true,
-    repositoryExists: true,
-    starred: checkIfStarred(repository),
+    repositoryExists: false,
+    starred: false,
   }
 }
 
@@ -567,7 +684,7 @@ export async function starAllRepositories(options: StarAllRepositoriesOptions = 
     throwIfAborted(options.signal, getCompletedResults())
 
     try {
-      const result = starRepositoryWithoutStatusChecks(repository)
+      const result = await starRepositoryWithoutStatusChecks(repository, options.signal)
       const starResult: StarAllRepositoryResult = {
         repository: result.repository,
         alreadyStarred: false,
@@ -578,6 +695,8 @@ export async function starAllRepositories(options: StarAllRepositoriesOptions = 
       results[index] = starResult
     }
     catch (error) {
+      if (error instanceof StarAllRepositoriesAbortedError || options.signal?.aborted)
+        throw createAbortedError(getCompletedResults())
       const failedResult: StarAllRepositoryResult = {
         repository,
         alreadyStarred: false,
@@ -593,10 +712,15 @@ export async function starAllRepositories(options: StarAllRepositoriesOptions = 
   return getCompletedResults()
 }
 
-export function starRepository(repositoryInput?: string): { repository: string, alreadyStarred: boolean } {
+export async function starRepository(repositoryInput?: string): Promise<{ repository: string, alreadyStarred: boolean }> {
   const repository = normalizeGithubRepo(repositoryInput)
-  ensureGhReady()
-  const status = getRepoStarStatus(repository)
+  const status = await getRepoStarStatus(repository)
+
+  if (!status.ghInstalled)
+    throw new Error('GitHub CLI (`gh`) is not installed. Install it from https://cli.github.com/')
+
+  if (!status.ghLoggedIn)
+    throw new Error('GitHub CLI is not logged in. Run `gh auth login` first.')
 
   if (!status.repositoryExists)
     throw new Error(`Cannot star ${repository}: repository is not reachable or does not exist.`)

@@ -9,60 +9,17 @@ import { requestServingAdmission } from './servingPolicyAdmission.ts'
 import { usesZoneBandwidth } from './zoneBandwidthConfig.ts'
 
 const BASE_PATH = 'files/read/attachments'
+// Characters left untouched by both encodeURIComponent and WHATWG URL.pathname.
+const UNSAFE_GATED_PATH_RE = /[^A-Za-z0-9\-_./]/
+// Standalone `.` or `..` segments trigger WHATWG URL path normalization.
+const DOT_SEGMENT_RE = /(?:^|\/)\.\.?(?:\/|$)/
 
-/** A server-configured file ingress also works for custom API-only hostnames. */
-function enforcingDownloadBase(c: Context): URL {
-  try {
-    const url = new URL(c.env?.PLUGIN_FILE_DOWNLOAD_BASE_URL ?? getEnv(c, 'PLUGIN_FILE_DOWNLOAD_BASE_URL'))
-    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash
-      || !url.pathname.endsWith('/files/read/attachments/'))
-      throw new Error('Invalid file ingress')
-    return url
-  }
-  catch {
-    throw quickError(503, 'file_delivery_unavailable', 'Update file delivery temporarily unavailable')
-  }
-}
-
-function hasDotPathSegment(key: string): boolean {
-  return key === '.'
-    || key === '..'
-    || key.startsWith('./')
-    || key.startsWith('../')
-    || key.endsWith('/.')
-    || key.endsWith('/..')
-    || key.includes('/./')
-    || key.includes('/../')
-}
-
-function isAlreadyUrlPathSafe(key: string): boolean {
-  for (let i = 0; i < key.length; i++) {
-    const code = key.charCodeAt(i)
-    // Characters left unencoded by encodeURIComponent plus '/' segment separator:
-    // A-Z, a-z, 0-9, -, ., /, _, !, ', (, ), *, ~
-    if (
-      (code >= 97 && code <= 122)
-      || (code >= 48 && code <= 57)
-      || (code >= 65 && code <= 90)
-      || code === 47
-      || code === 45
-      || code === 46
-      || code === 95
-      || code === 33
-      || code === 126
-      || (code >= 39 && code <= 42)
-    ) {
-      continue
-    }
+function isFastGatedPath(key: string): boolean {
+  if (!key || UNSAFE_GATED_PATH_RE.test(key))
     return false
-  }
+  if (key.charCodeAt(0) === 46 || key.includes('/.'))
+    return !DOT_SEGMENT_RE.test(key)
   return true
-}
-
-function encodeGatedPathSegments(key: string): string {
-  if (isAlreadyUrlPathSafe(key))
-    return key
-  return key.split('/').map(encodeURIComponent).join('/')
 }
 
 function buildGatedQuerySuffix(query: Record<string, string>, grant: string | null): string {
@@ -75,19 +32,46 @@ function buildGatedQuerySuffix(query: Record<string, string>, grant: string | nu
   return serialized ? `?${serialized}` : ''
 }
 
-function formatGatedDownloadUrl(baseHref: string, key: string, querySuffix: string): string {
-  const encodedPath = encodeGatedPathSegments(key)
-  if (hasDotPathSegment(key)) {
-    const url = new URL(baseHref)
-    url.pathname += encodedPath
-    url.search = querySuffix
-    return url.href
+/** A server-configured file ingress also works for custom API-only hostnames. */
+function enforcingDownloadBase(c: Context): URL {
+  try {
+    const url = new URL(c.env?.PLUGIN_FILE_DOWNLOAD_BASE_URL ?? getEnv(c, 'PLUGIN_FILE_DOWNLOAD_BASE_URL'))
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password
+      || url.search || url.hash || url.href.includes('?') || url.href.includes('#')
+      || !url.pathname.endsWith('/files/read/attachments/'))
+      throw new Error('Invalid file ingress')
+    return url
   }
-  return `${baseHref}${encodedPath}${querySuffix}`
+  catch {
+    throw quickError(503, 'file_delivery_unavailable', 'Update file delivery temporarily unavailable')
+  }
 }
 
-function gatedDownloadUrl(c: Context, key: string, query: Record<string, string>, grant: string | null, base = enforcingDownloadBase(c)) {
-  return formatGatedDownloadUrl(base.href, key, buildGatedQuerySuffix(query, grant))
+function gatedDownloadUrlSlow(
+  base: URL,
+  key: string,
+  query: Record<string, string>,
+  grant: string | null,
+) {
+  const url = new URL(`${base.origin}${base.pathname}`)
+  url.pathname += key.split('/').map(encodeURIComponent).join('/')
+  for (const [name, value] of Object.entries(query))
+    url.searchParams.set(name, value)
+  if (grant)
+    url.searchParams.set(SERVING_GRANT_QUERY_PARAM, grant)
+  return url.href
+}
+
+function gatedDownloadUrl(
+  c: Context,
+  key: string,
+  query: Record<string, string>,
+  grant: string | null,
+  base = enforcingDownloadBase(c),
+) {
+  if (isFastGatedPath(key))
+    return `${base.origin}${base.pathname}${key}${buildGatedQuerySuffix(query, grant)}`
+  return gatedDownloadUrlSlow(base, key, query, grant)
 }
 
 const grants = new WeakMap<Request, Promise<string | null>>()
@@ -158,42 +142,42 @@ export function getManifestUrl(c: Context, versionId: number, manifest: { file_n
   const includeDeviceId = !usesZoneBandwidth(c)
   try {
     const signKey = versionId
-    let gatedBaseHref = ''
-    let gatedQuerySuffix = ''
-    let standardPrefix = ''
-    let standardQuerySuffix = ''
+    let basePrefix: string
+    let querySuffix: string
+    let gatedQuery: Record<string, string> | null = null
 
     if (gatedBase) {
-      gatedBaseHref = gatedBase.href
-      const params = new URLSearchParams()
-      params.set('key', String(signKey))
-      if (includeDeviceId)
-        params.set('device_id', deviceId)
-      if (grant)
-        params.set(SERVING_GRANT_QUERY_PARAM, grant)
-      gatedQuerySuffix = `?${params.toString()}`
+      basePrefix = `${gatedBase.origin}${gatedBase.pathname}`
+      gatedQuery = includeDeviceId
+        ? { key: String(signKey), device_id: deviceId }
+        : { key: String(signKey) }
+      querySuffix = buildGatedQuerySuffix(gatedQuery, grant)
     }
     else {
       const url = new URL(c.req.url)
-      standardPrefix = `${url.protocol}//${url.host}/${BASE_PATH}/`
-      standardQuerySuffix = includeDeviceId
+      basePrefix = `${url.protocol}//${url.host}/${BASE_PATH}/`
+      querySuffix = includeDeviceId
         ? `?key=${signKey}&device_id=${deviceId}`
         : `?key=${signKey}`
     }
 
     const entries: ManifestEntry[] = []
     for (let i = 0; i < manifest.length; i++) {
-      const entry = manifest[i]
+      const entry = manifest[i]!
       const s3Path = entry.s3_path
       if (!s3Path)
         continue
 
+      const downloadUrl = gatedBase
+        ? (isFastGatedPath(s3Path)
+            ? `${basePrefix}${s3Path}${querySuffix}`
+            : gatedDownloadUrlSlow(gatedBase, s3Path, gatedQuery!, grant))
+        : `${basePrefix}${s3Path}${querySuffix}`
+
       entries.push({
         file_name: normalizeLegacyEncodedManifestFileName(entry.file_name, s3Path),
         file_hash: entry.file_hash as string | null,
-        download_url: gatedBase
-          ? formatGatedDownloadUrl(gatedBaseHref, s3Path, gatedQuerySuffix)
-          : `${standardPrefix}${s3Path}${standardQuerySuffix}`,
+        download_url: downloadUrl,
       })
     }
     return entries

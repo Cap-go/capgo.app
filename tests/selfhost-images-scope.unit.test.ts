@@ -20,11 +20,13 @@ const REPRESENTATIVE_FILES = [
   'scripts/cloudflare.ts',
   'scripts/lib/cloudflare-config.ts',
   'cloudflare_workers/api/index.ts',
+  'cloudflare_workers/api/assets/invoice/NotoSansCJKsc-Regular-subset.otf',
   'cloudflare_workers/files/index.ts',
   'cloudflare_workers/plugin/selfhost.ts',
   'backend/functions/_backend/public/app/get.ts',
   'backend/functions/_backend/plugin_runtime/utils/update.ts',
   'backend/functions/shared/plugin_stats_fallbacks.ts',
+  'cli/src/ai/sse.ts',
   'cli/src/mcp/skill-catalog.ts',
   'messages/en.json',
   'messages/en.context.json',
@@ -49,13 +51,15 @@ const REPRESENTATIVE_FILES = [
 ]
 
 function globToRegExp(glob: string): RegExp {
-  const pattern = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*')
+  const pattern = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*?/g, stars => stars === '**' ? '.*' : '[^/]*')
   return new RegExp(`^${pattern}$`)
 }
 
 describe('self-host images scope', () => {
   it('picks only the images a pull request can affect', () => {
     expect(keys(['backend/functions/_backend/public/app/get.ts'])).toEqual(['workers'])
+    expect(keys(['cli/src/ai/sse.ts'])).toEqual(['workers'])
+    expect(keys(['cli/src/ai/analyze.ts'])).toEqual([])
     expect(keys(['cloudflare_workers/plugin/index.ts'])).toEqual(['workers'])
     expect(keys(['selfhost/capgo-setup/Dockerfile'])).toEqual(['setup'])
     expect(keys(['cloudflare_workers/gotrue/cloudflare.config.ts'])).toEqual(['setup'])
@@ -66,6 +70,9 @@ describe('self-host images scope', () => {
     expect(keys(['src/pages/index.vue'])).toEqual(['proxy'])
     expect(keys(['messages/en.json', 'messages/en.context.json'])).toEqual(['proxy'])
     expect(keys(['backend/functions/_backend/utils/appOnboarding.ts'])).toEqual(['proxy', 'workers'])
+    // The proxy image serves the invoice font itself; the api Worker serves it on Cloud.
+    expect(keys(['cloudflare_workers/api/assets/invoice/NotoSansCJKsc-Regular-subset.otf'])).toEqual(['proxy', 'workers'])
+    expect(keys(['cloudflare_workers/api/index.ts'])).toEqual(['workers'])
     expect(keys(['README.md', 'docs/selfhost-workers.md'])).toEqual([])
     expect(keys([])).toEqual([])
   })

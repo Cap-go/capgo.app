@@ -5,8 +5,8 @@ import { downloadInvoicePdf } from '../src/services/invoicePdf'
 import { buildInvoiceDocument } from '../backend/functions/_backend/utils/invoice_document'
 import { exampleAccount, exampleInvoice, exampleLines } from './fixtures/invoices/example'
 
-const mocks = vi.hoisted(() => ({ stream: vi.fn(), save: vi.fn() }))
-vi.mock('pdfmake/build/pdfmake', () => ({ default: { createPdf: () => ({ getStream: mocks.stream }) } }))
+const mocks = vi.hoisted(() => ({ createPdf: vi.fn(), stream: vi.fn(), save: vi.fn() }))
+vi.mock('pdfmake/build/pdfmake', () => ({ default: { createPdf: mocks.createPdf } }))
 vi.mock('../src/utils/downloadBlob', () => ({ downloadBlob: mocks.save }))
 const invoice = buildInvoiceDocument(exampleInvoice, exampleAccount, exampleLines, [], new Map())
 const fetchMock = vi.fn()
@@ -17,6 +17,7 @@ beforeEach(() => {
   fetchMock.mockImplementation(async () => new Response(new Uint8Array([1, 2, 3])))
   vi.stubGlobal('fetch', fetchMock)
   stream = Object.assign(new EventEmitter(), { end: vi.fn(), destroy: vi.fn() })
+  mocks.createPdf.mockReturnValue({ getStream: mocks.stream })
   mocks.stream.mockReturnValue(stream)
 })
 afterEach(() => {
@@ -26,6 +27,42 @@ afterEach(() => {
 })
 
 describe('invoice download lifecycle', () => {
+  it.each([true, false])('passes standard padded Base64 to pdfmake (native encoder available: %s)', async (native) => {
+    const assets: Record<string, number[]> = {
+      '/invoice/Inter-Regular.ttf': [255],
+      '/invoice/Inter-Medium.ttf': [251, 255],
+      '/invoice/Inter-SemiBold.ttf': [0, 128, 255],
+      '/invoice/capgo.png': [255, 254, 253, 252],
+    }
+    fetchMock.mockImplementation(async (url: URL) => new Response(new Uint8Array(assets[url.pathname])))
+    stream.end.mockImplementation(() => stream.emit('end'))
+    const original = Object.getOwnPropertyDescriptor(Uint8Array.prototype, 'toBase64')
+    const fallback = vi.spyOn(globalThis, 'btoa')
+    const toBase64 = vi.fn(function (this: Uint8Array) {
+      return Buffer.from(this).toString('base64')
+    })
+    try {
+      if (native)
+        Object.defineProperty(Uint8Array.prototype, 'toBase64', { configurable: true, value: toBase64 })
+      else
+        Reflect.deleteProperty(Uint8Array.prototype, 'toBase64')
+      await downloadInvoicePdf(invoice, 'org_example')
+      expect(toBase64).toHaveBeenCalledTimes(native ? 4 : 0)
+      expect(fallback).toHaveBeenCalledTimes(native ? 0 : 4)
+      expect(mocks.createPdf.mock.calls[0][3]).toEqual({
+        'Inter-Regular.ttf': '/w==',
+        'Inter-Medium.ttf': '+/8=',
+        'Inter-SemiBold.ttf': 'AID/',
+        'capgo.png': '//79/A==',
+      })
+    }
+    finally {
+      if (original)
+        Object.defineProperty(Uint8Array.prototype, 'toBase64', original)
+      else
+        Reflect.deleteProperty(Uint8Array.prototype, 'toBase64')
+    }
+  })
   it('downloads completed PDF bytes with the issued invoice number', async () => {
     vi.useFakeTimers()
     stream.end.mockImplementation(() => { stream.emit('data', new Uint8Array([37, 80, 68, 70])); stream.emit('end') })

@@ -114,6 +114,7 @@ function createQueryChain(resolver: (filters: Record<string, unknown>) => Promis
     },
     not: () => chain,
     order: () => chain,
+    abortSignal: () => chain,
     range: () => resolver(filters),
     single: () => resolver(filters),
     maybeSingle: () => resolver(filters),

@@ -117,12 +117,23 @@ function collectDotfileDeltaStorageCandidateKeys(s3Path: string): string[] {
   return candidates
 }
 
+function mayHaveStorageAliases(s3Path: string): boolean {
+  // A leading dot can only follow the hash separator or a slash. Keep all percent escapes on the legacy path.
+  return s3Path.includes('%') || s3Path.includes('_.') || s3Path.includes('/.')
+}
+
 /** Dotfile delta variants only (raw, legacy decode, WAF-safe encode). Attachment `/files/read` existence checks only. */
 export function getDotfileDeltaStorageCandidateKeys(s3Path: string): string[] {
+  if (!mayHaveStorageAliases(s3Path))
+    return [s3Path]
+
   return [...new Set(collectDotfileDeltaStorageCandidateKeys(s3Path))]
 }
 
 export function getManifestStorageCandidateKeys(s3Path: string): string[] {
+  if (!mayHaveStorageAliases(s3Path))
+    return [s3Path]
+
   const candidates = collectDotfileDeltaStorageCandidateKeys(s3Path)
 
   if (PERCENT_ENCODED_OCTET_RE.test(s3Path)) {

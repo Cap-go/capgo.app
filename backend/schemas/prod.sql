@@ -13423,7 +13423,9 @@ BEGIN
       SELECT av.created_at
       FROM public.app_versions av
       WHERE av.app_id = a.app_id AND av.name = a.last_version AND av.deleted = false
-        AND av.app_id = ANY (COALESCE((SELECT public.app_versions_readable_app_ids()), ARRAY[]::character varying[]))
+        -- Hash bundle access once, outside the per-app version index scan.
+        -- The scalar SELECT keeps the helper in an InitPlan even with a custom plan.
+        AND a.app_id IN (SELECT pg_catalog.unnest((SELECT public.app_versions_readable_app_ids())))
       ORDER BY av.created_at DESC
       LIMIT 1
     ) lv ON a.last_version IS NOT NULL
@@ -24686,6 +24688,23 @@ $$;
 ALTER FUNCTION "public"."record_email_otp_verified"("p_user_id" "uuid") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."record_trial_build_success"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  UPDATE public.build_trial_attempts
+  SET succeeded = true, updated_at = now()
+  WHERE app_id = NEW.app_id AND platform = NEW.platform
+    AND NOT succeeded;
+  RETURN NULL;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."record_trial_build_success"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."refresh_app_rollout_channel_count"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -27576,13 +27595,15 @@ COMMENT ON FUNCTION "public"."soft_delete_versions_for_long_canceled_orgs"("p_ba
 
 
 CREATE OR REPLACE FUNCTION "public"."strip_html"("input" "text") RETURNS "text"
-    LANGUAGE "sql" IMMUTABLE
+    LANGUAGE "plpgsql" IMMUTABLE
     SET "search_path" TO ''
     AS $$
-  SELECT CASE
-    WHEN input IS NULL THEN NULL
-    ELSE btrim(regexp_replace(input, '<[^>]*>', '', 'g'))
-  END;
+BEGIN
+  IF strpos(input, '<') > 0 THEN
+    RETURN btrim(regexp_replace(input, '<[^>]*>', '', 'g'));
+  END IF;
+  RETURN btrim(input);
+END;
 $$;
 
 
@@ -28868,6 +28889,15 @@ BEGIN
   -- the final org event or its child resource events with no surviving recipient.
   IF pg_catalog.current_setting('capgo.deleting_org_id', true) = NEW.org_id::text
     OR (NEW.table_name = 'orgs' AND NEW.operation = 'DELETE') THEN
+    RETURN NEW;
+  END IF;
+  -- Nobody to notify: skip the message.
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.webhooks AS webhook
+    WHERE webhook.org_id = NEW.org_id
+      AND webhook.enabled = true
+  ) THEN
     RETURN NEW;
   END IF;
   -- Queue the audit log event for webhook dispatch
@@ -32159,6 +32189,7 @@ CREATE TABLE IF NOT EXISTS "public"."build_requests" (
     "xcode_version" "text",
     "uses_stored_credentials" boolean DEFAULT false NOT NULL,
     "queue_priority" integer,
+    "is_trial" boolean DEFAULT false NOT NULL,
     CONSTRAINT "build_requests_ios_dependency_manager_check" CHECK ((("ios_dependency_manager" IS NULL) OR ("ios_dependency_manager" = ANY (ARRAY['cocoapods'::"text", 'spm'::"text"])))),
     CONSTRAINT "build_requests_platform_check" CHECK ((("platform")::"text" = ANY (ARRAY[('ios'::character varying)::"text", ('android'::character varying)::"text"]))),
     CONSTRAINT "build_requests_run_interval_check" CHECK ((("started_at" IS NULL) OR ("completed_at" IS NULL) OR ("completed_at" >= "started_at")))
@@ -32193,6 +32224,30 @@ COMMENT ON COLUMN "public"."build_requests"."xcode_version" IS 'Xcode version of
 
 
 COMMENT ON COLUMN "public"."build_requests"."queue_priority" IS 'Plan base queue priority captured when the build job was created. Used for support and status APIs; the builder stores its own copy on the job.';
+
+
+
+COMMENT ON COLUMN "public"."build_requests"."is_trial" IS 'Trial build: requested without signing credentials, not billed. Set by the backend only.';
+
+
+
+CREATE TABLE IF NOT EXISTS "public"."build_trial_attempts" (
+    "owner_org" "uuid" NOT NULL,
+    "app_id" character varying NOT NULL,
+    "platform" character varying NOT NULL,
+    "user_id" "uuid" NOT NULL,
+    "attempts" integer DEFAULT 0 NOT NULL,
+    "succeeded" boolean DEFAULT false NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    CONSTRAINT "build_trial_attempts_platform_check" CHECK ((("platform")::"text" = ANY ((ARRAY['ios'::character varying, 'android'::character varying])::"text"[])))
+);
+
+
+ALTER TABLE "public"."build_trial_attempts" OWNER TO "postgres";
+
+
+COMMENT ON TABLE "public"."build_trial_attempts" IS 'Trial build attempts per org, app, platform and user. Written by the backend only; survives app and org deletion.';
 
 
 
@@ -35472,6 +35527,11 @@ ALTER TABLE ONLY "public"."build_requests"
 
 
 
+ALTER TABLE ONLY "public"."build_trial_attempts"
+    ADD CONSTRAINT "build_trial_attempts_pkey" PRIMARY KEY ("owner_org", "app_id", "platform", "user_id");
+
+
+
 ALTER TABLE ONLY "public"."cancel_attempts"
     ADD CONSTRAINT "cancel_attempts_pkey" PRIMARY KEY ("id");
 
@@ -36519,6 +36579,18 @@ CREATE INDEX "build_ios_devices_owner_org_idx" ON "public"."build_ios_devices" U
 
 
 
+CREATE UNIQUE INDEX "build_requests_one_live_trial" ON "public"."build_requests" USING "btree" ("app_id", "platform") WHERE ("is_trial" AND (("status")::"text" <> ALL ((ARRAY['failed'::character varying, 'expired'::character varying, 'cancelled'::character varying, 'canceled'::character varying])::"text"[])));
+
+
+
+CREATE INDEX "build_trial_attempts_app_idx" ON "public"."build_trial_attempts" USING "btree" ("app_id", "platform");
+
+
+
+CREATE INDEX "build_trial_attempts_user_idx" ON "public"."build_trial_attempts" USING "btree" ("user_id");
+
+
+
 CREATE INDEX "cancel_attempts_created_at_idx" ON "public"."cancel_attempts" USING "btree" ("created_at");
 
 
@@ -36732,6 +36804,10 @@ CREATE INDEX "idx_app_versions_owner_org_not_deleted" ON "public"."app_versions"
 
 
 CREATE INDEX "idx_app_versions_retention_cleanup" ON "public"."app_versions" USING "btree" ("deleted", "created_at", "app_id") WHERE ("deleted" = false);
+
+
+
+CREATE INDEX "idx_app_versions_unfinished_upload" ON "public"."app_versions" USING "btree" ("app_id") WHERE (("storage_provider" = 'r2-direct'::"text") AND ("deleted" = false));
 
 
 
@@ -38104,6 +38180,10 @@ CREATE OR REPLACE TRIGGER "record_deployment_history_trigger" AFTER UPDATE OF "v
 
 
 
+CREATE OR REPLACE TRIGGER "record_trial_build_success" AFTER UPDATE OF "status" ON "public"."build_requests" FOR EACH ROW WHEN (("new"."is_trial" AND (("new"."status")::"text" = ANY ((ARRAY['succeeded'::character varying, 'released'::character varying, 'completed'::character varying])::"text"[])))) EXECUTE FUNCTION "public"."record_trial_build_success"();
+
+
+
 CREATE OR REPLACE TRIGGER "refresh_app_rollout_channel_count" AFTER INSERT OR DELETE OR UPDATE OF "app_id", "version", "rollout_enabled", "rollout_version", "rollout_percentage_bps", "rollout_paused_at" ON "public"."channels" FOR EACH ROW EXECUTE FUNCTION "public"."refresh_app_rollout_channel_count"();
 
 
@@ -39427,6 +39507,10 @@ CREATE POLICY "Deny all direct access" ON "public"."build_ios_devices" AS RESTRI
 
 
 
+CREATE POLICY "Deny all direct access" ON "public"."build_trial_attempts" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
 CREATE POLICY "Deny all direct access" ON "public"."cancel_attempts" AS RESTRICTIVE USING (false) WITH CHECK (false);
 
 
@@ -39906,6 +39990,9 @@ ALTER TABLE "public"."build_logs" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."build_requests" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."build_trial_attempts" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."cancel_attempts" ENABLE ROW LEVEL SECURITY;
@@ -43543,6 +43630,11 @@ GRANT ALL ON FUNCTION "public"."record_email_otp_verified"("p_user_id" "uuid") T
 
 
 
+REVOKE ALL ON FUNCTION "public"."record_trial_build_success"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."record_trial_build_success"() TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "public"."refresh_app_rollout_channel_count"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."refresh_app_rollout_channel_count"() TO "service_role";
 
@@ -44377,6 +44469,11 @@ GRANT ALL ON TABLE "public"."build_requests" TO "anon";
 GRANT ALL ON TABLE "public"."build_requests" TO "authenticated";
 GRANT ALL ON TABLE "public"."build_requests" TO "service_role";
 GRANT SELECT ON TABLE "public"."build_requests" TO "agent_ro";
+
+
+
+GRANT ALL ON TABLE "public"."build_trial_attempts" TO "service_role";
+GRANT SELECT ON TABLE "public"."build_trial_attempts" TO "agent_ro";
 
 
 

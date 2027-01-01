@@ -13,8 +13,8 @@
 // resolved: an ABSENT scalar means "unknown/inherited", which callers treat as
 // "skip". Every function is pure and returns null/[]/{} on malformed input.
 
-import type { PbxTarget } from '../pbxproj-parser'
-import { findSignableTargets } from '../pbxproj-parser'
+import type { ParsedPbxproj, PbxTarget } from '../pbxproj-parser'
+import { getParsedPbxproj } from '../pbxproj-parser'
 
 const APPLICATION_PRODUCT_TYPE = 'com.apple.product-type.application'
 
@@ -29,78 +29,263 @@ export interface TargetConfigs {
   configs: { name: string, settings: Record<string, string> }[]
 }
 
-function escapeRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+interface ParsedPbxSettings {
+  configs: BuildConfig[]
+  releasePreferredSettings: Map<string, string>
+  targetConfigs: TargetConfigs[]
+  minIosDeploymentTarget: number | null
+}
+
+const parsedSettingsCache = new WeakMap<ParsedPbxproj, ParsedPbxSettings>()
+
+function isSpace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12
+}
+
+/** Strip leading whitespace and `/* ... *\/` or `// ...` comments from a setting entry. */
+function stripLeadingComments(raw: string): string {
+  let entry = raw.trim()
+  while (entry) {
+    if (entry.startsWith('/*')) {
+      const end = entry.indexOf('*/', 2)
+      if (end === -1)
+        return ''
+      entry = entry.slice(end + 2).trimStart()
+    }
+    else if (entry.startsWith('//')) {
+      const eol = entry.indexOf('\n', 2)
+      if (eol === -1)
+        return ''
+      entry = entry.slice(eol + 1).trimStart()
+    }
+    else {
+      break
+    }
+  }
+  return entry
+}
+
+/** Strip any trailing `/* ... *\/` or `// ...` comment outside double-quoted strings. */
+function stripTrailingComment(value: string): string {
+  if (!value.includes('/*') && !value.includes('//'))
+    return value
+  let inQuote = false
+  let escaped = false
+  for (let i = 0; i < value.length; i++) {
+    const ch = value.charCodeAt(i)
+    if (inQuote) {
+      if (escaped)
+        escaped = false
+      else if (ch === 92 /* '\\' */)
+        escaped = true
+      else if (ch === 34 /* '"' */)
+        inQuote = false
+      continue
+    }
+    if (ch === 34 /* '"' */) {
+      inQuote = true
+    }
+    else if (ch === 47 /* '/' */ && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1)
+      if (next === 42 /* '*' */ || (next === 47 /* '/' */ && (i === 0 || isSpace(value.charCodeAt(i - 1)))))
+        return value.slice(0, i).trimEnd()
+    }
+  }
+  return value
 }
 
 /**
- * Pull the inner text of a single `buildSettings = { ... }` dict (one nested
- * level). The outer block's name line lives outside this, captured separately.
+ * Parse top-level `KEY = "?VALUE"?;` scalar pairs from a `buildSettings` body
+ * (supporting both multi-line and single-line `{ A = 1; B = 2; }` forms);
+ * skip array/paren/nested-dict values.
  */
-function buildSettingsBlock(configBlock: string): string {
-  const m = configBlock.match(/buildSettings\s*=\s*\{([\s\S]*?)\n\s*\};/)
-  return m?.[1] ?? ''
-}
-
-/** Parse single-line `KEY = "?VALUE"?;` scalar pairs; skip array/paren values. */
 function parseScalarSettings(settingsText: string): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const line of settingsText.split('\n')) {
-    const m = line.match(/^\s*([A-Z0-9_]+(?:\[[^\]]*\])?)\s*=\s*(.+?);\s*$/i)
+  if (!settingsText)
+    return out
+
+  const len = settingsText.length
+  let braceDepth = 0
+  let parenDepth = 0
+  let inQuote = false
+  let escaped = false
+  let entryStart = 0
+
+  const recordEntry = (rawEntry: string): void => {
+    const entry = stripLeadingComments(rawEntry)
+    if (!entry)
+      return
+    const m = entry.match(/^([A-Z0-9_]+(?:\[[^\]]*\])?)\s*=\s*([\s\S]+)$/i)
     if (!m)
-      continue
+      return
     const key = m[1]
-    let value = m[2].trim()
-    // Skip array-valued settings — `( ... )` opens a multi-line list whose
-    // closing paren is not on this line; never treat it as a scalar.
-    if (value.startsWith('('))
-      continue
+    let value = stripTrailingComment(m[2].trim())
+    // Skip array-valued (`( ... )`) and dict-valued (`{ ... }`) settings —
+    // never treat a collection as a scalar.
+    if (!value || value.startsWith('(') || value.startsWith('{'))
+      return
     // Strip a single pair of surrounding double quotes.
-    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"'))
+    const isQuoted = value.length >= 2 && value.startsWith('"') && value.endsWith('"')
+    if (isQuoted)
       value = value.slice(1, -1)
+    else if (value.includes('\n'))
+      return
     out[key] = value
   }
-  return out
-}
 
-/** Each XCBuildConfiguration block's id, name, and scalar settings dict. */
-function eachConfigBlock(pbxContent: string): { id: string, name: string, settings: Record<string, string> }[] {
-  if (!pbxContent)
-    return []
-  const blockRe = /(\w+)\s*\/\*[^*]*\*\/\s*=\s*\{[^{}]*isa\s*=\s*XCBuildConfiguration;(?:[^{}]*\{[^}]*\})*[^}]*\}/g
-  const out: { id: string, name: string, settings: Record<string, string> }[] = []
-  for (const m of pbxContent.matchAll(blockRe)) {
-    const block = m[0]
-    const id = m[1]
-    const nameMatch = block.match(/\bname\s*=\s*("[^"]*"|[^;\s]+)\s*;/)
-    const name = nameMatch ? nameMatch[1].replace(/^"|"$/g, '') : ''
-    out.push({ id, name, settings: parseScalarSettings(buildSettingsBlock(block)) })
+  for (let i = 0; i < len; i++) {
+    const ch = settingsText.charCodeAt(i)
+    if (inQuote) {
+      if (escaped) {
+        escaped = false
+      }
+      else if (ch === 92 /* '\\' */) {
+        escaped = true
+      }
+      else if (ch === 34 /* '"' */) {
+        inQuote = false
+      }
+      else if (ch === 10 /* '\n' */ && braceDepth === 0 && parenDepth === 0) {
+        // Recover at EOL from an unterminated quote so subsequent settings parse cleanly.
+        inQuote = false
+        escaped = false
+        entryStart = i + 1
+      }
+      continue
+    }
+
+    if (ch === 10 /* '\n' */ && braceDepth === 0 && parenDepth === 0) {
+      // Top-level scalar settings terminate with `;`; a bare line break means
+      // the previous line was incomplete/missing `;`, so resync here instead of
+      // merging two lines into one corrupt value.
+      entryStart = i + 1
+      continue
+    }
+
+    if (ch === 47 /* '/' */ && i + 1 < len) {
+      const next = settingsText.charCodeAt(i + 1)
+      if (next === 42 /* '*' */) {
+        const end = settingsText.indexOf('*/', i + 2)
+        if (end === -1)
+          break
+        i = end + 1
+        continue
+      }
+      if (next === 47 /* '/' */ && (i === 0 || isSpace(settingsText.charCodeAt(i - 1)) || settingsText.charCodeAt(i - 1) === 59 /* ';' */)) {
+        const eol = settingsText.indexOf('\n', i + 2)
+        if (eol === -1)
+          break
+        if (braceDepth === 0 && parenDepth === 0)
+          entryStart = eol + 1
+        i = eol
+        continue
+      }
+    }
+
+    if (ch === 34 /* '"' */) {
+      inQuote = true
+    }
+    else if (ch === 123 /* '{' */) {
+      braceDepth++
+    }
+    else if (ch === 125 /* '}' */) {
+      if (braceDepth > 0)
+        braceDepth--
+    }
+    else if (ch === 40 /* '(' */) {
+      parenDepth++
+    }
+    else if (ch === 41 /* ')' */) {
+      if (parenDepth > 0)
+        parenDepth--
+    }
+    else if (ch === 59 /* ';' */ && braceDepth === 0 && parenDepth === 0) {
+      recordEntry(settingsText.slice(entryStart, i))
+      entryStart = i + 1
+    }
   }
+
   return out
 }
 
-/** IDs of the configs referenced by the PBXProject's buildConfigurationList. */
-function projectLevelConfigIds(pbxContent: string): Set<string> {
-  // The PBXProject block nests `attributes = { TargetAttributes = { ... } }`,
-  // so a generic non-greedy block capture would stop early. Anchor on the
-  // `isa = PBXProject;` marker and read the first buildConfigurationList that
-  // follows it (the project-level one).
-  const listId = pbxContent.match(/isa\s*=\s*PBXProject;[\s\S]*?buildConfigurationList\s*=\s*(\w+)/)?.[1]
-  if (!listId)
-    return new Set()
-  return configListIds(pbxContent, listId)
-}
+function getParsedSettings(pbxContent: string): ParsedPbxSettings {
+  const parsed = getParsedPbxproj(pbxContent)
+  const cached = parsedSettingsCache.get(parsed)
+  if (cached)
+    return cached
 
-/** The build-config IDs listed inside a named XCConfigurationList block. */
-function configListIds(pbxContent: string, listId: string): Set<string> {
-  const listRe = new RegExp(`${escapeRegex(listId)}\\s*\\/\\*[^*]*\\*\\/\\s*=\\s*\\{[^}]*isa\\s*=\\s*XCConfigurationList;[^}]*\\}`)
-  const listBlock = pbxContent.match(listRe)?.[0]
-  if (!listBlock)
-    return new Set()
-  const section = listBlock.match(/buildConfigurations\s*=\s*\(([^)]*)\)/)
-  if (!section)
-    return new Set()
-  return new Set(Array.from(section[1].matchAll(/(\w+)/g), m => m[1]))
+  const projectIds = new Set(
+    parsed.projectConfigListId ? (parsed.configLists.get(parsed.projectConfigListId) ?? []) : [],
+  )
+
+  const configs: BuildConfig[] = []
+  const settingsById = new Map<string, { name: string, settings: Record<string, string> }>()
+  const releaseSeen = new Set<string>()
+  const releasePreferredSettings = new Map<string, string>()
+
+  for (const cfg of parsed.buildConfigs) {
+    const settings = parseScalarSettings(cfg.buildSettingsText)
+    configs.push({
+      name: cfg.name,
+      settings,
+      isProjectLevel: projectIds.has(cfg.id),
+    })
+    if (!settingsById.has(cfg.id))
+      settingsById.set(cfg.id, { name: cfg.name, settings })
+
+    const isRelease = cfg.name === 'Release'
+    for (const [k, v] of Object.entries(settings)) {
+      if (isRelease) {
+        if (!releaseSeen.has(k)) {
+          releaseSeen.add(k)
+          releasePreferredSettings.set(k, v)
+        }
+      }
+      else if (!releasePreferredSettings.has(k)) {
+        releasePreferredSettings.set(k, v)
+      }
+    }
+  }
+
+  const targetConfigs: TargetConfigs[] = parsed.signableTargets.map(({ target, configListId }) => {
+    const ids = new Set(parsed.configLists.get(configListId) ?? [])
+    const targetConfigList: { name: string, settings: Record<string, string> }[] = []
+    for (const id of ids) {
+      const cfg = settingsById.get(id)
+      if (cfg)
+        targetConfigList.push(cfg)
+    }
+    return { target, configs: targetConfigList }
+  })
+
+  const deploymentTargets: number[] = []
+  const addDeploymentTarget = (raw: string | undefined): void => {
+    if (raw === undefined)
+      return
+    const value = Number.parseFloat(raw)
+    if (!Number.isNaN(value))
+      deploymentTargets.push(value)
+  }
+  for (const config of configs) {
+    if (config.isProjectLevel)
+      addDeploymentTarget(config.settings.IPHONEOS_DEPLOYMENT_TARGET)
+  }
+  for (const { target, configs: tConfigs } of targetConfigs) {
+    if (target.productType !== APPLICATION_PRODUCT_TYPE)
+      continue
+    for (const config of tConfigs)
+      addDeploymentTarget(config.settings.IPHONEOS_DEPLOYMENT_TARGET)
+  }
+  const minIosDeploymentTarget = deploymentTargets.length > 0 ? Math.min(...deploymentTargets) : null
+
+  const result: ParsedPbxSettings = {
+    configs,
+    releasePreferredSettings,
+    targetConfigs,
+    minIosDeploymentTarget,
+  }
+  parsedSettingsCache.set(parsed, result)
+  return result
 }
 
 /**
@@ -108,11 +293,12 @@ function configListIds(pbxContent: string, listId: string): Set<string> {
  * the configs referenced by the PBXProject configuration list.
  */
 export function readBuildConfigs(pbxContent: string): BuildConfig[] {
-  const projectIds = projectLevelConfigIds(pbxContent)
-  return eachConfigBlock(pbxContent).map(c => ({
+  if (!pbxContent)
+    return []
+  return getParsedSettings(pbxContent).configs.map(c => ({
     name: c.name,
-    settings: c.settings,
-    isProjectLevel: projectIds.has(c.id),
+    settings: { ...c.settings },
+    isProjectLevel: c.isProjectLevel,
   }))
 }
 
@@ -122,17 +308,9 @@ export function readBuildConfigs(pbxContent: string): BuildConfig[] {
  * that carries it (fallback), else null. SCALAR keys only.
  */
 export function readBuildSetting(pbxContent: string, name: string): string | null {
-  let fallback: string | null = null
-  for (const c of eachConfigBlock(pbxContent)) {
-    const v = c.settings[name]
-    if (v === undefined)
-      continue
-    if (c.name === 'Release')
-      return v
-    if (fallback === null)
-      fallback = v
-  }
-  return fallback
+  if (!pbxContent)
+    return null
+  return getParsedSettings(pbxContent).releasePreferredSettings.get(name) ?? null
 }
 
 /**
@@ -153,62 +331,20 @@ export function resolvePlistValue(rawValue: string, pbxContent: string): string 
 
 /**
  * Per signable target, the full scalar settings dict of each of its configs.
- * Reuses findSignableTargets for the target identity and re-walks the native
- * target blocks to associate each target name with its configuration list.
+ * Reuses the parsed pbxproj index for both target identity and configuration lists.
  */
 export function readTargetConfigs(pbxContent: string): TargetConfigs[] {
   if (!pbxContent)
     return []
-  const targets = findSignableTargets(pbxContent)
-  if (targets.length === 0)
-    return []
-
-  // name -> configurationList id, from the PBXNativeTarget blocks.
-  const targetConfigListByName = new Map<string, string>()
-  const targetRe = /\w+\s*\/\*[^*]*\*\/\s*=\s*\{[^}]*isa\s*=\s*PBXNativeTarget;[^}]*\}/g
-  for (const tm of pbxContent.matchAll(targetRe)) {
-    const block = tm[0]
-    const nameMatch = block.match(/\bname\s*=\s*("[^"]*"|[^;\s]+)\s*;/)
-    const listMatch = block.match(/buildConfigurationList\s*=\s*(\w+)/)
-    if (!nameMatch || !listMatch)
-      continue
-    targetConfigListByName.set(nameMatch[1].replace(/^"|"$/g, ''), listMatch[1])
-  }
-
-  const allBlocks = eachConfigBlock(pbxContent)
-  const blockById = new Map(allBlocks.map(b => [b.id, b]))
-
-  return targets.map((target) => {
-    const listId = targetConfigListByName.get(target.name)
-    const ids = listId ? configListIds(pbxContent, listId) : new Set<string>()
-    const configs = Array.from(ids)
-      .map(id => blockById.get(id))
-      .filter((b): b is NonNullable<typeof b> => b !== undefined)
-      .map(b => ({ name: b.name, settings: b.settings }))
-    return { target, configs }
-  })
+  return getParsedSettings(pbxContent).targetConfigs.map(({ target, configs }) => ({
+    target: { ...target },
+    configs: configs.map(c => ({ name: c.name, settings: { ...c.settings } })),
+  }))
 }
 
 /** Lowest explicit iOS deployment target across linked project and application configs. */
 export function readMinimumIosDeploymentTarget(pbxContent: string): number | null {
-  const values: number[] = []
-  const add = (raw: string | undefined): void => {
-    if (raw === undefined)
-      return
-    const value = Number.parseFloat(raw)
-    if (!Number.isNaN(value))
-      values.push(value)
-  }
-
-  for (const config of readBuildConfigs(pbxContent)) {
-    if (config.isProjectLevel)
-      add(config.settings.IPHONEOS_DEPLOYMENT_TARGET)
-  }
-  for (const { target, configs } of readTargetConfigs(pbxContent)) {
-    if (target.productType !== APPLICATION_PRODUCT_TYPE)
-      continue
-    for (const config of configs)
-      add(config.settings.IPHONEOS_DEPLOYMENT_TARGET)
-  }
-  return values.length > 0 ? Math.min(...values) : null
+  if (!pbxContent)
+    return null
+  return getParsedSettings(pbxContent).minIosDeploymentTarget
 }

@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import process from 'node:process'
-import { createCapgoClient, getCapgoCliHttpStatus, resolveUserIdFromApiKey, sendEvent } from '../utils'
+import { trackLogin } from '../analytics/track'
+import { createCapgoClient, getCapgoCliHttpStatus, resolveUserIdFromApiKey } from '../utils'
 import { appendToSafeFile, writeFileAtomic } from '../utils/safeWrites'
 
 /**
@@ -117,11 +118,7 @@ export async function validateAndSaveKey(apikey: string, options: SaveKeyOptions
     await writeFileAtomic(globalKeyPath(), `${apikey}\n`, { mode: 0o600 })
   }
 
-  await sendEvent(apikey, {
-    channel: 'user-login',
-    event: 'User CLI login',
-    tracking_version: 2,
-  }).catch(() => {})
+  trackLogin(apikey, client.apiHost)
 
   return { userId }
 }

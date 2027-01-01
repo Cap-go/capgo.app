@@ -3,10 +3,13 @@ import type { AppVersionRow } from '../types/api'
 import process from 'node:process'
 import { confirm as confirmC, intro, log, outro, spinner } from '@clack/prompts'
 import { CliUserError } from '../shared/cli-user-error'
+import { runWorkerPool } from '../shared/worker-pool'
 import { formatTable, visibleWidth } from '../terminal-table'
 import type { NativePackage } from '../schemas/common'
 import { fetchCliChannels } from './cli-data'
 import { formatCapgoCliInvokeError, formatError, getCapgoCliHttpStatus, invokeCapgoCliApi, readCapgoCliApiErrorPayload } from '../utils'
+
+const CHANNEL_UNLINK_CONCURRENCY = 10
 
 interface CheckVersionOptions {
   silent?: boolean
@@ -135,37 +138,49 @@ export async function checkVersionNotUsedInChannel(
     throw new Error(`Version ${appid}@${versionData.name} is still linked to channel(s)`) // Stop command
   }
 
-  for (const channel of channelFound) {
-    const s = silent ? null : spinner()
-    s?.start(`Unlinking channel ${channel.name}`)
+  const singleChannel = channelFound.length === 1
+  const batchSpinner = !silent && !singleChannel ? spinner() : null
+  batchSpinner?.start(`Unlinking ${channelFound.length} channels`)
 
-    const body: Record<string, unknown> = {
-      app_id: appid,
-      channel: channel.name,
-    }
-    if (channel.version === versionData.id)
-      body.version = null
-    if (channel.rollout_version === versionData.id) {
-      body.rollout_version = null
-      body.rollout_enabled = false
-      body.rollout_percentage_bps = 0
-      body.rollout_paused_at = null
-      body.rollout_pause_reason = null
-    }
+  try {
+    await runWorkerPool(channelFound.length, CHANNEL_UNLINK_CONCURRENCY, async (index) => {
+      const channel = channelFound[index]
+      const s = !silent && singleChannel ? spinner() : null
+      s?.start(`Unlinking channel ${channel.name}`)
 
-    const { error: errorChannelUpdate } = await invokeCapgoCliApi('channel', {
-      apikey,
-      method: 'POST',
-      body,
-      apiHost,
+      const body: Record<string, unknown> = {
+        app_id: appid,
+        channel: channel.name,
+      }
+      if (channel.version === versionData.id)
+        body.version = null
+      if (channel.rollout_version === versionData.id) {
+        body.rollout_version = null
+        body.rollout_enabled = false
+        body.rollout_percentage_bps = 0
+        body.rollout_paused_at = null
+        body.rollout_pause_reason = null
+      }
+
+      const { error: errorChannelUpdate } = await invokeCapgoCliApi('channel', {
+        apikey,
+        method: 'POST',
+        body,
+        apiHost,
+      })
+
+      if (errorChannelUpdate) {
+        s?.stop(`Cannot update channel ${channel.name} ${formatError(errorChannelUpdate)}`)
+        throw new Error(`Cannot update channel ${channel.name}: ${formatError(errorChannelUpdate)}`)
+      }
+
+      s?.stop(`✅ Channel ${channel.name} unlinked`)
     })
-
-    if (errorChannelUpdate) {
-      s?.stop(`Cannot update channel ${channel.name} ${formatError(errorChannelUpdate)}`)
-      throw new Error(`Cannot update channel ${channel.name}: ${formatError(errorChannelUpdate)}`)
-    }
-
-    s?.stop(`✅ Channel ${channel.name} unlinked`)
+    batchSpinner?.stop(`✅ Unlinked ${channelFound.length} channels`)
+  }
+  catch (error) {
+    batchSpinner?.stop(formatError(error))
+    throw error
   }
 
   if (!silent)
@@ -318,22 +333,27 @@ export interface ChannelCompatibilityContext {
   } | null
 }
 
+export interface CurrentBundleResponse {
+  bundle_name?: string | null
+  bundle_id?: number | null
+  checksum?: string | null
+  min_update_version?: string | null
+  native_packages?: NativePackage[]
+  disable_auto_update?: string
+}
+
+/** `known` is a `channel/current-bundle` answer the caller already holds; without it the channel is read now. */
 export async function fetchChannelCompatibilityContext(
   options: CapgoHttpOptions,
   appId: string,
   channel: string,
+  known?: CurrentBundleResponse,
 ): Promise<ChannelCompatibilityContext | null> {
   const params = new URLSearchParams({
     app_id: appId,
     channel,
   })
-  const { data, error } = await invokeCapgoCliApi<{
-    bundle_name?: string
-    bundle_id?: number
-    min_update_version?: string | null
-    native_packages?: NativePackage[]
-    disable_auto_update?: string
-  }>(`channel/current-bundle?${params.toString()}`, {
+  const { data, error } = known ? { data: known, error: null } : await invokeCapgoCliApi<CurrentBundleResponse>(`channel/current-bundle?${params.toString()}`, {
     apikey: options.apikey,
     method: 'GET',
     body: undefined,

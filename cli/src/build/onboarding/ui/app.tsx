@@ -3,7 +3,7 @@ import type { FC } from 'react'
 import type { BuildCredentials } from '../../../schemas/build.js'
 import type { BuildOnboardingWorkflowDecision, BuildOnboardingWorkflowEvent, WorkflowDiffTelemetry } from '../analytics.js'
 import type { AscAppLike, GatePath } from '../app-verification.js'
-import type { AscApp, AscDistributionCert } from '../apple-api.js'
+import type { AscApp, AscDistributionCert, ProfileIndexCache } from '../apple-api.js'
 import type { CiSecretEntry, CiSecretSetupAdvice, CiSecretTarget } from '../ci-secrets.js'
 import type { DiffLine } from '../diff-utils.js'
 import type { DiscoveredProfile, IdentityProfileMatch, SigningIdentity } from '../macos-signing.js'
@@ -43,7 +43,6 @@ import type { RemoteIosAppsResult, RemoteIosCredentialsInfo } from '../../creden
 import { detectProjectIosSignableBundleIds, fetchRemoteIosApps, lookupRemoteIosCredentials, needsRemoteProfileSetup, setupRemoteIosSigning } from '../../credentials-remote.js'
 import { loadSavedCredentials, updateSavedCredentials } from '../../credentials.js'
 import { writeReleaseBundleId } from '../../pbxproj-parser.js'
-import { handleCustomMsg } from '../../qr.js'
 import { requestBuildInternal } from '../../request.js'
 import { isAiAnalysisTooTall, resolveAiResultRoute } from '../ai-fit.js'
 import { getWorkflowDiffTelemetry, trackBuildOnboardingWorkflowEvent } from '../analytics.js'
@@ -52,9 +51,9 @@ import { exitAfterOnboardingBeforeExit } from './exit.js'
 import { trackGuidedKeyValidationFailure, trackVerifiedIosKey, verifyIosKeyWithTelemetry } from './ios-credential-action.js'
 import { trackCreatedIosCertificateResult, trackImportedIosCertificateSaveResult, trackIosCertificateCreationThrow, trackIosKeychainExportResult } from './ios-certificate-action.js'
 import { trackCreatedIosProfileResult, trackImportedIosProfileResult } from './ios-profile-action.js'
-import { classifyCertAvailability, computeCertSha1, createCertificate, createProfile, deleteProfile, ensureBundleId, findCertIdBySha1, generateJwt, listApps, listBundleIds, listDistributionCerts, listProfilesForCert, revokeCertificate, verifyApiKey } from '../apple-api.js'
+import { classifyCertAvailability, computeCertSha1, createCertificate, createProfile, createProfileIndexCache, deleteProfile, ensureBundleId, findCertIdBySha1, generateJwt, listApps, listBundleIds, listDistributionCerts, revokeCertificate, verifyApiKey } from '../apple-api.js'
 import { runAscKeyHelper } from '../asc-key/helper.js'
-import { sanitizeBuildLogLines } from '../build-log.js'
+import { useBuildOutput } from './build-output.js'
 import { detectIosBundleIds } from '../bundle-id-detector.js'
 import { createCiSecretEntries, detectCiSecretTargets, getCiSecretRepoLabelAsync, getCiSecretTargetLabel, listExistingCiSecretKeysAsync, uploadCiSecretsAsync } from '../ci-secrets.js'
 import { createP12, generateCsr } from '../csr.js'
@@ -856,7 +855,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
   const [certData, setCertData] = useState<CertificateData | null>(initialProgress?.completedSteps.certificateCreated || null)
   const [profileData, setProfileData] = useState<ProfileData | null>(initialProgress?.completedSteps.profileCreated || null)
   const [buildUrl, setBuildUrl] = useState('')
-  const [buildOutput, setBuildOutput] = useState<string[]>([])
+  const { buildOutput, createBuildLogger, resetBuildOutput } = useBuildOutput()
   const [supportBundlePath, setSupportBundlePath] = useState<string | null>(null)
   // ── Contact-support confirmation gate. `supportConfirmMessage` holds the
   // platform-aware copy passed up by contactSupport(); the Select resolves
@@ -1063,6 +1062,11 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
   // so a re-render between effects doesn't lose it and reads see the freshest
   // value synchronously, exactly like p8ContentRef.
   const iosCarriedRef = useRef<NonNullable<IosEffectDeps['carried']>>({})
+  // Session-level memoized team-wide provisioning profile index (mirrors
+  // certIndexPromise, but held at session scope so import-validating-all-certs
+  // and any follow-up import-checking-apple-cert share a single /profiles sweep).
+  // Cleared on reset, key verification, and profile mutations.
+  const profileIndexCacheRef = useRef<ProfileIndexCache | null>(null)
 
   const addLog = useCallback((text: string, color = 'green') => {
     // Mirror every activity-log line into the support bundle's internal log.
@@ -1458,6 +1462,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
     // otherwise they'd write stale 'available'/'unavailable' entries into
     // the freshly-emptied prefetch map AFTER the user has already restarted.
     prefetchGenerationRef.current += 1
+    profileIndexCacheRef.current?.clear()
     // Credential outputs
     setCertData(null)
     setProfileData(null)
@@ -2257,7 +2262,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
     }
 
     if (step === 'build-complete') {
-      setBuildOutput([])
+      resetBuildOutput()
       // Report a successful outcome + the durable summary to the shell/caller, so
       // it can reprint the build URL + generated file paths to the PRIMARY buffer
       // (the alt-screen final frame is wiped on exit). This is the ONLY place that
@@ -2358,6 +2363,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
 
         // ── apple-api (token-adapted) ──
         verifyApiKey: async () => {
+          profileIndexCacheRef.current?.clear()
           const token = await getFreshToken()
           const r = await verifyIosKeyWithTelemetry(
             () => verifyApiKey(token), journeyId, trackAction, () => cancelled,
@@ -2369,17 +2375,27 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
           await revokeCertificate(await getFreshToken(), certificateId)
         },
         createProfile: async ({ bundleId, certificateId }) => {
-          const token = await getFreshToken()
-          const { bundleIdResourceId } = await ensureBundleId(token, bundleId)
-          const p = await createProfile(token, bundleIdResourceId, certificateId, bundleId)
-          return {
-            profileId: p.profileId,
-            profileName: p.profileName,
-            profileBase64: p.profileContent,
+          try {
+            const token = await getFreshToken()
+            const { bundleIdResourceId } = await ensureBundleId(token, bundleId)
+            const p = await createProfile(token, bundleIdResourceId, certificateId, bundleId)
+            return {
+              profileId: p.profileId,
+              profileName: p.profileName,
+              profileBase64: p.profileContent,
+            }
+          }
+          finally {
+            profileIndexCacheRef.current?.clear()
           }
         },
         deleteProfile: async (profileId) => {
-          await deleteProfile(await getFreshToken(), profileId)
+          try {
+            await deleteProfile(await getFreshToken(), profileId)
+          }
+          finally {
+            profileIndexCacheRef.current?.clear()
+          }
         },
         // Scoped to the DISTRIBUTION pool — same reasoning as createCertificate's
         // limit recovery: only same-type revocations free a slot.
@@ -2716,21 +2732,32 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
               : {}),
           }
         },
-        listProfilesForCert: async certId => listProfilesForCert(await getFreshToken(), certId),
+        listProfilesForCert: async (certId) => {
+          profileIndexCacheRef.current ??= createProfileIndexCache(() => getFreshToken())
+          return profileIndexCacheRef.current.getForCert(certId)
+        },
+        clearProfileIndexCache: () => {
+          profileIndexCacheRef.current?.clear()
+        },
         findCertIdBySha1: async sha1 => findCertIdBySha1(await getFreshToken(), sha1),
         ensureBundleId: async (bundleId) => {
           await ensureBundleId(await getFreshToken(), bundleId)
         },
         createProfile: async ({ bundleId, certificateId }) => {
-          const token = await getFreshToken()
-          const { bundleIdResourceId } = await ensureBundleId(token, bundleId)
-          const p = await createProfile(token, bundleIdResourceId, certificateId, bundleId)
-          return {
-            profileId: p.profileId,
-            profileName: p.profileName,
-            profileBase64: p.profileContent,
-            expirationDate: p.expirationDate,
-          } as ProfileData & { expirationDate?: string }
+          try {
+            const token = await getFreshToken()
+            const { bundleIdResourceId } = await ensureBundleId(token, bundleId)
+            const p = await createProfile(token, bundleIdResourceId, certificateId, bundleId)
+            return {
+              profileId: p.profileId,
+              profileName: p.profileName,
+              profileBase64: p.profileContent,
+              expirationDate: p.expirationDate,
+            } as ProfileData & { expirationDate?: string }
+          }
+          finally {
+            profileIndexCacheRef.current?.clear()
+          }
         },
 
         // ── mobileprovision-parser + file pickers ──
@@ -2849,7 +2876,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         // the bespoke parallel-prefetch outcome (old app.tsx L1508-1524): filter
         // each identity's profiles for THIS app+distribution; usable → inject +
         // 'available', none usable → 'unavailable'.
-        if (t?.profilePrefetch !== undefined) {
+        if (step === 'import-validating-all-certs' && t?.profilePrefetch !== undefined) {
           const prefetch = t.profilePrefetch
           const statusMap: Record<string, { kind: 'pending' | 'available' | 'unavailable' | 'timeout' | 'error' }> = {}
           const injections: Record<string, DiscoveredProfile[]> = {}
@@ -2961,6 +2988,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         envExportTargetPath,
       }
 
+      const logger = createBuildLogger(() => cancelled)
       const deps: IosEffectDeps = {
         appId,
         onInternalLog: line => appendInternalLog(line),
@@ -2997,44 +3025,8 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
           requestBuildInternal(id, { useStoredCredentials: useStoredCredentialsForBuildRef.current, ...options, apiHost, builderJourneyId: journeyId }, silent, logger),
 
         // ── streaming / telemetry / preload sinks (forwarded into the shared tail) ──
-        // The rich streaming BuildLogger requesting-build forwards into
-        // requestBuildInternal (4th arg) — every build line streams into the
-        // FullscreenBuildOutput pane via setBuildOutput, byte-for-byte the bespoke
-        // logger (info/error/warn/success/buildLog sanitize/uploadProgress dedup/
-        // customMsg → handleCustomMsg). Only requesting-build consumes it.
-        logger: {
-          info: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, msg]) },
-          error: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, `✖ ${msg}`]) },
-          warn: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, `⚠ ${msg}`]) },
-          success: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, `✔ ${msg}`]) },
-          buildLog: (msg: string) => { if (!cancelled) setBuildOutput(prev => [...prev, ...sanitizeBuildLogLines(msg)]) },
-          uploadProgress: (percent: number) => {
-            if (cancelled)
-              return
-            setBuildOutput((prev) => {
-              const idx = prev.findIndex(l => l.startsWith('Uploading:'))
-              const line = `Uploading: ${percent.toFixed(0)}%`
-              if (idx >= 0) {
-                const next = [...prev]
-                next[idx] = line
-                return next
-              }
-              return [...prev, line]
-            })
-          },
-          customMsg: async (kind: string, data: Record<string, unknown>) => {
-            await handleCustomMsg(
-              kind,
-              data,
-              (line: string) => { if (!cancelled) setBuildOutput(prev => [...prev, line]) },
-              (line: string) => { if (!cancelled) setBuildOutput(prev => [...prev, line]) },
-            )
-          },
-        },
-        onBuildOutput: (line) => {
-          if (!cancelled)
-            setBuildOutput(prev => [...prev, line])
-        },
+        logger,
+        onBuildOutput: logger.info,
         resolveApikey: resolveCapgoKey,
         onCiSecretUploadProgress: (current, total, keyName) => {
           if (!cancelled)
@@ -3081,12 +3073,9 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         signal: abort.signal,
       }
 
-      // requesting-build resets the build VIEWER to empty BEFORE the engine streams
-      // in, so the engine's appended header (onBuildOutput) reproduces the bespoke
-      // `setBuildOutput([header])` REPLACE — wiping a prior build's output on the AI
-      // retry re-entry instead of appending under it.
+      // Reset before the engine appends its header, including on an AI retry.
       if (step === 'requesting-build')
-        setBuildOutput([])
+        resetBuildOutput()
 
       try {
         const result = await runIosEffect(step, tailProgress, deps)
@@ -3194,8 +3183,8 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
         else if (step === 'requesting-build') {
           // The engine catches build-request throws internally (→ build-complete),
           // so this is defensive parity with the bespoke catch.
-          setBuildOutput(prev => [...prev, `⚠ ${message}`])
-          setBuildOutput(prev => [...prev, `Your credentials are saved. Run \`${buildRequestCommand}\` to try again.`])
+          logger.warn(message)
+          logger.info(`Your credentials are saved. Run \`${buildRequestCommand}\` to try again.`)
           setStep('build-complete')
         }
         else if (step === 'exporting-env' || step === 'overwrite-and-export-env') {
@@ -4436,7 +4425,14 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
                   noMatchReason: (noMatchReason ?? iosCarriedRef.current.noMatchReason) ?? undefined,
                   p8Content: iosCarriedRef.current.p8Content ?? (p8ContentRef.current ? Buffer.from(p8ContentRef.current) : undefined),
                 }
-                const res = await runIosEffect('import-no-match-recovery', current, { appId, carried: iosCarriedRef.current, saveProgress })
+                const res = await runIosEffect('import-no-match-recovery', current, {
+                  appId,
+                  carried: iosCarriedRef.current,
+                  saveProgress,
+                  clearProfileIndexCache: () => profileIndexCacheRef.current?.clear(),
+                })
+                if (res.transient?.profilePrefetch !== undefined)
+                  iosCarriedRef.current = { ...iosCarriedRef.current, profilePrefetch: res.transient.profilePrefetch }
                 // 'create' + no ASC key persists pendingRecoveryAction in progress; keep
                 // the React mirror in sync so the import-mode verifying-key resume can
                 // route back to the profile-creation action.

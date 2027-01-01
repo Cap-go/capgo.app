@@ -5,14 +5,14 @@ import type { DeviceWithoutCreatedAt, StatsActions, StatsMetadata, VersionUsageC
 import { getRuntimeKey } from 'hono/adapter'
 import { isAppLogDebugDevice } from './appLogDebugLease.ts'
 import type { ExternalStatsLogAction } from './cloudflare.ts'
-import { createIfNotExistStoreInfo, DOWNLOAD_PROGRESS_SAMPLE_RATE, isIntermediateDownloadProgress, trackBandwidthUsageCF, trackDevicesCF, trackDeviceUsageCF, trackLogsCF, trackLogsCFExternal, trackVersionUsageCF, updateStoreApp } from './cloudflare.ts'
+import { createIfNotExistStoreInfo, DOWNLOAD_PROGRESS_SAMPLE_RATE, isIntermediateDownloadProgress, trackBandwidthUsageCF, trackDevicesCF, trackDeviceUsageCF, trackLogsCF, trackLogsCFExternal, trackLogsCFExternalBatch, trackVersionUsageCF, updateStoreApp } from './cloudflare.ts'
 import { normalizeDeviceCountryCode } from './deviceComparison.ts'
 import { applyDeviceDataCollectionToDevice, applyDeviceDataCollectionToLogDimensions, DEFAULT_DEVICE_DATA_COLLECTION } from './deviceDataCollection.ts'
 import { simpleError200 } from './hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { onPremiseAppResponse } from './rateLimitInfo.ts'
 import { isStaleSnippetEdgeReplay } from './snippetEdgeAnswer.ts'
-import { logSkippedSupabaseWrite, shouldSkipSupabaseStatsFallback } from './supabase_write_guard.ts'
+import { isAnswerOnly, logSkippedSupabaseWrite, shouldSkipSupabaseStatsFallback } from './supabase_write_guard.ts'
 import { backgroundTask, isInternalVersionName } from './utils.ts'
 
 /**
@@ -115,6 +115,8 @@ function getStatsLogDimensions(c: Context, device: DeviceWithoutCreatedAt, colle
 }
 
 export function createStatsMau(c: Context, device_id: string, app_id: string, org_id: string, platform: string, version_build?: string | null): Promise<void> {
+  if (isAnswerOnly(c))
+    return Promise.resolve()
   const lowerDeviceId = device_id
   if (c.env?.DEVICE_USAGE)
     return Promise.resolve(trackDeviceUsageCF(c, lowerDeviceId, app_id, org_id, platform, version_build)).then(() => undefined)
@@ -127,7 +129,72 @@ export function createStatsMau(c: Context, device_id: string, app_id: string, or
   return Promise.resolve(supabaseFallbacks!.trackDeviceUsageSB(c, lowerDeviceId, app_id, org_id, platform, version_build)).then(() => undefined)
 }
 
-export async function onPremStats(c: Context, app_id: string, action: string, device: DeviceWithoutCreatedAt, metadata?: StatsMetadata) {
+export interface ExternalStatsFallbackEvent {
+  device_id: string
+  action: ExternalStatsLogAction
+  versionName?: string
+  metadata?: StatsMetadata
+}
+
+export interface OnPremStatsOptions {
+  /**
+   * Coalesced batch mode for `/stats` batches: records all valid on-prem events
+   * in one weighted `APP_LOG_EXTERNAL` point per action kind (`doubles: [0, count]`)
+   * and one `cloudlog` entry, without allocating a 429 `Response` or mutating 429
+   * headers on `c` (and without adding D1 writes beyond single-event behavior).
+   * When `APP_LOG_EXTERNAL` is not bound (self-hosted Postgres fallback),
+   * `fallbackEvents` preserves per-event device, version, and metadata fields.
+   */
+  batch?: {
+    statsCount: number
+    getCount: number
+    fallbackEvents?: ExternalStatsFallbackEvent[]
+  }
+}
+
+export function onPremStats(c: Context, app_id: string, action: string, device: DeviceWithoutCreatedAt, metadata?: StatsMetadata): Promise<Response>
+export function onPremStats(c: Context, app_id: string, action: string, device: DeviceWithoutCreatedAt, metadata: StatsMetadata | undefined, options: OnPremStatsOptions): Promise<Response | undefined>
+export async function onPremStats(c: Context, app_id: string, action: string, device: DeviceWithoutCreatedAt, metadata?: StatsMetadata, options?: OnPremStatsOptions): Promise<Response | undefined> {
+  if (options?.batch) {
+    const statsCount = Math.max(0, Math.trunc(options.batch.statsCount))
+    const getCount = Math.max(0, Math.trunc(options.batch.getCount))
+    const totalCount = statsCount + getCount
+    if (!app_id || totalCount <= 0)
+      return undefined
+
+    const dimensions = getStatsLogDimensions(c, device, c.get('deviceDataCollection') ?? DEFAULT_DEVICE_DATA_COLLECTION)
+    if (c.env?.APP_LOG_EXTERNAL || !options.batch.fallbackEvents?.length) {
+      if (statsCount > 0)
+        await createStatsLogsExternalBatch(c, device.app_id, device.device_id, 'stats', statsCount, device.version_name, dimensions)
+      if (getCount > 0)
+        await createStatsLogsExternalBatch(c, device.app_id, device.device_id, 'get', getCount, device.version_name, dimensions)
+    }
+    else if (canUseSupabaseFallback(c)) {
+      const fallbackEvents = options.batch.fallbackEvents
+      await backgroundTask(c, (async () => {
+        for (const ev of fallbackEvents) {
+          const finalVersionName = ev.versionName && ev.versionName !== '' ? ev.versionName : 'unknown'
+          const finalMetadata = normalizeStatsMetadata(ev.metadata)
+          const supabaseAction: Database['public']['Enums']['stats_action'] = ev.action === 'stats' ? 'get' : ev.action
+          await supabaseFallbacks!.trackLogsSB(c, device.app_id, ev.device_id, supabaseAction, finalVersionName, finalMetadata)
+        }
+      })())
+    }
+    else {
+      logSkippedSupabaseWrite(c, 'trackLogsSB(external)')
+    }
+
+    cloudlog({
+      requestId: c.get('requestId'),
+      message: 'App is external (onPremise), returning batch on_premise_app',
+      app_id: device.app_id,
+      count: totalCount,
+      country: c.req.raw.cf?.country,
+      user_agent: c.req.raw.headers.get('user-agent'),
+    })
+    return undefined
+  }
+
   if (!app_id) {
     cloudlog({ requestId: c.get('requestId'), message: 'App ID is missing in onPremStats', country: c.req.raw?.cf?.country })
     return simpleError200(c, 'app_not_found', 'App not found')
@@ -178,7 +245,7 @@ export function createStatsBandwidth(c: Context, device_id: string, app_id: stri
 }
 
 export function createStatsVersion(c: Context, version_name: string, app_id: string, action: VersionAction, channel?: VersionUsageChannel | string | null) {
-  if (isInternalVersionName(version_name))
+  if (isAnswerOnly(c) || isInternalVersionName(version_name))
     return Promise.resolve()
   if (c.env?.VERSION_USAGE)
     return trackVersionUsageCF(c, version_name, app_id, action, channel)
@@ -205,6 +272,34 @@ export function createStatsLogsExternal(c: Context, app_id: string, device_id: s
 
   const supabaseAction: Database['public']['Enums']['stats_action'] = action === 'stats' ? 'get' : action
   return backgroundTask(c, Promise.resolve(supabaseFallbacks!.trackLogsSB(c, app_id, lowerDeviceId, supabaseAction, finalVersionName, finalMetadata)))
+}
+
+export function createStatsLogsExternalBatch(
+  c: Context,
+  app_id: string,
+  device_id: string,
+  action: ExternalStatsLogAction,
+  count: number,
+  versionName?: string,
+  dimensions?: StatsLogDimensions,
+) {
+  if (count <= 0)
+    return Promise.resolve()
+  const lowerDeviceId = device_id
+  const finalVersionName = versionName && versionName !== '' ? versionName : 'unknown'
+  if (c.env?.APP_LOG_EXTERNAL)
+    return trackLogsCFExternalBatch(c, app_id, lowerDeviceId, action, count, finalVersionName, dimensions)
+
+  if (!canUseSupabaseFallback(c)) {
+    logSkippedSupabaseWrite(c, 'trackLogsSB(external)')
+    return Promise.resolve()
+  }
+
+  const supabaseAction: Database['public']['Enums']['stats_action'] = action === 'stats' ? 'get' : action
+  return backgroundTask(c, (async () => {
+    for (let i = 0; i < count; i += 1)
+      await supabaseFallbacks!.trackLogsSB(c, app_id, lowerDeviceId, supabaseAction, finalVersionName, undefined)
+  })())
 }
 
 export function createStatsLogs(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
@@ -262,6 +357,8 @@ export function createStatsDevices(c: Context, device: DeviceWithoutCreatedAt, c
 }
 
 export function sendStatsAndDevice(c: Context, device: DeviceWithoutCreatedAt, statsActions: StatsActions[], isFailedStat = false, collection?: DeviceDataCollection) {
+  if (isAnswerOnly(c))
+    return Promise.resolve([])
   const flags = collection ?? c.get('deviceDataCollection') ?? DEFAULT_DEVICE_DATA_COLLECTION
   const storedDevice = applyDeviceDataCollectionToDevice(device, flags) as DeviceWithoutCreatedAt
   const dimensions = getStatsLogDimensions(c, storedDevice, flags)

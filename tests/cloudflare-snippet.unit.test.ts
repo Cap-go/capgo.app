@@ -630,6 +630,40 @@ describe('cloudflare snippet edge answers', () => {
     expect(await answered.json()).toEqual({ status: 'ok' })
   })
 
+  it.each(['runtime', 'fallback'])('preserves exact unpadded Logpush bytes with the %s encoder', async (mode) => {
+    vi.setSystemTime(ANSWER_TIME)
+    const fetchMock = vi.fn(async () => new Response('worker'))
+    installFetch(fetchMock)
+    if (mode === 'fallback') {
+      const encode = TextEncoder.prototype.encode
+      vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(function (this: TextEncoder, text) {
+        return Object.defineProperty(encode.call(this, text), 'toBase64', { value: undefined })
+      })
+    }
+
+    // Three consecutive UTF-8 lengths exercise every padding case.
+    for (const suffix of ['', 'a', 'ab']) {
+      const event = statsEvent({ custom_id: `雪🚀?>${suffix}` })
+      const stat = JSON.stringify({ e: 'stats', b: JSON.stringify(event) })
+      const response = await snippet.fetch(buildRequest('/stats', event))
+      expect(response.headers.get('X-Capgo-Edge-Stat')).toBe(Buffer.from(stat).toString('base64url'))
+    }
+    // 6000 UTF-8 bytes produce exactly 8000 header characters.
+    const event = statsEvent({ version_os: '' })
+    const empty = JSON.stringify({ e: 'stats', b: JSON.stringify(event) })
+    const padding = 'x'.repeat(6000 - Buffer.byteLength(empty))
+    const atLimit = { ...event, version_os: padding }
+    const accepted = await snippet.fetch(buildRequest('/stats', atLimit))
+    const expected = Buffer.from(JSON.stringify({ e: 'stats', b: JSON.stringify(atLimit) })).toString('base64url')
+    expect(expected).toHaveLength(8000)
+    expect(accepted.headers.get('X-Capgo-Edge-Stat')).toBe(expected)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    const overLimit = await snippet.fetch(buildRequest('/stats', { ...event, version_os: `${padding}x` }))
+    expect(overLimit.headers.get('X-Capgo-Edge-Stat')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('sends /stats to the worker when the stat header would be cut by Logpush', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const events = (input instanceof Request ? await input.clone().json() : JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer))) as unknown[]
@@ -1442,10 +1476,44 @@ describe('cloudflare snippet on-prem fallback', () => {
     const body = { app_id: 'com.external.app', platform: 'android' }
     expect((await snippet.fetch(onPremRequest(body))).status).toBe(429)
     expect(edgeCachePuts(cache)).toEqual([`https://plugin.capgo.app/__internal__/edge-v4/com.external.app/updates/POST/android/`])
-    // Both hosts reach the same workers: the stored answer serves either one.
-    for (const host of ['api.capgo.app', 'plugin.capgo.app', 'plugin.eu.capgo.app'])
+    // All hosts reach the same workers: the stored answer serves any of them.
+    for (const host of ['api.capgo.app', 'plugin.capgo.app', 'plugin.eu.capgo.app', 'updater.capgo.com.cn', 'api.capgo.com.cn'])
       expect((await snippet.fetch(buildRequest('/updates', body, {}, { host, colo: 'SFO' }))).headers.get('X-Onprem-Cached')).toBe('true')
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('stores China host (updater.capgo.com.cn / api.capgo.com.cn) entries under plugin.capgo.app and shares edge answers + IP limits', async () => {
+    const fetchMock = vi.fn(async () => noNewWithFill())
+    installFetch(fetchMock)
+
+    const first = await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { host: 'updater.capgo.com.cn', colo: 'HKG' }))
+    expect(first.status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(edgeCachePuts(cache)).toEqual([
+      `https://plugin.capgo.app/__internal__/edge-v4/${encodeURIComponent(APP_ID)}/updates/POST/ios/production`,
+    ])
+
+    for (const host of ['updater.capgo.com.cn', 'api.capgo.com.cn', 'plugin.capgo.app', 'api.capgo.app']) {
+      const hit = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID }), {}, { host, colo: 'HKG' }))
+      expect(hit.status).toBe(200)
+      expect(hit.headers.get('X-Capgo-Edge')).toBe('answer')
+      expect(await hit.json()).toEqual(NO_NEW_BODY)
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // IP limit learned on api.capgo.com.cn is shared with plugin.capgo.app and updater.capgo.com.cn.
+    const resetAt = Math.floor(Date.now() / 1000) + 600
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: 'on_premise_app' }), {
+      status: 429,
+      headers: { 'Cache-Control': 'private, no-store', 'X-Capgo-Edge-Ip-Limit': String(resetAt) },
+    }))
+    await snippet.fetch(buildRequest('/updates', updatesBody({ version_name: '0.0.1' }), {}, { host: 'api.capgo.com.cn', colo: 'HKG' }))
+    expect([...cache.store.keys()].some(key => key === 'https://plugin.capgo.app/__internal__/edge-ip-limit-v1/203.0.113.7')).toBe(true)
+
+    const limitedOnCn = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID }), {}, { host: 'updater.capgo.com.cn', colo: 'HKG' }))
+    expect(limitedOnCn.status).toBe(429)
+    expect(limitedOnCn.headers.get('X-Capgo-Edge')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
   it('learns an on-prem app from its batch /stats and answers both shapes from the edge', async () => {
@@ -1536,6 +1604,65 @@ describe('cloudflare snippet on a regional worker host', () => {
     expect(seen).toHaveLength(2)
     expect(seen[1].url).toBe(cacheable.url)
     expect(seen[1].headers.get('x-capgo-snippet-forward')).toBe('1')
+  })
+})
+
+describe('cloudflare snippet /files on hosts without a files worker route', () => {
+  const FILE_PATH = '/files/read/attachments/orgs/org-1/apps/com.edge.app/1.0.0/www%2Fmain.js?key=abc&device_id=dev-1&sg=grant%3D1'
+  let cache: Cache
+  let fetchMock: ReturnType<typeof vi.fn<(...args: any[]) => Promise<Response>>>
+
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    cache = buildCache()
+    vi.stubGlobal('caches', { default: cache })
+    fetchMock = vi.fn(async () => new Response('file', { status: 200 }))
+    installFetch(fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const sent = () => fetchMock.mock.calls[0][0] as Request
+
+  it.each(['updates.example.com', 'updater.example.net', 'custom.example.org', 'capgo.app.example.org', 'notcapgo.app', 'updater.capgo.com.cn'])('sends %s file reads to a files-routed host unchanged', async (host) => {
+    const response = await snippet.fetch(new Request(`https://${host}${FILE_PATH}`, { headers: { 'Range': 'bytes=0-9', 'Origin': 'https://localhost', 'cf-connecting-ip': '203.0.113.7' } }))
+    expect(response.status).toBe(200)
+    expect(sent().url).toBe(`https://plugin.eu.capgo.app${FILE_PATH}`)
+    expect(sent().method).toBe('GET')
+    expect(sent().headers.get('range')).toBe('bytes=0-9')
+    expect(sent().headers.get('origin')).toBe('https://localhost')
+    expect(sent().headers.get('x-capgo-snippet-forward')).toBe('1')
+    expect(subrequests(cache, fetchMock)).toBe(1)
+  })
+
+  it('returns the files worker refusal as is', async () => {
+    fetchMock.mockResolvedValue(new Response('{"error":"forbidden"}', { status: 403 }))
+    const response = await snippet.fetch(new Request(`https://custom.example.org${FILE_PATH}`))
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'forbidden' })
+  })
+
+  it.each(['plugin.capgo.app', 'api.capgo.app', 'api.capgo.com.cn', 'plugin.na.capgo.app'])('keeps %s, which has its own files route', async (host) => {
+    await snippet.fetch(new Request(`https://${host}${FILE_PATH}`))
+    expect(sent().url).toBe(`https://${host}${FILE_PATH}`)
+  })
+
+  it.each(['/filesX', '/ok', '/latency', '/private/files/x'])('keeps the custom domain for %s', async (path) => {
+    await snippet.fetch(new Request(`https://custom.example.org${path}`))
+    expect(sent().url).toBe(`https://custom.example.org${path}`)
+  })
+
+  it.each(['custom.example.org', 'updater.capgo.com.cn', 'plugin.capgo.app'])('keeps %s for the plugin endpoints', async (host) => {
+    vi.spyOn(Date, 'now').mockReturnValue(LEARN_TIME)
+    for (const path of ['/updates', '/stats', '/channel_self', '/updates/manifest_size']) {
+      fetchMock.mockClear()
+      await snippet.fetch(buildRequest(path, path === '/stats' ? statsEvent() : updatesBody(), {}, { host }))
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(sent().url).toBe(`https://${host}${path}`)
+    }
   })
 })
 
@@ -2126,5 +2253,258 @@ describe('cloudflare snippet v9 positive-update offer & rollout caching', () => 
     expect(errorRes.headers.get('X-Capgo-Edge-Fill')).toBeNull()
     expect(errorRes.headers.get('X-Capgo-Edge-Ip-Limit')).toBeNull()
     expect(errorRes.headers.get('X-Capgo-Edge-Invalid')).toBeNull()
+  })
+
+  it('passes 10,000-file (~2 MB) /updates/manifest_size and /plugin/updates/manifest_size straight through without cloning or JSON.parse', async () => {
+    const manifest = Array.from({ length: 10_000 }, (_, i) => ({
+      file_name: `assets/chunk-${String(i).padStart(5, '0')}.js`,
+      file_hash: `${String(i).padStart(8, '0')}abcdef0123456789abcdef0123456789abcdef0123456789abcdef01`,
+      download_url: `https://plugin.eu.capgo.app/files/read/attachments/orgs/org-1/apps/com.edge.app/delta/file-${i}.js?key=42`,
+    }))
+    const payload = JSON.stringify({
+      ...updatesBody(),
+      manifest,
+    })
+    expect(Buffer.byteLength(payload, 'utf8')).toBeGreaterThan(2 * 1024 * 1024)
+
+    for (const path of ['/updates/manifest_size', '/plugin/updates/manifest_size']) {
+      let receivedText = ''
+      let receivedForwardHeader: string | null = null
+      let receivedIngressHeader: string | null = null
+      const upstream = vi.fn(async (input: Request) => {
+        receivedForwardHeader = input.headers.get('x-capgo-snippet-forward')
+        receivedIngressHeader = input.headers.get('x-capgo-serving-ingress')
+        receivedText = await input.text()
+        return new Response(JSON.stringify({ totalSize: 42, knownFiles: 10_000, unknownFiles: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'X-Capgo-Edge-Fill': updatesFill },
+        })
+      })
+      installFetch(upstream)
+
+      const req = new Request(`https://plugin.capgo.app${path}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'cf-connecting-ip': '203.0.113.7',
+          'x-capgo-serving-ingress': 'spoofed',
+        },
+        body: payload,
+      })
+      Object.defineProperty(req, 'cf', { value: { colo: 'CDG', asn: 3215 } })
+      const cloneSpy = vi.spyOn(req, 'clone')
+      const parseSpy = vi.spyOn(JSON, 'parse')
+      cache.match.mockClear()
+
+      const res = await snippet.fetch(req)
+      expect(res.status).toBe(200)
+      expect(res.headers.get('X-Capgo-Edge-Fill')).toBeNull()
+      expect(cloneSpy).not.toHaveBeenCalled()
+      expect(parseSpy).not.toHaveBeenCalled()
+      expect(cache.match).not.toHaveBeenCalled()
+      expect(upstream).toHaveBeenCalledTimes(1)
+      expect(receivedForwardHeader).toBe('1')
+      expect(receivedIngressHeader).toBeNull()
+      expect(receivedText).toBe(payload)
+      parseSpy.mockRestore()
+    }
+  })
+
+  it('does not abort slow /updates/manifest_size uploads after 3 s while keeping the JSON 503 fallback on fetch failure', async () => {
+    vi.useFakeTimers()
+    try {
+      for (const path of ['/updates/manifest_size', '/plugin/updates/manifest_size']) {
+        let aborted = false
+        const capturedSignals: AbortSignal[] = []
+        let resolveSlowUpload: ((res: Response) => void) | null = null
+        const slowUpstream = vi.fn((input: Request) => new Promise<Response>((resolve, reject) => {
+          capturedSignals.push(input.signal)
+          input.signal.addEventListener('abort', () => {
+            aborted = true
+            reject(new DOMException('Aborted', 'AbortError'))
+          }, { once: true })
+          resolveSlowUpload = resolve
+        }))
+        installFetch(slowUpstream)
+
+        const req = new Request(`https://plugin.capgo.app${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.7' },
+          body: JSON.stringify({ ...updatesBody(), manifest: [{ file_name: 'a.js', file_hash: 'h', download_url: 'https://plugin.eu.capgo.app/f' }] }),
+        })
+        Object.defineProperty(req, 'cf', { value: { colo: 'CDG', asn: 3215 } })
+        const cloneSpy = vi.spyOn(req, 'clone')
+        const parseSpy = vi.spyOn(JSON, 'parse')
+        cache.match.mockClear()
+
+        let settled = false
+        const pending = snippet.fetch(req).then((r) => {
+          settled = true
+          return r
+        })
+
+        // Simulate a slow mobile upload lasting 16 s (past the 15 s non-manifest timeout).
+        await vi.advanceTimersByTimeAsync(16000)
+        expect(aborted).toBe(false)
+        expect(capturedSignals).toHaveLength(1)
+        expect(capturedSignals[0]?.aborted).toBe(false)
+        expect(settled).toBe(false)
+
+        resolveSlowUpload!(new Response(JSON.stringify({ totalSize: 271_000, knownFiles: 1, unknownFiles: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }))
+        const res = await pending
+
+        expect(aborted).toBe(false)
+        expect(res.status).toBe(200)
+        expect(cloneSpy).not.toHaveBeenCalled()
+        expect(parseSpy).not.toHaveBeenCalled()
+        expect(cache.match).not.toHaveBeenCalled()
+        expect(slowUpstream).toHaveBeenCalledTimes(1)
+        parseSpy.mockRestore()
+        expect(await res.json()).toEqual({ totalSize: 271_000, knownFiles: 1, unknownFiles: 0 })
+
+        // A rejected upstream fetch is still caught and converted to JSON 503 + Retry-After: 30.
+        const failingUpstream = vi.fn(async () => {
+          throw new TypeError('network error')
+        })
+        installFetch(failingUpstream)
+        const failReq = new Request(`https://plugin.capgo.app${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.7' },
+          body: JSON.stringify({ ...updatesBody(), manifest: [] }),
+        })
+        Object.defineProperty(failReq, 'cf', { value: { colo: 'CDG', asn: 3215 } })
+        const failRes = await snippet.fetch(failReq)
+        expect(failRes.status).toBe(503)
+        expect(failRes.headers.get('Content-Type')).toBe('application/json')
+        expect(failRes.headers.get('Retry-After')).toBe('30')
+        expect(await failRes.json()).toEqual({ error: 'service_unavailable', message: 'Service temporarily unavailable' })
+      }
+
+      // Slow cross-continent /updates survives past 3 s / 4.5 s and succeeds.
+      let slowUpdatesAborted = false
+      let resolveSlowUpdates: ((res: Response) => void) | null = null
+      const slowUpdates = vi.fn((input: Request) => new Promise<Response>((resolve, reject) => {
+        input.signal.addEventListener('abort', () => {
+          slowUpdatesAborted = true
+          reject(new DOMException('Aborted', 'AbortError'))
+        }, { once: true })
+        resolveSlowUpdates = resolve
+      }))
+      installFetch(slowUpdates)
+      const slowUpdatesPending = snippet.fetch(buildRequest('/updates', updatesBody()))
+      await vi.advanceTimersByTimeAsync(4500)
+      expect(slowUpdatesAborted).toBe(false)
+      resolveSlowUpdates!(new Response(JSON.stringify(NO_NEW_BODY), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }))
+      const slowUpdatesRes = await slowUpdatesPending
+      expect(slowUpdatesAborted).toBe(false)
+      expect(slowUpdatesRes.status).toBe(200)
+
+      // Non-manifest_size routes still enforce the 15 s abort timeout.
+      let updatesAborted = false
+      const hangingUpdates = vi.fn((input: Request) => new Promise<Response>((_resolve, reject) => {
+        input.signal.addEventListener('abort', () => {
+          updatesAborted = true
+          reject(new DOMException('Aborted', 'AbortError'))
+        }, { once: true })
+      }))
+      installFetch(hangingUpdates)
+      const updatesPending = snippet.fetch(buildRequest('/updates', updatesBody()))
+      await vi.advanceTimersByTimeAsync(14999)
+      expect(updatesAborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      const updatesRes = await updatesPending
+      expect(updatesAborted).toBe(true)
+      expect(updatesRes.status).toBe(503)
+      expect(updatesRes.headers.get('Retry-After')).toBe('30')
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('decodes request body once per edge-answered /updates, /stats, and PUT /channel_self with identical output and headers', async () => {
+    const decodeSpy = vi.spyOn(TextDecoder.prototype, 'decode')
+    const decodedCountFor = (expectedText: string) =>
+      decodeSpy.mock.results.filter(r => r.type === 'return' && r.value === expectedText).length
+
+    // 1) /updates
+    const updatesFetch = vi.fn(async () => noNewWithFill())
+    installFetch(updatesFetch)
+    await snippet.fetch(buildRequest('/updates', updatesBody()))
+    decodeSpy.mockClear()
+    const updatesPayload = updatesBody({ device_id: OTHER_DEVICE_ID })
+    const updatesPayloadJson = JSON.stringify(updatesPayload)
+    const updatesRes = await snippet.fetch(buildRequest('/updates', updatesPayload))
+    expect(updatesRes.status).toBe(200)
+    expect(updatesRes.headers.get('Content-Type')).toBe('application/json')
+    expect(updatesRes.headers.get('X-Capgo-Edge')).toBe('answer')
+    expect(decodedCountFor(updatesPayloadJson)).toBe(1)
+    expect(await updatesRes.json()).toEqual(NO_NEW_BODY)
+    expect(decodeSnippetEdgeStat(updatesRes.headers.get('X-Capgo-Edge-Stat')!)).toEqual({
+      e: 'updates',
+      b: updatesPayloadJson,
+      n: '1.2.3',
+    })
+
+    // 2) /stats (cache-miss fill-free edge answer)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(ANSWER_TIME)
+    try {
+      const statsPayload = statsEvent({ app_id: 'com.single.decode.stats', action: 'app_launch_ready' })
+      const statsPayloadJson = JSON.stringify(statsPayload)
+      decodeSpy.mockClear()
+      const statsRes = await snippet.fetch(buildRequest('/stats', statsPayload))
+      expect(statsRes.status).toBe(200)
+      expect(statsRes.headers.get('Content-Type')).toBe('application/json')
+      expect(statsRes.headers.get('X-Capgo-Edge')).toBe('answer')
+      expect(decodedCountFor(statsPayloadJson)).toBe(1)
+      expect(decodeSpy).toHaveBeenCalledTimes(1)
+      expect(await statsRes.json()).toEqual({ status: 'ok' })
+      expect(decodeSnippetEdgeStat(statsRes.headers.get('X-Capgo-Edge-Stat')!)).toEqual({
+        e: 'stats',
+        b: statsPayloadJson,
+      })
+    }
+    finally {
+      vi.useRealTimers()
+    }
+
+    // 3) PUT /channel_self
+    const channelSelfFill = fillHeader({ v: 8, e: 'channel_self', ks: 0 })
+    const csFetch = vi.fn(async () => new Response(JSON.stringify({ channel: 'production', status: 'default' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', 'X-Capgo-Edge-Fill': channelSelfFill },
+    }))
+    installFetch(csFetch)
+    const makePut = (payload: Record<string, unknown>) => {
+      const req = new Request('https://plugin.capgo.app/channel_self', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.7' },
+        body: JSON.stringify(payload),
+      })
+      Object.defineProperty(req, 'cf', { value: { colo: 'CDG', asn: 3215 } })
+      return req
+    }
+    const csPayload = { ...updatesBody(), version_os: '17.0' }
+    await snippet.fetch(makePut(csPayload))
+    decodeSpy.mockClear()
+    const csHitPayload = { ...csPayload, device_id: OTHER_DEVICE_ID }
+    const csHitPayloadJson = JSON.stringify(csHitPayload)
+    const csRes = await snippet.fetch(makePut(csHitPayload))
+    expect(csRes.status).toBe(200)
+    expect(csRes.headers.get('Content-Type')).toBe('application/json')
+    expect(csRes.headers.get('X-Capgo-Edge')).toBe('answer')
+    expect(decodedCountFor(csHitPayloadJson)).toBe(1)
+    expect(await csRes.json()).toEqual({ channel: 'production', status: 'default' })
+    expect(decodeSnippetEdgeStat(csRes.headers.get('X-Capgo-Edge-Stat')!)).toEqual({
+      e: 'channel_self',
+      b: csHitPayloadJson,
+    })
   })
 })

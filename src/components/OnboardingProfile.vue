@@ -3,7 +3,7 @@ import type { Json } from '~/types/database.types'
 import { computed, onBeforeUnmount, ref, toRaw, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import { getLocalConfig, useConsole } from '~/services/console'
+import { getLocalConfig } from '~/services/console'
 import { setUser } from '~/services/posthog'
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useMainStore } from '~/stores/main'
@@ -17,7 +17,6 @@ const emit = defineEmits<{
 }>()
 
 const main = useMainStore()
-const capgo = useConsole()
 const { t } = useI18n()
 const inputId = useId()
 const firstName = ref(main.user?.first_name ?? '')
@@ -191,15 +190,12 @@ onBeforeUnmount(() => {
   }
 })
 
-async function resetDraft(savedCompanyName?: string, options?: { fastMode?: boolean }) {
-  draftGeneration++
-  lastReconciledOnboarding = undefined
-  clearTimeout(draftTimer)
-  draftTimer = undefined
-  edited.first_name = edited.last_name = edited.company_name = false
-  firstName.value = main.user?.first_name ?? ''
-  lastName.value = main.user?.last_name ?? ''
-  companyName.value = savedCompanyName ?? readOnboardingCompanyName(main.user?.onboarding)
+/**
+ * Clears the unfinished draft. A finished profile passes its `names` and `complete`, so the names,
+ * the cleared draft and the completion are saved in one write. If it fails, nothing is saved and
+ * the form keeps what the user typed.
+ */
+async function resetDraft(savedCompanyName?: string, options?: { fastMode?: boolean, names?: { first_name: string, last_name: string }, complete?: (onboarding: Json) => Json }) {
   const userId = main.user?.id
   const authGeneration = main.authGeneration
   if (!userId)
@@ -219,11 +215,22 @@ async function resetDraft(savedCompanyName?: string, options?: { fastMode?: bool
           delete onboarding.profile_fast_mode
         if (savedCompanyName !== undefined)
           onboarding.org_name = savedCompanyName
-        return onboarding
-      }, isCurrentUser)
+        return options?.complete ? options.complete(onboarding) : onboarding
+      }, isCurrentUser, undefined, options?.names)
+      if (result.status === 'error')
+        throw result.error
       if (result.status !== 'persisted' || !isCurrentUser())
         return false
-      main.user = { ...main.user!, onboarding: result.onboarding }
+      // Before the next queued write, so a draft autosave waiting behind this one is dropped.
+      draftGeneration++
+      lastReconciledOnboarding = undefined
+      clearTimeout(draftTimer)
+      draftTimer = undefined
+      edited.first_name = edited.last_name = edited.company_name = false
+      main.user = { ...main.user!, ...(options?.names ? result.names : {}), onboarding: result.onboarding }
+      firstName.value = main.user.first_name ?? ''
+      lastName.value = main.user.last_name ?? ''
+      companyName.value = savedCompanyName ?? readOnboardingCompanyName(result.onboarding)
       return true
     })
   }
@@ -268,7 +275,8 @@ async function persistResolvedDraft(
   }
 }
 
-async function save() {
+/** `complete` adds the caller's own marks to the saved onboarding, in the same write. */
+async function save(complete?: (onboarding: Json) => Json) {
   if (!isValid.value || !main.user)
     return false
   if (!needsProfileName.value)
@@ -309,29 +317,19 @@ async function save() {
       if (!reconciled)
         throw new Error('onboarding_profile_draft_reconcile_failed')
     }
-    const { data, error } = await capgo
-      .from('users')
-      .update({ first_name: resolvedFirst, last_name: resolvedLast })
-      .eq('id', userId)
-      .select('id, first_name, last_name')
-      .single()
-
-    if (error || !data || main.user?.id !== userId || main.authGeneration !== authGeneration)
-      throw error ?? new Error('onboarding_profile_save_failed')
-
-    clearTimeout(draftTimer)
-    draftTimer = undefined
-    draftGeneration++
-    main.user = { ...main.user, ...data }
-    // A saved profile has no unfinished draft. Use the same queue as wizard writes.
-    if (!await resetDraft(resolvedCompany, { fastMode: wasFastProfile }))
-      throw new Error('onboarding_profile_draft_reset_failed')
+    const saved = await resetDraft(resolvedCompany, {
+      fastMode: wasFastProfile,
+      names: { first_name: resolvedFirst, last_name: resolvedLast },
+      complete,
+    })
+    if (!saved || main.user?.id !== userId || main.authGeneration !== authGeneration)
+      throw new Error('onboarding_profile_save_failed')
     try {
       setUser(userId, {
         email: main.user.email,
-        first_name: data.first_name ?? undefined,
-        last_name: data.last_name ?? undefined,
-        nickname: [data.first_name, data.last_name].join(' '),
+        first_name: main.user.first_name ?? undefined,
+        last_name: main.user.last_name ?? undefined,
+        nickname: [main.user.first_name, main.user.last_name].join(' '),
         avatar: main.user.image_url ?? undefined,
       }, getLocalConfig().apiHost)
     }

@@ -16,6 +16,28 @@
 	}
 }
 
+# Compress JSON and text responses from the API and plugin Workers when the client negotiates
+# zstd or gzip. Explicit MIME matching keeps SSE streams (text/event-stream) and binary responses
+# uncompressed; Caddy also honors minimum_length (512 B) and Cache-Control: no-transform.
+(worker_compressed) {
+	encode {
+		zstd
+		gzip
+		match {
+			header Content-Type application/json*
+			header Content-Type *+json*
+			header Content-Type text/plain*
+			header Content-Type text/html*
+			header Content-Type text/xml*
+			header Content-Type application/xml*
+			header Content-Type application/javascript*
+			header Content-Type text/javascript*
+			header Content-Type text/css*
+		}
+	}
+	import worker {args[0]}
+}
+
 {$CAPGO_PROXY_SITE} {
 	# <public url>/api is the console apiHost and the CLI --api-host, so it behaves like
 	# api.capgo.app: prefix removed, then the same split as the Workers' api.capgo.app routes
@@ -32,11 +54,17 @@
 
 		@api_plugin path /updates /updates/* /stats /channel_self /plugin/*
 		handle @api_plugin {
-			import worker {$CAPGO_PLUGIN_UPSTREAM}
+			import worker_compressed {$CAPGO_PLUGIN_UPSTREAM}
+		}
+
+		# The API worker's static files (cloudflare_workers/api/assets), which workerd does not serve.
+		handle /invoice/* {
+			root * /srv/console
+			file_server
 		}
 
 		handle {
-			import worker {$CAPGO_API_UPSTREAM}
+			import worker_compressed {$CAPGO_API_UPSTREAM}
 		}
 	}
 
@@ -44,7 +72,7 @@
 	# and the console's serving policy status at /serving_policy/<app id>.
 	@plugin path /plugin/* /serving_policy/*
 	handle @plugin {
-		import worker {$CAPGO_PLUGIN_UPSTREAM}
+		import worker_compressed {$CAPGO_PLUGIN_UPSTREAM}
 	}
 
 	# Files worker, path kept (cloudflare_workers/files/index.ts). CLI --files-host is <public url>.
@@ -57,7 +85,7 @@
 	# Cloud). GoTrue itself is never exposed.
 	handle_path /auth/v1/* {
 		rewrite * /private/console/auth{path}
-		import worker {$CAPGO_API_UPSTREAM}
+		import worker_compressed {$CAPGO_API_UPSTREAM}
 	}
 
 	# Old Supabase Edge Function paths (queue wakeups, apps and CLIs already in the field), mapped to
@@ -67,14 +95,14 @@
 
 		@fn_plugin path /updates /updates/* /stats /stats/* /channel_self /channel_self/*
 		handle @fn_plugin {
-			import worker {$CAPGO_PLUGIN_UPSTREAM}
+			import worker_compressed {$CAPGO_PLUGIN_UPSTREAM}
 		}
 
 		# updates_debug served the same handler as updates.
 		@fn_updates_debug path_regexp updates_debug ^/updates_debug(/.*)?$
 		handle @fn_updates_debug {
 			rewrite * /updates{re.updates_debug.1}
-			import worker {$CAPGO_PLUGIN_UPSTREAM}
+			import worker_compressed {$CAPGO_PLUGIN_UPSTREAM}
 		}
 
 		@fn_files path /files /files/* /private/download_link /private/download_link/* /private/upload_link /private/upload_link/* /private/files /private/files/*
@@ -83,7 +111,7 @@
 		}
 
 		handle {
-			import worker {$CAPGO_API_UPSTREAM}
+			import worker_compressed {$CAPGO_API_UPSTREAM}
 		}
 	}
 
@@ -112,9 +140,13 @@
 		}
 
 		# Hashed build output: cached for a year, and a missing file is a 404, never index.html.
+		# Precompressed .zst/.gz sidecars are built in the Dockerfile so Caddy serves static bytes
+		# directly without re-compressing on every request.
 		handle /assets/* {
 			header Cache-Control "public, max-age=31536000, immutable"
-			file_server
+			file_server {
+				precompressed zstd gzip
+			}
 		}
 
 		handle /version.json {

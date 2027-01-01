@@ -9,11 +9,9 @@
  * exact login / whoami / logout wording the tool handlers return — including the
  * honest "you are still signed in via …" logout branches).
  *
- * NOT covered here: the network validate+write success path of validateAndSaveKey,
- * which needs a live Capgo backend (resolveUserIdFromApiKey RPC). It is exercised
- * manually / via higher-level e2e, not by this unit suite.
+ * The save path uses a synthetic identity and a stalled analytics request.
  */
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -59,6 +57,57 @@ await test('validateAndSaveKey(local) refuses outside a git repository', async (
     ok(threw, 'must refuse a local save without a .git directory')
   }
   finally { process.chdir(prev) }
+})
+
+await test('login saves before telemetry finishes and flush cancels the stalled request', async () => {
+  const { flushAnalytics } = await import('../src/analytics/track.ts')
+  const dir = mkdtempSync(join(tmpdir(), 'capgo-login-'))
+  const prev = process.cwd()
+  const originalFetch = globalThis.fetch
+  const apiHost = 'https://login.example.com'
+  const events = []
+  const flags = ['CAPGO_DISABLE_TELEMETRY', 'CAPGO_DISABLE_POSTHOG']
+  const values = flags.map(flag => process.env[flag])
+  try {
+    for (const flag of flags) delete process.env[flag]
+    process.chdir(dir)
+    writeFileSync('.git', '')
+    globalThis.fetch = async (input, init) => {
+      if (String(input) === `${apiHost}/private/config`)
+        return Response.json({})
+      if (String(input) === `${apiHost}/private/cli/identity`)
+        return Response.json({ userId: 'test-user' })
+      events.push({ url: String(input), ...init })
+      return new Promise((resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+    }
+    const result = await validateAndSaveKey('test-key', { local: true, apiHost })
+    eq(result.userId, 'test-user')
+    eq(readFileSync('.capgo', 'utf8'), 'test-key\n')
+    if (process.platform !== 'win32') eq(statSync('.capgo').mode & 0o777, 0o600)
+    eq(readFileSync('.gitignore', 'utf8').trim(), '.capgo')
+    eq(events.length, 1)
+    const [request] = events
+    eq(request.url, `${apiHost}/private/events`)
+    eq(request.headers.capgkey, 'test-key')
+    const payload = JSON.parse(request.body)
+    eq(payload.channel, 'user-login')
+    eq(payload.event, 'User CLI login')
+    eq(payload.tracking_version, 2)
+    eq(request.signal.aborted, false)
+    await flushAnalytics(0)
+    eq(request.signal.aborted, true)
+  }
+  finally {
+    globalThis.fetch = originalFetch
+    flags.forEach((flag, i) => {
+      if (values[i] === undefined) delete process.env[flag]
+      else process.env[flag] = values[i]
+    })
+    process.chdir(prev)
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 await test('getLoginState detects the CAPGO_TOKEN env source without validating', async () => {

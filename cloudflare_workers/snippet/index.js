@@ -19,7 +19,9 @@ import { servingRegionReaderEpoch } from '../../backend/functions/_backend/plugi
 // Every fetch and cache call goes through the budget below; optional cache
 // writes and secondary lookups are skipped instead of failing the request.
 const MAX_SUBREQUESTS = 3
-const TIMEOUT_MS = 3000
+// Single EU-placed Worker has no secondary failover target; 3 s aborted slow
+// cross-continent requests (e.g. MY/PH/AR/ID/MX -> EU) into 503s.
+const TIMEOUT_MS = 15000
 
 // Regional serving policy (enforcing builds only, servingRegionRollout.js).
 // No policy request: a worker answer for a restricted app carries its allowed
@@ -92,6 +94,8 @@ const EDGE_ANSWER_PATHS = new Set(['/updates', '/stats', '/channel_self'])
 // repeat, while plugin.capgo.app cached it on the first).
 const CACHE_HOSTS = {
   'api.capgo.app': 'plugin.capgo.app',
+  'api.capgo.com.cn': 'plugin.capgo.app',
+  'updater.capgo.com.cn': 'plugin.capgo.app',
   'plugin.eu.capgo.app': 'plugin.capgo.app',
   'plugin.na.capgo.app': 'plugin.capgo.app',
   'plugin.sa.capgo.app': 'plugin.capgo.app',
@@ -102,6 +106,12 @@ const CACHE_HOSTS = {
   'plugin.af.capgo.app': 'plugin.capgo.app',
   'plugin.me.capgo.app': 'plugin.capgo.app',
 }
+// Only Capgo's own hosts have a capgo_files-prod route (files/cloudflare.config.ts).
+// Every other host here (customer custom domains, updater.capgo.com.cn) routes to
+// the plugin worker, which has no /files: send those reads to a files-routed host
+// whose /files paths this snippet's rule never selects, so it cannot loop.
+const FILES_ORIGIN = 'https://plugin.eu.capgo.app'
+const FILES_ROUTED_HOST_RE = /^(?:.+\.capgo\.app|api\.capgo\.com\.cn)$/
 // Set on every request this snippet sends. The rule for direct calls to a
 // regional worker host (plugin.eu.capgo.app) skips requests carrying it, so a
 // forward to that host never runs this snippet again.
@@ -142,6 +152,9 @@ const CC = 'Cache-Control'
 const RA = 'Retry-After'
 const RLR = 'X-RateLimit-Reset'
 const CTAG = 'Cache-Tag'
+const TEXT_DECODER = new TextDecoder()
+const TEXT_ENCODER = new TextEncoder()
+const MANIFEST_SIZE_MAX_INSPECT_BYTES = 4096
 const isStr = value => typeof value === 'string'
 const isNum = value => typeof value === 'number'
 const isBool = value => typeof value === 'boolean'
@@ -324,6 +337,13 @@ function getEndpointName(pathname) {
 
 function isCacheableEndpoint(pathname) {
   return ONPREM_CACHEABLE_ENDPOINTS.some(ep => matchesEndpoint(policyEndpointPath(pathname), ep))
+}
+
+/** Where a /files request must go when its own host has no files route, else null. */
+function filesOriginUrl(url) {
+  return /^\/files(?:\/|$)/.test(url.pathname) && !FILES_ROUTED_HOST_RE.test(url.hostname)
+    ? `${FILES_ORIGIN}${url.pathname}${url.search}`
+    : null
 }
 
 function nonNegFloor(value) {
@@ -587,15 +607,58 @@ function buildRateLimitResponse(headerPrefix, appId, responseBody, status, respo
   return new Response(JSON.stringify(responseBody), { status, headers: newHeaders })
 }
 
-function parseJsonBody(requestBody) {
-  if (!requestBody)
+function parseJsonBody(rawBody) {
+  if (!rawBody)
     return undefined
   try {
-    return JSON.parse(new TextDecoder().decode(requestBody))
+    return JSON.parse(rawBody)
   }
   catch {
     return undefined
   }
+}
+
+async function readSmallRequestBody(request, maxBytes) {
+  const stream = request.clone().body
+  if (!stream)
+    return ''
+  const reader = stream.getReader()
+  const chunks = []
+  let total = 0
+  let exceeded = false
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done)
+        break
+      if (!value)
+        continue
+      if (total + value.byteLength > maxBytes) {
+        exceeded = true
+        break
+      }
+      chunks.push(value)
+      total += value.byteLength
+    }
+  }
+  finally {
+    // Never await cancel() on a tee'd Request.clone() branch: per WHATWG Streams,
+    // cancel2 waits for the other branch (the original request) to close/cancel.
+    if (exceeded)
+      void reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+  if (exceeded || chunks.length === 0)
+    return ''
+  if (chunks.length === 1)
+    return TEXT_DECODER.decode(chunks[0])
+  const combined = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    combined.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return TEXT_DECODER.decode(combined)
 }
 
 function extractAppIdFromBody(body) {
@@ -927,7 +990,9 @@ function isLiveEdgeFill(fill, appId, deviceId) {
 }
 
 function base64UrlEncode(text) {
-  const bytes = new TextEncoder().encode(text)
+  const bytes = TEXT_ENCODER.encode(text)
+  if (typeof bytes.toBase64 === 'function')
+    return bytes.toBase64({ alphabet: 'base64url', omitPadding: true })
   let binary = ''
   for (let i = 0; i < bytes.length; i += 0x8000)
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
@@ -1264,9 +1329,12 @@ export default {
     forwardedHeaders.delete('x-capgo-serving-ingress')
     forwardedHeaders.set(SNIPPET_FORWARD_HEADER, '1')
 
-    const isCacheable = isCacheableEndpoint(url.pathname) || /\/(?:plugin\/)?updates\/manifest_size$/.test(url.pathname)
-    if (!isCacheable)
-      return stripEdgeHintHeaders(await fetch(new Request(request, { headers: forwardedHeaders })))
+    const isManifestSize = matchesEndpoint(url.pathname.replace(/^\/plugin(?=\/)/, ''), '/updates/manifest_size')
+    if (!isManifestSize && !isCacheableEndpoint(url.pathname)) {
+      const forwarded = new Request(request, { headers: forwardedHeaders })
+      const filesUrl = filesOriginUrl(url)
+      return stripEdgeHintHeaders(await fetch(filesUrl ? new Request(filesUrl, forwarded) : forwarded))
+    }
 
     // Cache API entries of hosts that reach the single EU plugin worker are shared.
     const hostname = cacheHost(url.hostname)
@@ -1274,13 +1342,28 @@ export default {
 
     // Clone before reading so the pass-through Request preserves Cloudflare's
     // original routing metadata (including SSL-for-SaaS custom hostnames).
-    const requestBody = method === 'POST' || method === 'PUT'
-      ? await request.clone().arrayBuffer()
-      : undefined
+    // On /updates/manifest_size, never buffer or JSON.parse the multi-MB body:
+    // ordinary builds stream straight through with the JSON 503 error fallback
+    // (no cloning, Cache API lookups, or 15 s abort timer while uploading), while
+    // enforcing builds parse the full body only when it is <= 4 KiB (never
+    // rejecting from a truncated prefix, and forwarding larger payloads directly
+    // to the worker for authoritative serving-policy enforcement).
+    let rawBody = ''
+    let body
+    if (isManifestSize) {
+      if ((typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch)
+        && (method === 'POST' || method === 'PUT')) {
+        rawBody = await readSmallRequestBody(request, MANIFEST_SIZE_MAX_INSPECT_BYTES)
+        body = parseJsonBody(rawBody)
+      }
+    }
+    else if (method === 'POST' || method === 'PUT') {
+      rawBody = TEXT_DECODER.decode(await request.clone().arrayBuffer())
+      body = parseJsonBody(rawBody)
+    }
 
     let appId = null
     let endpoint = null
-    let body
     // Regions a stored restricted policy allows (enforcing builds), else null.
     let servingRegions = null
     let storedPolicy = null
@@ -1295,14 +1378,13 @@ export default {
     let offerBodyMissed = false
 
     endpoint = getEndpointName(url.pathname)
-    body = parseJsonBody(requestBody)
     appId = extractAppIdFromRequest(request, url, body)
-    invalidVariant = endpoint === 'updates' && typeof appId === 'string' ? invalidVersionVariant(request, url, body) : null
+    invalidVariant = !isManifestSize && endpoint === 'updates' && typeof appId === 'string' ? invalidVersionVariant(request, url, body) : null
     try {
       const variant = appId ? invalidVariant ?? getEdgeVariant(endpoint, method, body) : null
       edgeKey = variant === null ? null : getEdgeCacheKey(hostname, appId, endpoint, method, variant)
       // v7 answers (auto-update strategy blocks): their own entry per native version.
-      blockedKey = edgeKey && !invalidVariant && endpoint === 'updates' && method === 'POST' && EDGE_ANSWERS_ENABLED && !request.headers.has('Origin') ? blockedEdgeCacheKey(edgeKey, body) : null
+      blockedKey = !isManifestSize && edgeKey && !invalidVariant && endpoint === 'updates' && method === 'POST' && EDGE_ANSWERS_ENABLED && !request.headers.has('Origin') ? blockedEdgeCacheKey(edgeKey, body) : null
     }
     catch {
       // A lone surrogate in a keyed field cannot be encoded: no edge entry.
@@ -1352,7 +1434,6 @@ export default {
       }
       // A restricted app is only answered by the worker (its document holds no fill).
       if (edgeDoc && (method === 'POST' || (method === 'PUT' && endpoint === 'channel_self')) && !servingRegions) {
-        const rawBody = new TextDecoder().decode(requestBody)
         const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, edgeDoc)
         offerBodyMissed = edgeDoc.offerBodyMissed === true
         if (answer)
@@ -1373,7 +1454,7 @@ export default {
       // Nothing learned for this app here yet: answer /stats anyway, except
       // the share left to the worker to learn from.
       else if (entry.miss && endpoint === 'stats' && method === 'POST' && !isStatsLearnSample(appId, body)) {
-        const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, new TextDecoder().decode(requestBody), {})
+        const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, {})
         if (answer)
           return answer
       }
@@ -1381,25 +1462,27 @@ export default {
 
     // All plugin hostnames route to the single EU-placed Worker (capgo_plugin-eu-prod).
     // One pass-through fetch leaves slot #3 guaranteed for IP-limit, policy, or fill writes.
+    // Streaming /updates/manifest_size uploads can take >15 s over mobile networks, so
+    // skip the 15 s abort timer there while keeping the JSON 503 fallback on fetch failure.
     budget.used++
-    const abortController = new AbortController()
-    const timeoutId = setTimeout(() => abortController.abort(), TIMEOUT_MS)
+    const abortController = isManifestSize ? null : new AbortController()
+    const timeoutId = abortController ? setTimeout(() => abortController.abort(), TIMEOUT_MS) : null
     try {
-      const response = await fetch(new Request(request, {
-        headers: forwardedHeaders,
-        redirect: 'manual',
-        signal: abortController.signal,
-      }))
+      const requestInit = abortController
+        ? { headers: forwardedHeaders, redirect: 'manual', signal: abortController.signal }
+        : { headers: forwardedHeaders, redirect: 'manual' }
+      const response = await fetch(new Request(request, requestInit))
 
       if (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) {
         if (response.status === 503 && response.headers.get(SERVING_POLICY_UNAVAILABLE_HEADER) === 'unavailable')
           return withoutHeader(response, SERVING_POLICY_UNAVAILABLE_HEADER)
         // Learn a restricted app's policy once per entry, so this data center
         // denies its deselected devices without a worker request.
+        // Never learn from /updates/manifest_size (large bodies bypass parsing).
         const learnedRegions = appId ? parseServingRegionsHeader(response.headers.get(SERVING_REGIONS_HEADER)) : null
         const learnedGeneration = response.headers.get(SERVING_POLICY_GENERATION_HEADER)
         const policyReserve = response.headers.has(EDGE_IP_LIMIT_HEADER) ? 1 : 0
-        if (learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey
+        if (!isManifestSize && learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey
           && isNewerGeneration(learnedGeneration, storedPolicy) && canSpend(budget, 1, policyReserve))
           await storeServingPolicy(budget, edgeKey, appId, learnedRegions, learnedGeneration)
       }
@@ -1419,7 +1502,7 @@ export default {
       // batch on_premise_app) can trigger rate-limit caching. Skipping clone().json()
       // on HTTP 200 /updates and /channel_self avoids buffering and parsing multi-MB
       // manifest responses inside the 5 ms CPU / 2 MB RAM Snippet limit.
-      if (appId && endpoint) {
+      if (!isManifestSize && appId && endpoint) {
         if (response.status === 429 || (endpoint === 'stats' && response.status === 200)) {
           try {
             const responseBody = await response.clone().json()
@@ -1467,7 +1550,7 @@ export default {
       return stripEdgeHintHeaders(response)
     }
     catch (error) {
-      abortController.abort()
+      abortController?.abort()
       console.log(`Upstream request failed: ${error?.message ?? error}`)
       return new Response(JSON.stringify({ error: 'service_unavailable', message: 'Service temporarily unavailable' }), {
         status: 503,
@@ -1475,7 +1558,8 @@ export default {
       })
     }
     finally {
-      clearTimeout(timeoutId)
+      if (timeoutId !== null)
+        clearTimeout(timeoutId)
     }
   },
 }

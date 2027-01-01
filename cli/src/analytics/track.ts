@@ -24,6 +24,7 @@ export function isTelemetryDisabled(): boolean {
 }
 
 // --- flush registry: keep in-flight telemetry alive until the process drains ---
+const FLUSH_TIMEOUT_MS = 2000
 const pending = new Set<Promise<unknown>>()
 const pendingControllers = new Set<AbortController>()
 
@@ -32,9 +33,35 @@ function registerPending(promise: Promise<unknown>): void {
   void promise.finally(() => pending.delete(promise))
 }
 
-export async function flushAnalytics(timeoutMs = 2000): Promise<void> {
+// Login is user-scoped. Use the validated host directly, without looking up
+// project context. SDK and MCP callers may never run the CLI shutdown flush.
+export function trackLogin(apikey: string, apiHost: string): void {
+  if (isTelemetryDisabled())
+    return
+
+  const controller = new AbortController()
+  pendingControllers.add(controller)
+  const timer = setTimeout(() => controller.abort(), FLUSH_TIMEOUT_MS)
+  timer.unref?.()
+  const work = sendEvent(apikey, {
+    channel: 'user-login',
+    event: 'User CLI login',
+    tracking_version: 2,
+  }, false, controller.signal, apiHost).catch(() => {}).finally(() => {
+    clearTimeout(timer)
+    pendingControllers.delete(controller)
+    // Release any unread error response body as well.
+    controller.abort()
+  })
+  registerPending(work)
+}
+
+export async function flushAnalytics(timeoutMs = FLUSH_TIMEOUT_MS): Promise<void> {
   if (pending.size === 0)
     return
+  // MCP startup can still be flushing when the first tool starts sending events.
+  // Only abort requests included in this flush.
+  const controllers = [...pendingControllers]
   let timer: ReturnType<typeof setTimeout> | undefined
   await Promise.race([
     Promise.allSettled([...pending]),
@@ -48,9 +75,10 @@ export async function flushAnalytics(timeoutMs = 2000): Promise<void> {
     clearTimeout(timer)
   // Abort any still-in-flight telemetry so its sockets/timers can't keep the
   // CLI process alive past the flush window (offline / firewalled users).
-  for (const controller of pendingControllers)
-    controller.abort()
-  pendingControllers.clear()
+  for (const controller of controllers) {
+    if (pendingControllers.delete(controller))
+      controller.abort()
+  }
 }
 
 // --- best-effort app + owner-org context from the local Capacitor config ---
@@ -266,6 +294,10 @@ let currentCommandPath = ''
 // overlapping handlers. The CLI runs one command per process (module-level is
 // safe there); MCP scopes its path per-invocation via this async-local store.
 const mcpCommandPathStore = new AsyncLocalStorage<string>()
+
+export function isMcpToolInvocation(): boolean {
+  return mcpCommandPathStore.getStore() !== undefined
+}
 
 export interface CommandContext {
   flags: string[]

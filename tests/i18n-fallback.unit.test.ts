@@ -108,6 +108,11 @@ describe('i18n remote message loading', () => {
     expect(i18n.global.t('credits-flexibility-cta-description')).toBe(
       'Depassez les limites de votre plan en achetant des credits si besoin.',
     )
+    // Untranslated keys fall back to English without cloning the full en catalog into fr.
+    expect(Object.keys(i18n.global.getLocaleMessage('fr') as Record<string, unknown>)).toEqual([
+      'credits-flexibility-cta-description',
+    ])
+    expect(i18n.global.t('translation-unavailable')).toBe('This language is not available right now.')
   })
 
   it('caches the catalog by checksum and revalidates it on the next load', async () => {

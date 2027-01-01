@@ -1,10 +1,10 @@
-import type { NavigationGuardNext, RouteLocationNormalized } from 'vue-router'
+import type { NavigationGuardNext, RouteLocation, RouteLocationNormalized } from 'vue-router'
 import type { ConsoleClient, User } from '~/services/consoleClient'
 import type { UserModule } from '~/types'
 import { ADMIN_DASHBOARD_URL } from '~/constants/adminDashboard'
 import { sendAffonsoSignup } from '~/services/affonso'
 import { clearChartDataCache } from '~/services/chartDataCache'
-import { isAgentClaimPath, isCliLoginPath, isMcpAuthorizePath } from '~/services/cliLogin'
+import { isAgentClaimPath, isCliLoginPath, isMcpAuthorizePath } from '~/services/cliLoginPaths'
 import { getLocalConfig, useConsole } from '~/services/console'
 import { hideLoader } from '~/services/loader'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
@@ -17,23 +17,34 @@ import { clearWebsitePaidUserCookie } from '~/services/websiteAuthCookie'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, readOrganizations, useOrganizationStore } from '~/stores/organization'
 import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
-import { shouldKeepMobileVibeOnboardingOnAppPage } from '~/utils/mobileOnboarding'
+import { shouldKeepMobileVibeOnboardingOnAppPage } from '~/utils/mobileOnboardingGuard'
 import { isCurrentBrowserPhone, needsInitialOnboardingName } from '~/utils/onboardingProfile'
-import { canExploreOnboardingDashboard, getOnboardingResumeRedirect, isNewOnboardingUser } from '~/utils/onboardingRedirect'
+import { canExploreOnboardingDashboard, getOnboardingResumeRedirect, isNewOnboardingUser, isOnboardingRedirectExempt } from '~/utils/onboardingRedirect'
 import { AI_ONBOARDING_PATH, shouldRedirectToAiOnboarding } from '~/utils/onboardingSetupMode'
 import { hasPendingInviteSkip } from '~/utils/pendingInviteSkip'
 import { validateRedirectPath } from '~/utils/safeRedirect'
 import { getPlans, isPlatformAdmin } from './../services/console'
+import { dropSignInSsoCheck, startSignInSsoCheck } from './sso-enforcement'
 
 async function readProfile(capgo: ConsoleClient, userId: string) {
   return await capgo.from('users').select().eq('id', userId).maybeSingle()
+}
+
+// A stalled background request must not strand a later billing navigation.
+function requestPlans(background: boolean) {
+  if (!background)
+    return getPlans()
+
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 15_000)
+  return getPlans(controller.signal).finally(() => clearTimeout(timeout))
 }
 
 /**
  * Sends the startup reads next to the /user check of a full page load. They only return
  * raw answers: the guard applies them once the token is confirmed, or drops them.
  */
-function startEarlyReads(capgo: ConsoleClient, main: ReturnType<typeof useMainStore>, user: User) {
+function startEarlyReads(capgo: ConsoleClient, main: ReturnType<typeof useMainStore>, user: User, background: boolean) {
   const platformAdmin = isPlatformAdmin()
   // Dropped with the rest when the token is refused; a used answer still reports its error.
   platformAdmin.catch(() => {})
@@ -41,10 +52,38 @@ function startEarlyReads(capgo: ConsoleClient, main: ReturnType<typeof useMainSt
     userId: user.id,
     disabled: fetchDisabledAccount(capgo, user.id),
     profile: main.user ? undefined : readProfile(capgo, user.id),
-    plans: main.plans.length > 0 ? undefined : getPlans(),
+    plans: main.plans.length > 0 ? undefined : requestPlans(background),
     // SSO users must be provisioned into their organization before it is listed.
     organizations: isSsoUser(user) ? undefined : readOrganizations(),
     platformAdmin,
+  }
+}
+
+// The same reads, sent by the login page beside its /user check. They belong to one token: only
+// the navigation of that sign-in can take them, and the guard applies them after its checks.
+const SIGN_IN_READS_MAX_AGE_MS = 30_000
+let signInReads: { token: string, startedAt: number, reads: ReturnType<typeof startEarlyReads> } | undefined
+
+/**
+ * Runs `finishSignIn` (the /user check, then the navigation) with the reads of the first page sent
+ * beside it. Never for an account with a second factor. What the navigation did not take is dropped.
+ */
+export async function withSignInReads(finishSignIn: () => Promise<unknown>) {
+  const capgo = useConsole()
+  // The session the sign-in just saved, read without a request.
+  const { data: { session } } = await capgo.auth.getSession()
+  if (session && !session.user.factors?.length) {
+    const main = useMainStore()
+    if (!main.auth)
+      signInReads = { token: session.access_token, startedAt: Date.now(), reads: startEarlyReads(capgo, main, session.user, false) }
+    startSignInSsoCheck(session)
+  }
+  try {
+    await finishSignIn()
+  }
+  finally {
+    signInReads = undefined
+    dropSignInSsoCheck()
   }
 }
 
@@ -225,6 +264,12 @@ function getPostRestorePath(to: RouteLocationNormalized) {
   return validateRedirectPath(target, '/dashboard', { blockedPrefixes: ['/accountDisabled'] })
 }
 
+// Set when a guard run just read an empty organization list. When that run redirects, the guard
+// runs again for the same navigation and must not read the list twice. Only the very next run can
+// use it, for the same navigation and session: anything else reads the list again, so a new
+// organization or invitation still shows at once.
+let emptyOrganizationsRead: { navigation: RouteLocation, authGeneration: number } | undefined
+
 async function guard(
   next: NavigationGuardNext,
   to: RouteLocationNormalized,
@@ -233,15 +278,19 @@ async function guard(
   const capgo = useConsole()
   const main = useMainStore()
   const organizationStore = useOrganizationStore()
+  const background = to.name === '/apps'
   let earlyReads: ReturnType<typeof startEarlyReads> | undefined
   const { data: claimsData } = await capgo.auth.getClaims({
     onVerify: (session) => {
       if (!main.auth)
-        earlyReads = startEarlyReads(capgo, main, session.user)
+        earlyReads = startEarlyReads(capgo, main, session.user, background)
     },
   })
   const { data: sessionData } = await capgo.auth.getSession()
   const sessionUser = sessionData?.session?.user ?? null
+  if (signInReads && signInReads.token === sessionData?.session?.access_token && Date.now() - signInReads.startedAt < SIGN_IN_READS_MAX_AGE_MS)
+    earlyReads ??= signInReads.reads
+  signInReads = undefined
   const hasAuth = !!claimsData?.claims?.sub && !!sessionUser
   const hadAuth = !!main.auth
   const inviteOrgId = typeof to.query.invite_org === 'string' && to.query.invite_org.length > 0
@@ -249,10 +298,17 @@ async function guard(
     : null
   const isCliLoginRoute = isCliLoginPath(to.path) || isMcpAuthorizePath(to.path) || isAgentClaimPath(to.path)
   const organizationFetchOptions = { loadImages: !isCliLoginRoute }
+  // vue-router keeps the first location of a redirect chain here.
+  const navigation = to.redirectedFrom ?? to
+  const previousEmptyRead = emptyOrganizationsRead
+  emptyOrganizationsRead = undefined
 
   async function tryLoadOrganizations(fetcher: () => Promise<void>) {
+    const authGeneration = main.authGeneration
     try {
       await fetcher()
+      if (organizationStore.organizations.length === 0)
+        emptyOrganizationsRead = { navigation, authGeneration }
       return true
     }
     catch (error) {
@@ -261,11 +317,41 @@ async function guard(
     }
   }
 
-  async function loadPlansIfNeeded(startedPlans?: ReturnType<typeof getPlans>) {
-    if (main.plans.length > 0)
+  function loadPlansIfNeeded(pricingGeneration: number, startedPlans?: ReturnType<typeof getPlans>) {
+    if (main.authGeneration !== pricingGeneration || main.plans.length > 0)
       return
 
-    main.plans = await (startedPlans ?? getPlans())
+    // Only the bounded Apps read is reusable. A new navigation must be able to
+    // retry independently if an earlier foreground request never settles.
+    if (main.pendingPlans?.background) {
+      if (!background)
+        main.pendingPlans.retryOnEmpty = true
+    }
+    else {
+      // Logout or a user change detaches this request before it can populate the next session.
+      const request = (startedPlans ?? requestPlans(background)).then(async (result) => {
+        let plans = result
+        // A waiting route still gets its own attempt if the Apps prefetch failed.
+        const pending = main.pendingPlans
+        if (!plans.length && main.authGeneration === pricingGeneration && pending?.promise === request) {
+          pending.background = false
+          if (pending.retryOnEmpty)
+            plans = await getPlans()
+        }
+        if (main.authGeneration === pricingGeneration && main.pendingPlans?.promise === request)
+          main.plans = plans
+        return plans
+      }).finally(() => {
+        if (main.pendingPlans?.promise === request)
+          main.pendingPlans = undefined
+      })
+      main.pendingPlans = { promise: request, background }
+    }
+
+    // The app list uses organization permissions, not the pricing catalog.
+    // Other routes (including billing and onboarding) still wait for the same read.
+    if (!background)
+      return main.pendingPlans.promise
   }
 
   async function resolvePlatformAdminStatus() {
@@ -349,6 +435,8 @@ async function guard(
     const selectableOrganizations = organizationStore.organizations.filter(org => !isPendingOrganizationInvite(org))
     if (selectableOrganizations.length !== 1)
       return null
+    if (isOnboardingRedirectExempt(to.path, canExploreOnboardingDashboard(sessionUser?.id)))
+      return null
 
     const { data: apps, error } = await capgo
       .from('apps')
@@ -392,6 +480,9 @@ async function guard(
     applySignupAttributionToPostHog(sessionUser, getLocalConfig().apiHost)
   }
 
+  // Installing the verified user advances the generation synchronously. Capture it
+  // before MFA and the returning-user account/profile checks can suspend this guard.
+  const pricingGeneration = main.authGeneration
   const { data: mfaData, error: mfaError }
     = await capgo.auth.mfa.getAuthenticatorAssuranceLevel()
   if (mfaError) {
@@ -428,7 +519,7 @@ async function guard(
     const fetchOrganizations = () => organizationStore.fetchOrganizations({ ...organizationFetchOptions, startedRequests: started })
     const disabledRequest = isDisabledAccount(capgo, sessionUser.id, { fresh: true, startedCheck: started?.disabled })
     const userRequest = main.user ? Promise.resolve() : updateUser(main, capgo, started?.profile)
-    const plansRequest = loadPlansIfNeeded(started?.plans)
+    const plansRequest = loadPlansIfNeeded(pricingGeneration, started?.plans)
     const organizationsRequest = isSsoUser(sessionUser)
       ? null
       : tryLoadOrganizations(fetchOrganizations)
@@ -521,9 +612,11 @@ async function guard(
 
     if (!main.user)
       await updateUser(main, capgo)
-    await loadPlansIfNeeded()
+    await loadPlansIfNeeded(pricingGeneration)
 
-    let organizationsLoaded = await tryLoadOrganizations(() => organizationStore.dedupFetchOrganizations(organizationFetchOptions))
+    const justReadEmpty = previousEmptyRead?.navigation === navigation && previousEmptyRead.authGeneration === main.authGeneration
+    let organizationsLoaded = justReadEmpty
+      || await tryLoadOrganizations(() => organizationStore.dedupFetchOrganizations(organizationFetchOptions))
     if (shouldRedirectToPendingInviteOnboarding(organizationsLoaded)) {
       return next({
         path: '/onboarding/invitation',
@@ -587,7 +680,15 @@ export const install: UserModule = ({ router }) => {
     .catch(error => console.error('Failed to clear website paid user cookie', error))
 
   if (typeof capgo.auth.onAuthStateChange === 'function') {
-    capgo.auth.onAuthStateChange((_event, session) => {
+    capgo.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT' || event === 'SIGNED_IN') {
+        // Another tab can replace the account before the next guard updates main.auth.
+        const main = useMainStore()
+        if (event === 'SIGNED_OUT' || main.auth?.id !== session?.user?.id) {
+          main.authGeneration += 1
+          main.pendingPlans = undefined
+        }
+      }
       if (!session) {
         clearWebsitePaidUserCookie()
         clearChartDataCache()

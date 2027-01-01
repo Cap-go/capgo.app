@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { getActiveAppVersions } from '../src/api/versions.ts'
+import { CapgoSDK } from '../src/sdk.ts'
 import { CliUserError } from '../src/shared/cli-user-error.ts'
 
 function makeBundleRow(index: number) {
@@ -56,6 +57,7 @@ describe('fetchBundlePages pagination', () => {
     const url = new URL(paths[0], 'https://example.test/')
     expect(url.searchParams.get('limit')).toBe('1000')
     expect(url.searchParams.get('fields')).toBe('summary')
+    expect(url.searchParams.has('sdk_list')).toBe(false)
   })
 
   it('keeps paging while the server returns full 1000-row pages', async () => {
@@ -144,5 +146,77 @@ describe('fetchBundlePages pagination', () => {
         }),
       }),
     })).rejects.toThrow(/App com\.test\.app not found in database/)
+  })
+})
+
+describe('SDK listBundles', () => {
+  async function listPages(pages: Response[]) {
+    const expectedRequests = pages.length
+    const requests: URL[] = []
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request) {
+        requests.push(new URL(request.url))
+        return pages.shift() ?? new Response('Unexpected page', { status: 500 })
+      },
+    })
+    try {
+      const sdk = new CapgoSDK({ apikey: 'test-key', apiHost: server.url.origin })
+      const result = await sdk.listBundles('com.test.app')
+      expect(requests).toHaveLength(expectedRequests)
+      for (const [page, url] of requests.entries()) {
+        expect(url.pathname).toBe('/bundle')
+        expect(Object.fromEntries(url.searchParams)).toEqual({
+          app_id: 'com.test.app', fields: 'summary', sdk_list: '1', page: String(page), limit: '1000',
+        })
+      }
+      return result
+    }
+    finally {
+      server.stop(true)
+    }
+  }
+
+  function compactRow(index: number) {
+    const { id, name, created_at } = makeBundleRow(index)
+    return { id, name, created_at, encrypted: index % 2 === 1 }
+  }
+
+  it('maps compact and older summary pages in order, stopping on exactly 50 compact rows', async () => {
+    const result = await listPages([
+      Response.json(Array.from({ length: 1000 }, (_, i) => compactRow(i))),
+      Response.json(Array.from({ length: 1000 }, (_, i) => ({ ...makeBundleRow(i + 1000), session_key: i % 2 ? '' : null }))),
+      Response.json(Array.from({ length: 50 }, (_, i) => compactRow(i + 2000))),
+    ])
+    expect(result.success).toBe(true)
+    expect(result.data).toEqual(Array.from({ length: 2050 }, (_, i) => ({
+      id: String(i), version: `1.0.${i}`, uploadedAt: new Date(makeBundleRow(i).created_at), size: 0, encrypted: i % 2 === 1,
+    })))
+  })
+
+  it('continues past 50 full rows from a backend ignoring the query options', async () => {
+    const result = await listPages([
+      Response.json(Array.from({ length: 50 }, (_, i) => ({ ...makeLegacyBundleRow(i), session_key: null }))),
+      Response.json([{ ...makeLegacyBundleRow(50), session_key: 'synthetic' }]),
+    ])
+    expect(result.data).toHaveLength(51)
+    expect(result.data?.[50]).toMatchObject({ id: '50', encrypted: true })
+  })
+
+  it('rejects a truncated second page instead of returning partial history', async () => {
+    const result = await listPages([
+      Response.json(Array.from({ length: 1000 }, (_, i) => compactRow(i))),
+      new Response('[{', { headers: { 'Content-Type': 'application/json' } }),
+    ])
+    expect(result.success).toBe(false)
+    expect(result.error).toContain('unexpected response')
+    expect(result.data).toBeUndefined()
+  })
+
+  it('preserves permission error context without a fallback request', async () => {
+    const result = await listPages([Response.json({ error: 'cannot_get_bundle' }, { status: 403 })])
+    expect(result.success).toBe(false)
+    expect(result.errorContext).toMatchObject({ httpStatus: 403, requiredPermissionKey: 'app.read_bundles' })
   })
 })

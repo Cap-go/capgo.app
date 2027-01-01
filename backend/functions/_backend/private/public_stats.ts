@@ -12,6 +12,7 @@ export const app = new Hono<MiddlewareKeyVariables>()
 
 const WEBSITE_STATS_CACHE_TTL_SECONDS = 3600
 const WEBSITE_STATS_CACHE_PATH = '/.public-website-stats'
+const PUBLIC_STATS_CACHE_MATCH_TIMEOUT_MS = 200
 const WEBSITE_STATS_HEADERS = {
   'Cache-Control': 'public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400',
 }
@@ -155,7 +156,9 @@ async function computeWebsiteStats(c: Context): Promise<{ stats: WebsiteStatsRes
 app.get('/', async (c) => {
   const cache = new CacheHelper(c)
   const cacheKey = cache.buildRequest(WEBSITE_STATS_CACHE_PATH)
-  const cached = await cache.matchJson<WebsiteStatsResponse>(cacheKey)
+  const cached = await cache.matchJson<WebsiteStatsResponse>(cacheKey, {
+    timeoutMs: PUBLIC_STATS_CACHE_MATCH_TIMEOUT_MS,
+  })
   if (cached)
     return c.json(cached, 200, WEBSITE_STATS_HEADERS)
 
@@ -175,7 +178,9 @@ app.get('/', async (c) => {
 app.get('/live_updates', async (c) => {
   const cache = new CacheHelper(c)
   const cacheKey = cache.buildRequest(LIVE_UPDATE_METRICS_CACHE_PATH)
-  let response = await cache.matchJson<PublicLiveUpdateMetrics>(cacheKey)
+  let response = await cache.matchJson<PublicLiveUpdateMetrics>(cacheKey, {
+    timeoutMs: PUBLIC_STATS_CACHE_MATCH_TIMEOUT_MS,
+  })
 
   if (!response) {
     try {

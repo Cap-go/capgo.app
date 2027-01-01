@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
-import { deferCommandInvocation, extractCommandContext, flushAnalytics, flushDeferredCommandInvocation, getGlobalAnalyticsProps, setInvocationSource, trackCommandFailed, trackCommandInvoked, trackCommandSucceeded, trackEvent } from '../src/analytics/track.ts'
+import { deferCommandInvocation, extractCommandContext, flushAnalytics, flushDeferredCommandInvocation, getGlobalAnalyticsProps, setInvocationSource, trackCommandFailed, trackCommandInvoked, trackCommandSucceeded, trackEvent, trackLogin } from '../src/analytics/track.ts'
 import { sendEvent } from '../src/utils.ts'
 
 console.log('🧪 Testing analytics track.ts...\n')
@@ -205,10 +205,27 @@ try {
       fetchStartTimer = setTimeout(() => reject(new Error('telemetry fetch never started')), 5000)
     }),
   ]).finally(() => clearTimeout(fetchStartTimer))
-  await flushAnalytics(50)
-  assert.ok(capturedSignal, 'in-flight telemetry fetch received an abort signal')
-  assert.equal(capturedSignal.aborted, true, 'flush aborts in-flight telemetry past its window')
-  await hung.catch(() => {})
+  const firstSignal = capturedSignal
+  const startupFlush = flushAnalytics(50)
+  // A tool can start while MCP startup is still flushing its own events.
+  const later = trackEvent({ apikey: 'tool-key', apiHost: 'https://api.example.com', channel: 'channel', event: 'List channel', orgId: 'o' })
+  await startupFlush
+  assert.ok(firstSignal, 'in-flight telemetry fetch received an abort signal')
+  assert.equal(firstSignal.aborted, true, 'flush aborts in-flight telemetry past its window')
+  assert.equal(capturedSignal.aborted, false, 'startup flush leaves the new tool request alone')
+  await flushAnalytics(0)
+  assert.equal(capturedSignal.aborted, true, 'shutdown flush cancels the stalled tool request')
+  await Promise.all([hung, later])
+
+  // SDK and MCP logins don't necessarily have a shutdown flush.
+  capturedSignal = undefined
+  trackLogin('sdk-key', 'https://login.example.com')
+  assert.equal(capturedSignal.aborted, false)
+  let deadline
+  await new Promise((resolve, reject) => {
+    deadline = setTimeout(() => reject(new Error('login telemetry outlived its budget')), 5000)
+    capturedSignal.addEventListener('abort', resolve, { once: true })
+  }).finally(() => clearTimeout(deadline))
 
   console.log('✅ analytics track.ts tests passed')
 }

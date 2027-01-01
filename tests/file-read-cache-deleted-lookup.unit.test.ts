@@ -97,26 +97,6 @@ describe('file_read_cache deleted lookup', () => {
     expect(closeClientMock).toHaveBeenCalledTimes(1)
   })
 
-  it('uses an uncached bounded transaction for R2 restore verification and rolls back + fails closed on error', async () => {
-    const { isAttachmentVersionDeletedForRestore } = await import('../backend/functions/_backend/files/file_read_cache.ts')
-    const fileId = 'orgs/test-org/apps/test-app/bundle.zip'
-
-    await expect(isAttachmentVersionDeletedForRestore(createContext('req-live'), fileId)).resolves.toBe(false)
-    expect(queryMock).toHaveBeenCalledTimes(3)
-    expect(queryMock.mock.calls[0]?.[0]).toMatch(/^BEGIN READ ONLY; SET LOCAL statement_timeout = '2000ms'; SET LOCAL idle_in_transaction_session_timeout = '2000ms'$/)
-    expect(queryMock.mock.calls[1]?.[0]).toContain('SELECT deleted, deleted_at')
-    expect(queryMock.mock.calls[1]?.[1]).toEqual([fileId])
-    expect(queryMock.mock.calls[2]?.[0]).toBe('COMMIT')
-
-    queryMock.mockClear()
-    closeClientMock.mockClear()
-    queryMock.mockRejectedValueOnce(new Error('SET LOCAL failed'))
-
-    await expect(isAttachmentVersionDeletedForRestore(createContext('req-err'), fileId)).resolves.toBe(true)
-    expect(queryMock.mock.calls.map(([text]) => text).at(-1)).toBe('ROLLBACK')
-    expect(closeClientMock).toHaveBeenCalledTimes(1)
-  })
-
   it('re-checks the deleted marker on every call within the same request', async () => {
     const { isAttachmentVersionDeleted } = await import('../backend/functions/_backend/files/file_read_cache.ts')
     const fileId = 'orgs/test-org/apps/test-app/bundle.zip'

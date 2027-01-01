@@ -15,7 +15,10 @@ const mocks = vi.hoisted(() => ({
   recordBuildTime: vi.fn(),
 }))
 
-vi.mock('../backend/functions/_backend/utils/builder_onboarding_checklist.ts', () => ({ persistBuilderBuildOutcome: mocks.checklist }))
+vi.mock('../backend/functions/_backend/utils/builder_onboarding_checklist.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/builder_onboarding_checklist.ts')>(),
+  persistBuilderBuildOutcome: mocks.checklist,
+}))
 vi.mock('../backend/functions/_backend/utils/build_tracking.ts', () => ({ emitBuildTransitionEvent: mocks.emit }))
 vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: mocks.cloudlogErr }))
 vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
@@ -40,16 +43,45 @@ function staleBuild(id: string, createdAt: number) {
     requested_by: '22222222-2222-4222-8222-222222222222',
     platform: 'ios',
     build_mode: 'release',
+    is_trial: false,
     status: 'running',
     created_at: new Date(createdAt).toISOString(),
   }
 }
 
-function configureSupabase(builds: ReturnType<typeof staleBuild>[]) {
+function activeBuilderOnboarding() {
+  return {
+    setup: {
+      todo_list_version: 4,
+      builder_todo_list_version: '1',
+      paths: ['builder'],
+      outcome: 'in_progress',
+      steps: {
+        builder: {
+          ios: { successful_cloud_build: { status: 'pending' } },
+          android: { successful_cloud_build: { status: 'pending' } },
+        },
+      },
+    },
+  }
+}
+
+function configureSupabase(
+  builds: ReturnType<typeof staleBuild>[],
+  apps: Array<{ app_id: string, build_timeout_seconds?: bigint, build_timeout_updated_at?: string, onboarding?: unknown }> = [],
+) {
   const updates: Array<{ id: string, values: Record<string, unknown> }> = []
   mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
-    if (text.includes('FROM public.apps'))
-      return { rows: [] }
+    if (text.includes('FROM public.apps')) {
+      return {
+        rows: apps.map(app => ({
+          app_id: app.app_id,
+          build_timeout_seconds: app.build_timeout_seconds ?? 900n,
+          build_timeout_updated_at: app.build_timeout_updated_at ?? '2026-01-01T00:00:00.000Z',
+          onboarding: app.onboarding ?? {},
+        })),
+      }
+    }
     if (text.includes('FROM public.build_requests'))
       return { rows: builds }
     if (text.includes('UPDATE public.build_requests')) {
@@ -78,7 +110,10 @@ describe('cron_reconcile_build_status', () => {
   })
 
   it('settles old builds whose builder job no longer exists instead of retrying forever', async () => {
-    const updates = configureSupabase([staleBuild(PURGED_ID, Date.now() - 48 * HOUR)])
+    const updates = configureSupabase(
+      [staleBuild(PURGED_ID, Date.now() - 48 * HOUR)],
+      [{ app_id: 'com.test.reconcile', onboarding: activeBuilderOnboarding() }],
+    )
     const bodies: Response[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
       const response = new Response(JSON.stringify({ error: 'job not found' }), { status: 500 })

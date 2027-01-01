@@ -1,6 +1,8 @@
 -- Zero-downtime production index rollout for migrations
--- 20261225120000_optimize_top_postgres_queries.sql and
--- 20261229171500_fix_channel_devices_normalized_index.sql.
+-- 20261225120000_optimize_top_postgres_queries.sql,
+-- 20261229171500_fix_channel_devices_normalized_index.sql,
+-- 20261231001000_delta_unfinished_upload_index.sql, and
+-- 20261230073000_index_version_and_bandwidth_usage.sql.
 -- Those migrations skip building these indexes inline on large production tables so automated
 -- release deploys never take a write-blocking lock.
 --
@@ -12,10 +14,10 @@
 --   PGSSLROOTCERT=system psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/ops/top_queries_concurrent_indexes.sql
 --
 -- Only missing or invalid indexes are built, so steady-state deploys take zero table locks.
--- Any INVALID index left behind by an earlier interrupted concurrent build is dropped
--- concurrently before retrying. A 90s lock_timeout exceeds the 45s default statement_timeout
--- during WaitForVirtualLocks while bounding stalls; reruns are safe and self-healing.
--- An advisory lock prevents automated deploys and manual reruns from overlapping.
+-- The original index set below repairs invalid builds by dropping them concurrently.
+-- The upload index instead stops for coordinated recovery (see below). A 90s
+-- lock_timeout bounds waits for conflicting transactions. The session advisory
+-- lock prevents automated deploys and cooperating manual runs from overlapping.
 
 SET statement_timeout = 0;
 SET lock_timeout = '90s';
@@ -39,8 +41,13 @@ WHERE n.nspname = 'public'
     'delta_files_path_key_cover_idx',
     'idx_devices_app_onboarding_signals_updated_at',
     'idx_daily_version_app_id_date_installed',
+    'idx_version_meta_late_recorded',
     'idx_channel_devices_normalized_device_id_app',
-    'idx_channel_devices_app_normalized_device_id'
+    'idx_channel_devices_app_normalized_device_id',
+    'idx_version_usage_app_version_time',
+    'idx_version_usage_app_time_version',
+    'idx_version_usage_timestamp',
+    'idx_bandwidth_usage_app_time'
   )
 ORDER BY c.relname
 \gexec
@@ -51,6 +58,10 @@ ORDER BY c.relname
 SELECT items.sql_stmt
 FROM (
   VALUES
+    -- 20261230021000_index_version_meta_storage_freshness.sql
+    -- Only late arrivals need a second storage freshness index.
+    (0, 'idx_version_meta_late_recorded',
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_meta_late_recorded ON public.version_meta (app_id, recorded_at) WHERE "timestamp" < recorded_at - interval '1 hour';$idx$),
     -- Query #1: covering unique index for upsert_delta_files / insert_version_files (Index-Only Scan).
     (1, 'delta_files_entry_key_cover_idx',
       'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS delta_files_entry_key_cover_idx ON public.delta_files USING btree (entry_key) INCLUDE (id, file_size);'),
@@ -65,7 +76,19 @@ FROM (
     -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
     -- Leading normalized expression avoids stealing exact-match (app_id, device_id) SELECT queries.
     (5, 'idx_channel_devices_normalized_device_id_app',
-      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$)
+      $idx$CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channel_devices_normalized_device_id_app ON public.channel_devices USING btree (pg_catalog.lower(pg_catalog.btrim(device_id, E' \t\r\n')), app_id);$idx$),
+    -- Release live series query (get_release_live_series.sql) on version_usage.
+    (6, 'idx_version_usage_app_version_time',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_app_version_time ON public.version_usage USING btree (app_id, version_name, "timestamp");'),
+    -- Default read_version_usage (p_channel_id IS NULL, called by cron_stat_app).
+    (7, 'idx_version_usage_app_time_version',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_app_time_version ON public.version_usage USING btree (app_id, "timestamp", version_name);'),
+    -- 1-minute window health scan in get_update_stats().
+    (8, 'idx_version_usage_timestamp',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_version_usage_timestamp ON public.version_usage USING btree ("timestamp");'),
+    -- Per-app bandwidth rollups (read_bandwidth_usage) and 30-day active-app scans (process_cron_stats_jobs).
+    (9, 'idx_bandwidth_usage_app_time',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bandwidth_usage_app_time ON public.bandwidth_usage USING btree (app_id, "timestamp");')
 ) AS items(ord, index_name, sql_stmt)
 WHERE NOT EXISTS (
   SELECT 1
@@ -126,5 +149,62 @@ AND EXISTS (
 )
 ORDER BY pairs.old_idx
 \gexec
+
+-- Keep this build separate from the other maintenance budgets. A serial
+-- build limits worker fan-out, not total bytes or IOPS. The table is still
+-- scanned twice. Build only if missing. Never drop or replace an existing
+-- upload index here: a separate name-based DROP can race a replacement even
+-- after checking the OID, validity and active locks.
+--
+-- Manual DDL for this index MUST hold the same session lock as this script.
+-- Recovery after interruption (direct psql session, autocommit, ON_ERROR_STOP):
+--   SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended('capgo:top_queries_concurrent_indexes', 0));
+-- Continue ONLY if true. Verify no other builder is active and inspect the row:
+--   SELECT indisvalid, pg_catalog.pg_get_indexdef(indexrelid) FROM pg_catalog.pg_index
+--   WHERE indexrelid = pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload');
+-- Only for an invalid index with the exact intended definition below, run:
+--   SET lock_timeout = '90s';
+--   SET statement_timeout = '20min';
+--   SET client_connection_check_interval = '5s';
+--   SET max_parallel_maintenance_workers = 0;
+--   REINDEX INDEX CONCURRENTLY public.idx_app_versions_unfinished_upload;
+-- Close the session to release the lock, then rerun this script to verify.
+-- Investigate mismatches separately. Never rebuild a valid replacement.
+SELECT pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload') IS NULL AS build_upload_index
+\gset
+
+\if :build_upload_index
+SET client_connection_check_interval = '5s';
+SET statement_timeout = '20min';
+SET max_parallel_maintenance_workers = 0;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_versions_unfinished_upload
+ON public.app_versions (app_id) WHERE storage_provider = 'r2-direct' AND deleted = false;
+RESET max_parallel_maintenance_workers;
+RESET client_connection_check_interval;
+SET statement_timeout = 0;
+\endif
+
+-- IF NOT EXISTS also accepts a different object with the same name. Fail
+-- the maintenance job rather than silently accepting a missing or wrong index.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_index AS i
+    JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
+    JOIN pg_catalog.pg_am AS am ON am.oid = c.relam
+    WHERE i.indexrelid = pg_catalog.to_regclass('public.idx_app_versions_unfinished_upload')
+      AND i.indrelid = 'public.app_versions'::regclass
+      AND i.indisvalid AND i.indisready AND NOT i.indisunique
+      AND am.amname = 'btree' AND i.indnatts = 1
+      AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, false) = 'app_id'
+      AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) =
+        $pred$((storage_provider = 'r2-direct'::text) AND (deleted = false))$pred$
+  ) THEN
+    RAISE EXCEPTION 'Missing, invalid or unexpected idx_app_versions_unfinished_upload on public.app_versions'
+      USING HINT = 'Follow coordinated recovery in scripts/ops/top_queries_concurrent_indexes.sql';
+  END IF;
+END
+$$;
 
 SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('capgo:top_queries_concurrent_indexes', 0));

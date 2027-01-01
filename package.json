@@ -1,7 +1,7 @@
 {
   "name": "capgo-app",
   "type": "module",
-  "version": "32.5.2",
+  "version": "32.8.4",
   "private": true,
   "workspaces": [
     "cli",
@@ -158,6 +158,7 @@
     "deploy:cloudflare:plugin:preprod": "bun scripts/cloudflare.ts deploy plugin preprod",
     "deploy:cloudflare:plugins:prod": "bun run deploy:cloudflare:plugin_eu:prod",
     "deploy:cloudflare:plugin_eu:prod": "bun scripts/deploy-plugin-eu.ts",
+    "deploy:cloudflare:plugin_near:prod": "bun scripts/cloudflare.ts deploy plugin near_prod",
     "deploy:cloudflare_env:api:prod": "bunx wrangler secret bulk internal/cloudflare/.env.prod --name capgo_api-prod",
     "deploy:cloudflare_env:api:preprod": "bunx wrangler secret bulk internal/cloudflare/.env.preprod --name capgo_api-preprod",
     "deploy:cloudflare:posthog:queues": "bun scripts/ensure-posthog-queues.ts",

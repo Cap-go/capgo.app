@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { app } from '../backend/functions/_backend/triggers/cron_email.ts'
+import { app, CRON_EMAIL_BENTO_BATCH_TOTAL_TIMEOUT_MS } from '../backend/functions/_backend/triggers/cron_email.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   prepare: vi.fn(),
   send: vi.fn(),
   close: vi.fn(),
+  sendBatch: vi.fn(),
   sendWeekly: vi.fn(),
 }))
 
@@ -32,7 +33,7 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: mocks.close,
 }))
 vi.mock('../backend/functions/_backend/utils/stats.ts', () => ({ readStatsVersion: mocks.stats }))
-vi.mock('../backend/functions/_backend/utils/org_email_notifications.ts', () => ({ prepareEmailToOrgMembers: mocks.prepare, sendEmailToOrgMembers: mocks.sendWeekly }))
+vi.mock('../backend/functions/_backend/utils/org_email_notifications.ts', () => ({ prepareEmailToOrgMembers: mocks.prepare, sendEmailBatchToOrgMembers: mocks.sendBatch, sendEmailToOrgMembers: mocks.sendWeekly }))
 vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
 vi.mock('../backend/functions/_backend/utils/plans.ts', () => ({ findBestPlan: vi.fn() }))
 vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({ getCurrentPlanNameOrg: vi.fn(), getOrgExtraMau: vi.fn() }))
@@ -56,6 +57,7 @@ function run(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.resetAllMocks()
   mocks.prepare.mockResolvedValue({ send: mocks.send })
+  mocks.sendBatch.mockResolvedValue(1)
   mocks.queryJson.mockResolvedValue([deploy])
   mocks.query.mockResolvedValue({ rows: [] })
   mocks.stats.mockResolvedValue([
@@ -238,7 +240,7 @@ describe('org-batched weekly/monthly reports', () => {
     expect(mocks.queryJson).not.toHaveBeenCalled()
   })
 
-  it('resolves recipients once per org and emails only apps with installs or failures', async () => {
+  it('batches weekly reports across orgs and emails only apps with installs or failures', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-01-03T12:30:00Z'))
     try {
@@ -251,13 +253,33 @@ describe('org-batched weekly/monthly reports', () => {
       expect((await batch('weekly_install_stats', ['app.a1', 'app.a2', 'app.a3', 'app.b1', 'app.deleted'])).status).toBe(200)
       expect(mocks.queryJson).toHaveBeenCalledOnce()
       expect(mocks.queryJson).toHaveBeenCalledWith(null, expect.stringContaining('LEFT JOIN public.daily_version'), ['2025-12-27', '2026-01-03', '{"app.a1","app.a2","app.a3","app.b1","app.deleted"}'])
-      expect(mocks.prepare).toHaveBeenCalledTimes(2)
-      expect(mocks.prepare).toHaveBeenCalledWith(expect.anything(), 'user:weekly_stats', 'weekly_stats', orgA, undefined, { requireCompleteRecipients: true })
-      expect(mocks.prepare).toHaveBeenCalledWith(expect.anything(), 'user:weekly_stats', 'weekly_stats', orgB, undefined, { requireCompleteRecipients: true })
-      expect(mocks.send.mock.calls.map(call => call[0].app_id)).toEqual(['app.a1', 'app.a2', 'app.b1'])
-      expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({
-        app_id: 'app.a1', window_start: '2025-12-27', window_end: '2026-01-03', weekly_install: '20', weekly_fail: '0', weekly_check_requests: '5',
-      }))
+      expect(mocks.sendBatch).toHaveBeenCalledOnce()
+      expect(mocks.sendBatch).toHaveBeenCalledWith(
+        expect.anything(),
+        'user:weekly_stats',
+        'weekly_stats',
+        [
+          {
+            orgId: orgA,
+            eventData: expect.objectContaining({
+              app_id: 'app.a1',
+              window_start: '2025-12-27',
+              window_end: '2026-01-03',
+              weekly_install: '20',
+              weekly_fail: '0',
+              weekly_check_requests: '5',
+            }),
+          },
+          { orgId: orgA, eventData: expect.objectContaining({ app_id: 'app.a2' }) },
+          { orgId: orgB, eventData: expect.objectContaining({ app_id: 'app.b1' }) },
+        ],
+        undefined,
+        {
+          requireCompleteRecipients: true,
+          retryOnExplicitRejection: true,
+          totalTimeoutMs: CRON_EMAIL_BENTO_BATCH_TOTAL_TIMEOUT_MS,
+        },
+      )
       expect(mocks.sendWeekly).not.toHaveBeenCalled()
       expect(mocks.close).toHaveBeenCalledOnce()
     }
@@ -272,21 +294,49 @@ describe('org-batched weekly/monthly reports', () => {
       { app_id: 'app.a2', owner_org: orgA, all_updates: null, failed_updates: '1', update_checks: '5' },
     ])
     expect((await batch('weekly_install_stats', ['app.a1', 'app.a2'])).status).toBe(500)
-    expect(mocks.prepare).not.toHaveBeenCalled()
+    expect(mocks.sendBatch).not.toHaveBeenCalled()
     expect(mocks.send).not.toHaveBeenCalled()
   })
 
-  it('sends nothing when recipient resolution fails for one org', async () => {
+  it('propagates recipient resolution failure so the queue message retries', async () => {
     mocks.queryJson.mockResolvedValue([
       { app_id: 'app.a1', owner_org: orgA, all_updates: '20', failed_updates: '0', update_checks: '5' },
       { app_id: 'app.b1', owner_org: orgB, all_updates: '1', failed_updates: '0', update_checks: '1' },
     ])
-    mocks.prepare.mockResolvedValueOnce({ send: mocks.send }).mockRejectedValueOnce(new Error('Recipient DB unavailable'))
+    mocks.sendBatch.mockRejectedValueOnce(new Error('Recipient DB unavailable'))
     expect((await batch('weekly_install_stats', ['app.a1', 'app.b1'])).status).toBe(500)
     expect(mocks.send).not.toHaveBeenCalled()
   })
 
-  it('emails monthly stats for apps with bundles or publishes once per org', async () => {
+  it('propagates explicit Bento batch rejection so the queue message retries', async () => {
+    mocks.queryJson.mockResolvedValue([
+      { app_id: 'app.a1', owner_org: orgA, all_updates: '20', failed_updates: '0', update_checks: '5' },
+    ])
+    mocks.sendBatch.mockRejectedValueOnce(new Error('Bento batch delivery rejected before acceptance for user:weekly_stats'))
+    expect((await batch('weekly_install_stats', ['app.a1'])).status).toBe(500)
+  })
+
+  it('returns 200 when bounded batch delivery stops after partial acceptance so the queue does not replay duplicates', async () => {
+    mocks.queryJson.mockResolvedValue([
+      { app_id: 'app.a1', owner_org: orgA, all_updates: '20', failed_updates: '0', update_checks: '5' },
+    ])
+    mocks.sendBatch.mockResolvedValueOnce(1000)
+    expect((await batch('weekly_install_stats', ['app.a1'])).status).toBe(200)
+    expect(mocks.sendBatch).toHaveBeenCalledWith(
+      expect.anything(),
+      'user:weekly_stats',
+      'weekly_stats',
+      expect.any(Array),
+      undefined,
+      {
+        requireCompleteRecipients: true,
+        retryOnExplicitRejection: true,
+        totalTimeoutMs: CRON_EMAIL_BENTO_BATCH_TOTAL_TIMEOUT_MS,
+      },
+    )
+  })
+
+  it('emails monthly stats for apps with bundles or publishes in one org batch', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-03-01T12:00:00Z'))
     try {
@@ -297,12 +347,22 @@ describe('org-batched weekly/monthly reports', () => {
       ])
       expect((await batch('monthly_create_stats', ['app.a1', 'app.a2', 'app.a3'])).status).toBe(200)
       expect(mocks.queryJson).toHaveBeenCalledWith(null, expect.stringContaining('CROSS JOIN public.apps'), ['2026-02-01T00:00:00.000Z', '2026-03-01T00:00:00.000Z', '{"app.a1","app.a2","app.a3"}'])
-      expect(mocks.prepare).toHaveBeenCalledOnce()
-      expect(mocks.prepare).toHaveBeenCalledWith(expect.anything(), 'org:monthly_create_stats', 'monthly_stats', orgA, undefined, { requireCompleteRecipients: true })
-      expect(mocks.send.mock.calls.map(call => call[0])).toEqual([
-        { app_id: 'app.a1', month_name: 'February', monthly_bundles_created: '2', monthly_publishes: '0' },
-        { app_id: 'app.a2', month_name: 'February', monthly_bundles_created: '0', monthly_publishes: '4' },
-      ])
+      expect(mocks.sendBatch).toHaveBeenCalledOnce()
+      expect(mocks.sendBatch).toHaveBeenCalledWith(
+        expect.anything(),
+        'org:monthly_create_stats',
+        'monthly_stats',
+        [
+          { orgId: orgA, eventData: { app_id: 'app.a1', month_name: 'February', monthly_bundles_created: '2', monthly_publishes: '0' } },
+          { orgId: orgA, eventData: { app_id: 'app.a2', month_name: 'February', monthly_bundles_created: '0', monthly_publishes: '4' } },
+        ],
+        undefined,
+        {
+          requireCompleteRecipients: true,
+          retryOnExplicitRejection: true,
+          totalTimeoutMs: CRON_EMAIL_BENTO_BATCH_TOTAL_TIMEOUT_MS,
+        },
+      )
     }
     finally {
       vi.useRealTimers()
@@ -312,6 +372,7 @@ describe('org-batched weekly/monthly reports', () => {
   it('does not resolve recipients when no app has anything to report', async () => {
     mocks.queryJson.mockResolvedValue([{ app_id: 'app.a3', owner_org: orgA, bundle_count: 0, publish_count: 0 }])
     expect((await batch('monthly_create_stats', ['app.a3'])).status).toBe(200)
+    expect(mocks.sendBatch).not.toHaveBeenCalled()
     expect(mocks.prepare).not.toHaveBeenCalled()
   })
 

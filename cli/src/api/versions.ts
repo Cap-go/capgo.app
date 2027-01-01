@@ -4,6 +4,7 @@ import { log } from '@clack/prompts'
 import { Table } from '@sauber/table'
 import { CliUserError } from '../shared/cli-user-error'
 import { invokeCapgoCliApiResultWithRetry } from '../shared/retryable-capgo-api-error'
+import { formatTable } from '../terminal-table'
 import { formatCapgoCliInvokeError, formatError, getCapgoCliHttpStatus, getHumanDate, invokeCapgoCliApi, readCapgoCliApiErrorPayload } from '../utils'
 import { checkVersionNotUsedInChannel } from './channels'
 import { setBundlesDeleted } from './cli-data'
@@ -130,13 +131,18 @@ async function throwBundleHttpInvokeError(
 /** A bundle row without the heavy per-file `manifest` and `native_packages` arrays. */
 export type BundleSummaryRow = Omit<AppVersionRow, 'manifest' | 'native_packages'>
 
-async function fetchBundlePages(appid: string, options: CapgoHttpOptions & Pick<VersionOptions, 'invoke'>) {
+// A rolling deploy can serve compact rows and legacy summaries on different pages.
+type BundleListRow = BundleSummaryRow | (Pick<AppVersionRow, 'id' | 'name' | 'created_at'> & { encrypted: boolean })
+
+async function fetchBundlePages(appid: string, options: CapgoHttpOptions & Pick<VersionOptions, 'invoke'> & { sdkList?: boolean }) {
   const invoke = options.invoke ?? invokeCapgoCliApi
-  const all: BundleSummaryRow[] = []
+  const all: BundleListRow[] = []
   let page = 0
   while (true) {
     const params = new URLSearchParams({ app_id: appid, page: String(page), limit: String(BUNDLE_LIST_LIMIT), fields: 'summary' })
-    const { data, error } = await invoke<BundleSummaryRow[]>(
+    if (options.sdkList)
+      params.set('sdk_list', '1')
+    const { data, error } = await invoke<BundleListRow[]>(
       `bundle?${params.toString()}`,
       {
         apikey: options.apikey,
@@ -147,6 +153,9 @@ async function fetchBundlePages(appid: string, options: CapgoHttpOptions & Pick<
     )
     if (error)
       await throwBundleHttpInvokeError(appid, error, 'list', !!options.silent, 'app.read_bundles')
+    // A truncated JSON response decodes to null. Never return a partial SDK history.
+    if (options.sdkList && !Array.isArray(data))
+      throw new Error(`Could not list bundles for app ${appid}: unexpected response`)
     const batch = Array.isArray(data) ? data : []
     all.push(...batch)
     // A backend without `limit`/`fields` support answers fixed 50-row pages of full rows (they
@@ -369,27 +378,30 @@ export function displayBundles(
     return
   }
 
-  const t = new Table()
-  t.theme = Table.roundTheme
-  t.headers = ['Version', 'Created', 'Keep']
-  t.rows = []
-
-  for (const row of data.toReversed()) {
-    t.rows.push([
-      row.name,
-      getHumanDate(row.created_at),
-      row.keep ?? '',
-    ])
-  }
+  const headers = ['Version', 'Created', 'Keep']
+  const rows = data.toReversed().map(row => [row.name, getHumanDate(row.created_at), row.keep ?? ''])
 
   log.success('Bundles')
-  log.success(t.toString())
+  // Unexpected non-string API values have type-specific alignment and styling.
+  if (rows.some(row => row.some(cell => typeof cell !== 'string'))) {
+    const table = new Table()
+    table.theme = Table.roundTheme
+    table.headers = headers
+    table.rows = rows
+    log.success(table.toString())
+    return
+  }
+
+  // Match @sauber/table's UTF-16 padding, including ANSI codes and keep markers.
+  log.success(formatTable({ headers, rows, measureWidth: value => value.length }))
 }
 
+export function getActiveAppVersions(apikeyOrClient: string | CapgoClient, appid: string, options: VersionOptions & { sdkList: true }): Promise<BundleListRow[]>
+export function getActiveAppVersions(apikeyOrClient: string | CapgoClient, appid: string, options?: VersionOptions & { sdkList?: false }): Promise<BundleSummaryRow[]>
 export async function getActiveAppVersions(
   apikeyOrClient: string | CapgoClient,
   appid: string,
-  options: VersionOptions = {},
+  options: VersionOptions & { sdkList?: boolean } = {},
 ) {
   const { silent = false } = options
   const apikey = typeof apikeyOrClient === 'string' ? apikeyOrClient : options.apikey
@@ -400,6 +412,7 @@ export async function getActiveAppVersions(
   return await fetchBundlePages(appid, {
     apikey,
     silent,
+    sdkList: options.sdkList,
     apiHost: options.apiHost,
     invoke: options.invoke,
   })

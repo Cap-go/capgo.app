@@ -12,7 +12,6 @@ import {
   greaterThan,
   lessThan,
   parse,
-  tryParse,
 } from '@std/semver'
 import { defaultAppStatusMiss, getAppStatus, setAppStatus } from './appStatus.ts'
 import { mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from './deviceDataCollection.ts'
@@ -20,6 +19,7 @@ import { getBundleUrl, getManifestUrl, servingDownloadGrant } from './downloadUr
 import { BRES, simpleError200 } from './hono.ts'
 import { notifyLegacyChannelShutdownForPassiveOverride } from './legacy_channel_shutdown.ts'
 import { cloudlog } from './logging.ts'
+import { isValidNativeBuild } from './nativeBuild.ts'
 import { sendNotifOrgCached } from './notifications.ts'
 import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
 import { closeClient, createLazyPgClient, getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres, getChannelDeviceOverridePg, getDatabaseURL, getPgExecutor, getReadReplicaBinding, getLazyPgQueryCount, getOverriddenDeviceIdsPg, getPgClient, refreshReplicationLag, requestInfosChannelDevicePostgres, requestInfosChannelPostgres, requestInfosPostgres, requestManifestEntriesPostgres, setReplicationLagHeader, withReadOnlyPgTransientRetry } from './pg.ts'
@@ -40,7 +40,7 @@ import { getUpdateResponseKind, resToVersion, updateResponseSupportsManifest } f
 import { isUpdateEnumerationLimited, recordUpdateEnumerationMiss, updateEnumerationLimitedResponse } from './updateOracleGuard.ts'
 import { canServeUpToDateFromCache, getUpdateReadCache, setUpdateReadCache } from './updateReadCache.ts'
 import { getCachedDefaultChannel, planValidUntilMs, shouldUseUpdatesEdgeCache } from './updatesEdgeCache.ts'
-import { backgroundTask, BROTLI_MIN_UPDATER_VERSION_V7, fixSemver, isDeprecatedPluginVersion, isInternalVersionName, isVersionDeleted } from './utils.ts'
+import { backgroundTask, BROTLI_MIN_UPDATER_VERSION_V7, isDeprecatedPluginVersion, isInternalVersionName, isVersionDeleted } from './utils.ts'
 
 export { getUpdateResponseKind, resToVersion, type UpdateResponseKind } from './update_response.ts'
 
@@ -398,13 +398,15 @@ export async function updateWithPG(
   if (!app_id || !device_id || !version_build || !version_name || !platform) {
     return updateError200(c, 'missing_info', 'Cannot find device_id or app_id')
   }
-  const coerce = tryParse(fixSemver(body.version_build))
+  const validNativeBuild = isValidNativeBuild(body.version_build)
 
   // Overlap owner lookup with default-channel prefetch on a second Hyperdrive
   // client when app-status cache already says cloud. Cuts Request Duration by
   // one serial replica RTT on the common path (CF chart != waitUntil).
   // Prefetch failures must never block owner — degrade to serial requestInfos.
   let prefetchedChannel: Awaited<ReturnType<typeof requestInfosChannelPostgres>> | null = null
+  let channelPrefetchSettled = false
+  let channelPrefetchValue: Awaited<ReturnType<typeof requestInfosChannelPostgres>> | null = null
   const startOwner = performance.now()
   const edgeCache = shouldUseUpdatesEdgeCache(c, app_id, device_id)
   const ownerPromise = edgeCache
@@ -413,7 +415,7 @@ export async function updateWithPG(
     : getAppOwnerPostgres(c, app_id, pgDb, PLAN_LIMIT, { ...UPDATES_OWNER_PG_OPTIONS, includeTrialAt: getSnippetEdgeAnswerBps(c) > 0 })
   // Answered by the KV plugin state: the same client, no second connection.
   const servedFromState = pluginStateQueriesFor(pgDb, app_id) !== null
-  const channelPrefetchPromise = cachedStatus === 'cloud' && coerce
+  const channelPrefetchPromise = cachedStatus === 'cloud' && validNativeBuild
     ? (async () => {
         try {
           if (servedFromState)
@@ -456,8 +458,16 @@ export async function updateWithPG(
         catch {
           return null
         }
-      })()
-    : Promise.resolve(null)
+      })().then((value) => {
+        channelPrefetchSettled = true
+        channelPrefetchValue = value ?? null
+        return channelPrefetchValue
+      }, () => {
+        channelPrefetchSettled = true
+        channelPrefetchValue = null
+        return null
+      })
+    : null
   const appOwner = await ownerPromise
   if (pathTiming)
     pathTiming.ownerMs = Math.round(performance.now() - startOwner)
@@ -512,7 +522,7 @@ export async function updateWithPG(
   const isDeprecated = isDeprecatedPluginVersion(pluginVersion)
   // Ensure there is manifest and the plugin version support manifest fetching (v5.10.0+, v6.25.0+, v7.0.35+)
   const fetchManifestEntries = manifestBundleCount > 0 && !isDeprecatedPluginVersion(pluginVersion, undefined, undefined, BROTLI_MIN_UPDATER_VERSION_V7)
-  if (!coerce) {
+  if (!validNativeBuild) {
     // get app owner with app_id
     await backgroundTask(c, sendNotifOrgCached(c, 'user:semver_issue', {
       app_id,
@@ -548,37 +558,50 @@ export async function updateWithPG(
 
   // Only query link/comment if plugin supports it (v5.35.0+, v6.35.0+, v7.35.0+, v8.35.0+) AND app has expose_metadata enabled
   const needsMetadata = appOwner.expose_metadata && !isDeprecatedPluginVersion(pluginVersion, '5.35.0', '6.35.0', '7.35.0', '8.35.0')
-
-  // Consume prefetch only after owner gates. Bound wait so a stalled second
-  // client cannot hold /updates; fail open to serial requestInfos.
-  try {
-    let settled = false
-    prefetchedChannel = await Promise.race([
-      channelPrefetchPromise.then((value) => {
-        settled = true
-        return value
-      }),
-      new Promise<null>((resolve) => {
-        setTimeout(() => resolve(null), CHANNEL_PREFETCH_WAIT_MS)
-      }),
-    ])
-    if (!settled)
-      prefetchedChannel = null
-  }
-  catch {
-    prefetchedChannel = null
-  }
-
-  const startRequestInfos = performance.now()
   const hasPausedRolloutVersions = Array.isArray(rolloutPausedVersionNames) && rolloutPausedVersionNames.length > 0
   const isPausedRolloutVersion = hasPausedRolloutVersions && rolloutPausedVersionNames.includes(version_name)
   const shouldUseRolloutPath = (rolloutChannelCount ?? 0) > 0 || isPausedRolloutVersion
-  const canUseChannelPrefetch = Boolean(
-    prefetchedChannel
+  const canUseChannelPrefetchResult = Boolean(
+    channelPrefetchPromise
     && !needsMetadata
     && !shouldUseRolloutPath
     && !channelSelfOverride,
   )
+
+  // Consume prefetch only when it will actually be used after owner gates.
+  // Skip the bounded wait when rollout, metadata, or self-override will discard
+  // the prefetched row anyway, and always clear the timeout timer in finally.
+  if (canUseChannelPrefetchResult && channelPrefetchPromise) {
+    if (channelPrefetchSettled) {
+      prefetchedChannel = channelPrefetchValue
+    }
+    else {
+      let timerId: ReturnType<typeof setTimeout> | undefined
+      try {
+        prefetchedChannel = await Promise.race([
+          channelPrefetchPromise,
+          new Promise<null>((resolve) => {
+            timerId = setTimeout(() => resolve(null), CHANNEL_PREFETCH_WAIT_MS)
+          }),
+        ])
+        if (!channelPrefetchSettled)
+          prefetchedChannel = null
+      }
+      catch {
+        prefetchedChannel = null
+      }
+      finally {
+        if (timerId !== undefined)
+          clearTimeout(timerId)
+      }
+    }
+  }
+  else if (channelPrefetchPromise) {
+    void channelPrefetchPromise.catch(() => {})
+  }
+
+  const startRequestInfos = performance.now()
+  const canUseChannelPrefetch = Boolean(prefetchedChannel)
   let requestedInto: Awaited<ReturnType<typeof requestInfosPostgres>>
   if (canUseChannelPrefetch) {
     let channelOverride: Awaited<ReturnType<typeof requestInfosChannelDevicePostgres>> | null = null
@@ -1379,6 +1402,21 @@ async function updateWithPluginState(
   finally {
     await lazy.close()
   }
+}
+
+/**
+ * /updates answered from the plugin state alone, or null: never reads the
+ * database, and never answers what only the EU worker may decide (an app the
+ * state does not hold, or an old plugin whose channel lives in the
+ * CHANNEL_SELF_STORE KV, which is only current next to the EU worker).
+ */
+export async function answerUpdateFromPluginState(c: Context, body: AppInfos) {
+  if (usesLegacyChannelSelfStoreVersion(parse(body.plugin_version || '2.3.3')))
+    return null
+  const pluginState = await startPluginStateRequest(c, body.app_id, body.device_id ?? '')
+  if (!pluginState?.exists)
+    return null
+  return updateWithPluginState(c, body, defaultAppStatusMiss(), pluginState, performance.now())
 }
 
 async function updateWithDatabase(

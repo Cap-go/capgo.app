@@ -2,7 +2,7 @@ import type { ManifestUploadObjectReader, StoredManifestObject } from '../backen
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resolveManifestUploadResponse } from '../cli/src/bundle/manifest-upload.ts'
-import { verifyManifestSizeReceipts } from '../backend/functions/_backend/utils/manifest_size_receipt.ts'
+import { MANIFEST_SIZE_RECEIPT_CONCURRENCY, verifyManifestSizeReceiptFacts, verifyManifestSizeReceipts } from '../backend/functions/_backend/utils/manifest_size_receipt.ts'
 import { createManifestUploadResponse, validateManifestUploadRequest } from '../backend/functions/_backend/utils/manifest_upload.ts'
 import { createManifestReuseReceipts, createR2ManifestObjectReader, describeStorageFailure, findExistingManifestObjects, MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES } from '../backend/functions/_backend/utils/manifest_upload_reuse.ts'
 
@@ -145,6 +145,86 @@ describe('server-side manifest existence check', () => {
     expect(receipts.size).toBe(0)
     expect(calls.heads).toEqual([])
   })
+
+  it('signs 5,000 and 10,000 reused entries with one key import, bounded concurrency, preserved order, and real verification', { timeout: 30_000 }, async () => {
+    for (const count of [5_000, 10_000]) {
+      const wanted = paths(count)
+      const objects = new Map(wanted.map((path, index) => [path, storedObject(100 + index)]))
+      const { reader } = fakeReader(objects, { pageSize: 1_000 })
+
+      const importSpy = vi.spyOn(crypto.subtle, 'importKey')
+      const originalSign = crypto.subtle.sign.bind(crypto.subtle)
+      let active = 0
+      let maxActive = 0
+      vi.spyOn(crypto.subtle, 'sign').mockImplementation(async (...args) => {
+        maxActive = Math.max(maxActive, ++active)
+        try {
+          return await originalSign(...args)
+        }
+        finally {
+          active--
+        }
+      })
+
+      const result = await createManifestReuseReceipts(reader, RECEIPT_SECRET, BUCKET, PREFIX, wanted)
+      expect(result.failures).toBe(0)
+      expect(result.allMissingProven).toBe(true)
+      expect(result.receipts.size).toBe(count)
+      expect([...result.receipts.keys()]).toEqual(wanted)
+      expect(importSpy).toHaveBeenCalledTimes(1)
+      expect(maxActive).toBeGreaterThan(1)
+      expect(maxActive).toBeLessThanOrEqual(MANIFEST_SIZE_RECEIPT_CONCURRENCY)
+
+      vi.restoreAllMocks()
+
+      const facts = await verifyManifestSizeReceiptFacts(
+        RECEIPT_SECRET,
+        BUCKET,
+        wanted.map(path => ({ path, receipt: result.receipts.get(path)! })),
+      )
+      expect(facts).toHaveLength(count)
+      expect(facts![0]!.size).toBe(100)
+      expect(facts![count - 1]!.size).toBe(100 + count - 1)
+    }
+  })
+
+  it('handles partial receipt signing failures deterministically without claiming allMissingProven', async () => {
+    const wanted = paths(10)
+    const objects = new Map(wanted.map((path, index) => [
+      path,
+      index === 2 || index === 7 ? { ...storedObject(10), size: -1 } : storedObject(50 + index),
+    ]))
+    const { reader } = fakeReader(objects)
+    const result = await createManifestReuseReceipts(reader, RECEIPT_SECRET, BUCKET, PREFIX, wanted)
+    expect(result.failures).toBe(2)
+    expect(result.firstFailure).toBe('receipt:Error')
+    expect(result.allMissingProven).toBe(false)
+    expect([...result.receipts.keys()]).toEqual(wanted.filter((_, index) => index !== 2 && index !== 7))
+    const verified = await verifyManifestSizeReceipts(
+      RECEIPT_SECRET,
+      [...result.receipts.entries()].map(([path, receipt]) => ({ path, receipt })),
+      BUCKET,
+    )
+    expect(verified).toEqual([50, 51, 53, 54, 55, 56, 58, 59])
+  })
+
+  it('falls back cleanly if HMAC key import fails during reuse receipt signing', async () => {
+    const wanted = paths(4)
+    const { reader } = fakeReader(new Map(wanted.map(path => [path, storedObject(12)])))
+    vi.spyOn(crypto.subtle, 'importKey').mockRejectedValueOnce(new Error('crypto unavailable'))
+    try {
+      const result = await createManifestReuseReceipts(reader, RECEIPT_SECRET, BUCKET, PREFIX, wanted)
+      expect(result.receipts.size).toBe(0)
+      expect(result.failures).toBe(4)
+      expect(result.firstFailure).toBe('receipt:Error')
+      expect(result.allMissingProven).toBe(false)
+    }
+    finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  afterEach(() => vi.restoreAllMocks())
 })
 
 /** Keys as production builds them: sha256 of the file hash, then the file name. */

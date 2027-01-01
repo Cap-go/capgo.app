@@ -1,4 +1,4 @@
-import type { PlanAction } from './plan_sql.ts'
+import { type PlanAction, utcTodayDateString } from './plan_sql.ts'
 import {
   deleteChannelDevice,
   getAppBlockProviderInfraRequests,
@@ -40,7 +40,7 @@ import { backgroundTask, existInEnv, getEnv } from '../utils/utils.ts'
 import { CacheHelper } from './cache.ts'
 import { getChannelSelfOverride, isChannelSelfStoreEnabled, shouldReadChannelSelfOverrideForPluginVersion } from './channelSelfStore.ts'
 import { getClientDbRegionSB } from './geolocation.ts'
-import { freshQueryArgs } from './hyperdriveFreshRead.ts'
+import { freshQueryArgs, inFreshReads } from './hyperdriveFreshRead.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { isDatabaseOriginError, isReadOnlyPgConnectionRetryError } from './pg_errors.ts'
 import { inheritPgAccessMode, readOnlyStartupOptions, setPgAccessMode } from './pg_transaction_mode.ts'
@@ -977,6 +977,10 @@ const MANIFEST_ROWS_CACHE_PATH = '/.manifest-rows-v1'
 // sets manifest_count, and never rewrites them. A non-empty row set is final and
 // safe to keep a day; empty sets are not cached because the insert may land later.
 const MANIFEST_ROWS_CACHE_TTL_SECONDS = 86400
+// Mostly manifests too big for the KV state (several MB) reach this cache:
+// inside the default 20 ms their body rarely arrives, and the hit was dropped
+// for another full replica read. Past 150 ms the replica is the faster answer.
+const MANIFEST_ROWS_CACHE_BODY_TIMEOUT_MS = 150
 
 interface ManifestRow { file_name: string, file_hash: string, s3_path: string }
 
@@ -992,7 +996,7 @@ export async function requestManifestEntriesPostgres(
   // Cache raw rows by version id (not final download URLs — those embed device_id).
   const helper = new CacheHelper(c)
   const cacheKey = helper.buildRequest(MANIFEST_ROWS_CACHE_PATH, { version_id: String(versionId) })
-  const cached = await helper.matchJson<ManifestRow[]>(cacheKey)
+  const cached = await helper.matchJson<ManifestRow[]>(cacheKey, { bodyTimeoutMs: MANIFEST_ROWS_CACHE_BODY_TIMEOUT_MS })
   if (cached)
     return cached
 
@@ -1273,6 +1277,7 @@ export async function queryAppOwnerPostgres(
   if (state)
     return finishAppOwnerRow(c, appId, await state.appOwner(actions, options.includeTrialAt === true))
   const planParams = {
+    todayDate: utcTodayDateString(),
     checkMau: actions.includes('mau'),
     checkStorage: actions.includes('storage'),
     appId,
@@ -1282,7 +1287,7 @@ export async function queryAppOwnerPostgres(
     ? await getAppOwnerWithTrial.run(pgDb, planParams)
     : await getAppOwner.run(pgDb, planParams)
 
-  if (!appOwner)
+  if (!appOwner && inFreshReads())
     recordMissingAppRead(c, appId, (pgDb as { $client?: object }).$client)
   return finishAppOwnerRow(c, appId, appOwner)
 }
@@ -1296,13 +1301,13 @@ interface MissingAppRead {
 const missingAppReads = new WeakMap<object, Map<string, MissingAppRead>>()
 
 /**
- * This request read "no such app" from the database itself (the plan
- * expression uses CURRENT_DATE, so Hyperdrive never answers it from its
- * query cache). Remembers the replica of the client that ran the query (a
- * request can open clients on different replicas) and whether this isolate
- * measured it current at that moment, synchronously and fail-closed; both
- * decide how long that answer may be kept (appStatus.ts). An answer from a
- * read cache records nothing.
+ * This request read "no such app" from the database itself (inside
+ * `withFreshReads`, bypassing Hyperdrive's query cache). Remembers the replica
+ * of the client that ran the query (a request can open clients on different
+ * replicas) and whether this isolate measured it current at that moment,
+ * synchronously and fail-closed; both decide how long that answer may be kept
+ * (appStatus.ts). An answer from a read cache (edge or Hyperdrive) records
+ * nothing.
  */
 export function recordMissingAppRead(c: Context, appId: string, client?: object) {
   const source = client ? getClientReplicationLagCacheKey(c, client as PluginPgClient) : getReplicationLagCacheKey(c)
@@ -1467,6 +1472,7 @@ export async function getAppVersionsByAppIdPg(
     if (actions.length === 0)
       return []
     return await getAppVersionsWithPlan.run(pgDb, {
+      todayDate: utcTodayDateString(),
       checkMau: actions.includes('mau'),
       checkStorage: actions.includes('storage'),
       appId,
@@ -1697,6 +1703,7 @@ export async function getAppByIdPg(
     if (state)
       return (await state.appById(actions)) as { owner_org: string, plan_valid: boolean } | null
     return await getAppByIdWithPlan.run(pgDb, {
+      todayDate: utcTodayDateString(),
       checkMau: actions.includes('mau'),
       checkStorage: actions.includes('storage'),
       appId,

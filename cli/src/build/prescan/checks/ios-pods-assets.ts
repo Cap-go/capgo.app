@@ -36,7 +36,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { appIconSetDir, hasMarketingIcon, readContentsJson } from '../ios-appicon'
 import { readMinimumIosDeploymentTarget } from '../ios-pbxsettings'
-import { readPbxproj } from '../../pbxproj-parser'
+import { readPbxprojForScan } from '../pbxproj-cache'
 import { readTextIfExists } from '../gradle'
 import { detectIosDependencyManager, formatCocoaPodsReadOnlyWarning, SPM_MIGRATION_DOCS_URL, usesCocoaPods } from '../../../utils/ios-dependency-manager'
 
@@ -63,7 +63,7 @@ function hasPackageSwift(ctx: ScanContext): boolean {
 }
 
 function pbxContent(ctx: ScanContext): string | null {
-  return readPbxproj(ctx.projectDir)
+  return readPbxprojForScan(ctx)
 }
 
 // willUploadToAppStore is re-implemented locally to avoid a circular import path
@@ -312,7 +312,7 @@ export const appiconReferencedFileMissing: PrescanCheck = {
   id: 'ios/appicon-referenced-file-missing',
   platforms: ['ios'],
   appliesTo(ctx): boolean {
-    const dir = appIconSetDir(ctx.projectDir, readPbxproj(ctx.projectDir) ?? undefined)
+    const dir = appIconSetDir(ctx.projectDir, pbxContent(ctx) ?? undefined)
     return readContentsJson(join(dir, 'Contents.json')) !== null
   },
   async run(ctx): Promise<Finding[]> {
@@ -386,7 +386,7 @@ export const spmDeploymentTargetConsistency: PrescanCheck = {
   appliesTo(ctx): boolean {
     if (!hasPackageSwift(ctx))
       return false
-    const pbx = readPbxproj(ctx.projectDir)
+    const pbx = pbxContent(ctx)
     if (pbx === null)
       return false
     return readMinimumIosDeploymentTarget(pbx) !== null

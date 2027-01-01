@@ -2,7 +2,7 @@
 import { shouldSuppressPostHogExceptionEvent } from '~/services/staleAssetErrors'
 import { isLocal } from '~/services/console'
 
-const POSTHOG_URL_PROPERTY_KEYS = [
+const POSTHOG_URL_PROPERTY_KEY_SET = new Set([
   '$current_url',
   '$initial_current_url',
   '$initial_referrer',
@@ -11,7 +11,13 @@ const POSTHOG_URL_PROPERTY_KEYS = [
   '$pathname',
   'current_url',
   'url',
-]
+  'href',
+  'src',
+])
+
+const HAS_QUERY_OR_HASH_CHAR_RE = /[?&#]/
+const SENSITIVE_PARAM_HINT_RE = /token|code|expires_|invite|recovery|%[0-9a-f]{2}/i
+const SENSITIVE_OR_NESTED_URL_PARAM_HINT_RE = /token|code|expires_|invite|recovery|[?&](?:return_|redirect_)?to=|%[0-9a-f]{2}/i
 
 const SENSITIVE_POSTHOG_QUERY_PARAM_NAMES = new Set([
   'access_token',
@@ -104,9 +110,7 @@ function stripSensitiveParamsFromUrlStringPlain(value: string): string {
 }
 
 function looksLikeConsoleUrlString(key: string, value: string): boolean {
-  if (POSTHOG_URL_PROPERTY_KEYS.includes(key))
-    return true
-  if (key === 'href' || key === 'src')
+  if (POSTHOG_URL_PROPERTY_KEY_SET.has(key))
     return true
   if (isHttpUrlString(value))
     return true
@@ -195,8 +199,15 @@ function formatSanitizedUrl(url: URL, original: string, isAbsolute: boolean): st
 
 /** Strips URL fragments and sensitive auth or invitation query params from analytics URLs. */
 export function sanitizePostHogUrl(value: string): string {
-  const withoutFragment = value.split('#')[0] ?? value
-  const hadFragment = withoutFragment !== value
+  if (!HAS_QUERY_OR_HASH_CHAR_RE.test(value))
+    return value
+
+  const hashIndex = value.indexOf('#')
+  if (hashIndex === -1 && !SENSITIVE_OR_NESTED_URL_PARAM_HINT_RE.test(value))
+    return value
+
+  const withoutFragment = hashIndex === -1 ? value : value.slice(0, hashIndex)
+  const hadFragment = hashIndex !== -1
 
   if (hasNonHttpUrlScheme(withoutFragment))
     return value
@@ -218,6 +229,9 @@ export function sanitizePostHogUrl(value: string): string {
 }
 
 function scrubEmbeddedHttpUrlsInString(value: string): string {
+  if (!value.includes('://'))
+    return value
+
   let next = value
   const seen = new Set<string>()
   for (const match of value.matchAll(/https?:\/\/[^\s"'<>]+/gi)) {
@@ -235,9 +249,12 @@ function scrubEmbeddedHttpUrlsInString(value: string): string {
 
 /** Removes sensitive query-like fragments anywhere in a string (exception messages, etc.). */
 export function scrubSensitiveParamsEmbeddedInString(value: string): string {
+  if (!HAS_QUERY_OR_HASH_CHAR_RE.test(value))
+    return value
+
   const withEmbeddedUrls = scrubEmbeddedHttpUrlsInString(value)
-  if (!/[?&#]/.test(withEmbeddedUrls))
-    return withEmbeddedUrls === value ? value : withEmbeddedUrls
+  if (!HAS_QUERY_OR_HASH_CHAR_RE.test(withEmbeddedUrls) || !SENSITIVE_PARAM_HINT_RE.test(withEmbeddedUrls))
+    return withEmbeddedUrls
 
   let removed = false
   let sanitized = withEmbeddedUrls.replace(/([?#&])([^=&#\s]+)(?:=([^&#\s]*))?/g, (match, separator, rawKey, rawValue = '') => {
@@ -256,42 +273,69 @@ export function scrubSensitiveParamsEmbeddedInString(value: string): string {
     return ''
   })
 
+  if (!removed)
+    return withEmbeddedUrls
+
   sanitized = sanitized.replace(/[?#&]{2,}/g, separator => separator[0])
   sanitized = sanitized.replace(/[?#&]+$/, '')
   sanitized = sanitized.replace(/\?&/g, '?')
 
-  if (removed || sanitized !== withEmbeddedUrls)
-    return sanitized
-  return withEmbeddedUrls
+  return sanitized
 }
 
 function sanitizePostHogStringValue(key: string, value: string): string {
+  if (!HAS_QUERY_OR_HASH_CHAR_RE.test(value))
+    return value
+
   if (looksLikeConsoleUrlString(key, value)) {
     const sanitizedUrl = sanitizePostHogUrl(value)
     if (sanitizedUrl !== value)
-      return sanitizedUrl
+      return scrubSensitiveParamsEmbeddedInString(sanitizedUrl)
   }
   return scrubSensitiveParamsEmbeddedInString(value)
+}
+
+function sanitizePostHogObject(record: Record<string, unknown>): Record<string, unknown> {
+  let copy: Record<string, unknown> | null = null
+  for (const childKey in record) {
+    if (!Object.hasOwn(record, childKey))
+      continue
+    const childValue = record[childKey]
+    const nextValue = sanitizePostHogEventValue(childKey, childValue)
+    if (nextValue !== childValue) {
+      if (!copy)
+        copy = { ...record }
+      copy[childKey] = nextValue
+    }
+  }
+  return copy ?? record
 }
 
 function sanitizePostHogEventValue(key: string, value: unknown): unknown {
   if (typeof value === 'string')
     return sanitizePostHogStringValue(key, value)
 
+  if (value === null || typeof value !== 'object')
+    return value
+
   if (Array.isArray(value)) {
-    if (key === '$snapshot_data')
-      return value.map(item => sanitizeRrwebSnapshotEvent(item))
-    return value.map((item, index) => sanitizePostHogEventValue(`${key}[${index}]`, item))
+    const isSnapshotData = key === '$snapshot_data'
+    let copy: unknown[] | null = null
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i]
+      const next = isSnapshotData
+        ? sanitizeRrwebSnapshotEvent(item)
+        : sanitizePostHogEventValue('', item)
+      if (next !== item) {
+        if (!copy)
+          copy = value.slice()
+        copy[i] = next
+      }
+    }
+    return copy ?? value
   }
 
-  if (value && typeof value === 'object') {
-    const sanitized: Record<string, unknown> = {}
-    for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>))
-      sanitized[childKey] = sanitizePostHogEventValue(childKey, childValue)
-    return sanitized
-  }
-
-  return value
+  return sanitizePostHogObject(value as Record<string, unknown>)
 }
 
 /** Sanitizes rrweb meta href URLs inside session replay snapshot events. */
@@ -299,37 +343,39 @@ export function sanitizeRrwebSnapshotEvent(event: unknown) {
   return sanitizePostHogEventValue('$snapshot_data', event)
 }
 
-function sanitizePostHogUrlProperties(properties: Record<string, unknown>) {
-  const sanitized: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(properties))
-    sanitized[key] = sanitizePostHogEventValue(key, value)
-  return sanitized
-}
-
 function sanitizePostHogPersonPropertyBag(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     return value
-  return sanitizePostHogUrlProperties(value as Record<string, unknown>)
+  return sanitizePostHogObject(value as Record<string, unknown>)
 }
 
 export function sanitizePostHogInvitationEvent(event: unknown) {
-  if (!event || typeof event !== 'object')
+  if (!event || typeof event !== 'object' || Array.isArray(event))
     return event
 
-  const sanitized = { ...(event as Record<string, unknown>) }
+  const record = event as Record<string, unknown>
+  let sanitized: Record<string, unknown> | null = null
 
-  const properties = sanitized.properties
+  const properties = record.properties
   if (properties && typeof properties === 'object' && !Array.isArray(properties)) {
-    const sanitizedProperties = sanitizePostHogUrlProperties(properties as Record<string, unknown>)
-    for (const key of ['$set', '$set_once'])
-      sanitizedProperties[key] = sanitizePostHogPersonPropertyBag(sanitizedProperties[key])
-    sanitized.properties = sanitizedProperties
+    const sanitizedProperties = sanitizePostHogObject(properties as Record<string, unknown>)
+    if (sanitizedProperties !== properties) {
+      sanitized = { ...record }
+      sanitized.properties = sanitizedProperties
+    }
   }
 
-  for (const key of ['$set', '$set_once'])
-    sanitized[key] = sanitizePostHogPersonPropertyBag(sanitized[key])
+  for (const key of ['$set', '$set_once']) {
+    const bag = record[key]
+    const nextBag = sanitizePostHogPersonPropertyBag(bag)
+    if (nextBag !== bag) {
+      if (!sanitized)
+        sanitized = { ...record }
+      sanitized[key] = nextBag
+    }
+  }
 
-  return sanitized
+  return sanitized ?? event
 }
 
 function maskCapturedNetworkRequest(request: { name?: string, url?: string } & Record<string, unknown>) {
@@ -383,12 +429,12 @@ export function posthogLoader(apiHost: string) {
 }
 
 type JsonPrimitive = string | number | boolean | null
-type PostHogProperties = Record<string, JsonPrimitive>
+type PostHogProperties = Record<string, JsonPrimitive | readonly string[]>
 
 export function pushEvent(nameEvent: string, apiHost: string, properties?: PostHogProperties): void {
   if (isLocal(apiHost))
     return
-  posthog.capture(nameEvent, properties)
+  globalThis.posthog?.capture?.(nameEvent, properties)
 }
 
 export function pushEventForUser(nameEvent: string, uuid: string, apiHost: string, properties?: PostHogProperties): void {

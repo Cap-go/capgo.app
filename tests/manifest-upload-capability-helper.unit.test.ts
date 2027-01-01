@@ -94,6 +94,7 @@ describe('manifest upload capability helper', () => {
     const input = signingInput()
     const signer = await createManifestUploadCapabilitySigner(input, issuedAt)
     input.keyId = 'mutated-key'
+    input.secret = replacementSecret
     input.expiresAt++
     input.versionId++
     input.manifestUploadAutoEnabled = true
@@ -104,7 +105,10 @@ describe('manifest upload capability helper', () => {
     expect(first.tokenPrefix).toBe(signer.tokenPrefix)
     expect(second.tokenPrefix).toBe(signer.tokenPrefix)
     expect(first.uploadToken).not.toBe(second.uploadToken)
-    expect(importKeySpy).toHaveBeenCalledOnce()
+    expect(signer.signUploadToken(path)).toBe(first.uploadToken)
+    expect(signer.signUploadToken(secondPath)).toBe(second.uploadToken)
+    expect(() => signer.signUploadToken('')).toThrow('Cannot sign invalid manifest upload capability')
+    expect(importKeySpy).not.toHaveBeenCalled()
     importKeySpy.mockRestore()
     await expect(verifyManifestUploadCapability(context, first.token, path, issuedAt + 1))
       .resolves.toMatchObject({ ok: true })
@@ -112,13 +116,19 @@ describe('manifest upload capability helper', () => {
       .resolves.toEqual({ ok: false, reason: 'invalid' })
   })
 
-  it('rejects malformed, tampered, and overlong tokens', async () => {
+  it('rejects malformed, tampered, non-canonical base64url, and overlong tokens', async () => {
     const capability = await createManifestUploadCapability({ ...signingInput(), path }, issuedAt)
+    const base64UrlAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+    const lastIdx = base64UrlAlphabet.indexOf(capability.token.at(-1)!)
+    // Flip bit 0 (an unused trailing padding bit in 43-char base64url for 32 bytes).
+    const nonCanonicalPadding = `${capability.token.slice(0, -1)}${base64UrlAlphabet[lastIdx ^ 1]}`
     const tampered = `${capability.token.slice(0, -1)}${capability.token.endsWith('A') ? 'B' : 'A'}`
 
     await expect(verifyManifestUploadCapability(context, 'malformed', path, issuedAt + 1))
       .resolves.toEqual({ ok: false, reason: 'invalid' })
     await expect(verifyManifestUploadCapability(context, tampered, path, issuedAt + 1))
+      .resolves.toEqual({ ok: false, reason: 'invalid' })
+    await expect(verifyManifestUploadCapability(context, nonCanonicalPadding, path, issuedAt + 1))
       .resolves.toEqual({ ok: false, reason: 'invalid' })
     await expect(verifyManifestUploadCapability(context, 'v'.repeat(513), path, issuedAt + 1))
       .resolves.toEqual({ ok: false, reason: 'invalid' })

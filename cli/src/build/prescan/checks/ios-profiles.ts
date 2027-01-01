@@ -3,6 +3,8 @@ import type { MobileprovisionDetail } from '../../mobileprovision-parser'
 import type { Finding, PrescanCheck, ScanContext } from '../types'
 import { analyzeProvisioningCoverage, parseProvisioningMap as parseStoredProvisioningMap, wildcardBundleMatches } from '../../ios-provisioning-map'
 import { parseMobileprovisionDetailedFromBase64 } from '../../mobileprovision-parser'
+import { findSignableTargets } from '../../pbxproj-parser'
+import { readPbxprojForScan } from '../pbxproj-cache'
 import { openP12 } from './ios-certs'
 
 /**
@@ -188,8 +190,7 @@ export const targetsCovered: PrescanCheck = {
         fix: 'Save or update the iOS provisioning profile map before building',
       }]
     }
-    const { findSignableTargets, readPbxproj } = await import('../../pbxproj-parser')
-    const pbx = readPbxproj(ctx.projectDir)
+    const pbx = readPbxprojForScan(ctx)
     if (!pbx)
       return []
     const targets = findSignableTargets(pbx)
@@ -227,8 +228,7 @@ export const wildcardProfileTargets: PrescanCheck = {
     catch {
       return [] // ios/targets-covered owns malformed and invalid saved maps
     }
-    const { findSignableTargets, readPbxproj } = await import('../../pbxproj-parser')
-    const pbx = readPbxproj(ctx.projectDir)
+    const pbx = readPbxprojForScan(ctx)
     if (!pbx)
       return []
     const coverage = analyzeProvisioningCoverage(findSignableTargets(pbx), map)
