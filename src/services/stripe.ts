@@ -6,7 +6,7 @@ import { i18n } from '~/modules/i18n'
 import { getAffonsoReferral, getDatafastAttribution } from '~/services/attributionCookies'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { FunctionsHttpError } from '~/services/consoleClient'
-import { getFormatLocale, getNumberFormatter } from '~/services/formatLocale'
+import { getFormatLocale } from '~/services/formatLocale'
 import { stripeAmountToMajorUnits } from '../../backend/functions/shared/stripe-amount.ts'
 
 interface CheckoutSessionResponse {
@@ -512,14 +512,32 @@ export async function payOpenInvoice(orgId: string): Promise<PayInvoiceResult> {
   return { status: 'paid' }
 }
 
+const STRIPE_AMOUNT_FORMATTER_CACHE_LIMIT = 64
+const stripeAmountFormatters = new Map<string, Intl.NumberFormat>()
+
+function getStripeAmountFormatter(locale: string, normalizedCurrency: string): Intl.NumberFormat {
+  const cacheKey = `${locale}|${normalizedCurrency}`
+  let formatter = stripeAmountFormatters.get(cacheKey)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { style: 'currency', currency: normalizedCurrency })
+    if (stripeAmountFormatters.size >= STRIPE_AMOUNT_FORMATTER_CACHE_LIMIT) {
+      const oldestKey = stripeAmountFormatters.keys().next().value
+      if (oldestKey !== undefined)
+        stripeAmountFormatters.delete(oldestKey)
+    }
+    stripeAmountFormatters.set(cacheKey, formatter)
+  }
+  return formatter
+}
+
 export function formatStripeAmount(amount: number, currency: string) {
   const value = stripeAmountToMajorUnits(amount, currency)
-  const code = currency.toUpperCase()
+  const normalizedCurrency = currency.toUpperCase()
   try {
-    return getNumberFormatter(getFormatLocale(), { style: 'currency', currency: code }).format(value)
+    return getStripeAmountFormatter(getFormatLocale(), normalizedCurrency).format(value)
   }
   catch {
-    return `${value} ${code}`
+    return `${value} ${normalizedCurrency}`
   }
 }
 
