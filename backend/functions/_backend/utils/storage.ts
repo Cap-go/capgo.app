@@ -69,19 +69,37 @@ function originFromEnvUrl(raw: string) {
   }
 }
 
+let cachedAllowedOriginsPrimary: string | undefined
+let cachedAllowedOriginsReplica: string | undefined
+let cachedAllowedOrigins: readonly string[] = []
+
+function getCachedStorageAllowedOrigins(c: Context): readonly string[] {
+  const primary = getEnv(c, 'SUPABASE_URL')
+  const replica = getEnv(c, 'SUPABASE_REPLICATE_URL')
+  if (primary === cachedAllowedOriginsPrimary && replica === cachedAllowedOriginsReplica)
+    return cachedAllowedOrigins
+
+  const origins: string[] = []
+  const primaryOrigin = originFromEnvUrl(primary)
+  if (primaryOrigin)
+    origins.push(primaryOrigin)
+  const replicaOrigin = originFromEnvUrl(replica)
+  if (replicaOrigin && replicaOrigin !== primaryOrigin)
+    origins.push(replicaOrigin)
+
+  cachedAllowedOriginsPrimary = primary
+  cachedAllowedOriginsReplica = replica
+  cachedAllowedOrigins = origins
+  return origins
+}
+
 /**
  * Origins that may host Capgo image objects.
  * Include both primary and replica/gateway hosts so signed/public object URLs
  * round-trip correctly; never treat an empty list as “trust any host”.
  */
 export function getStorageAllowedOrigins(c: Context): string[] {
-  const origins = new Set<string>()
-  for (const key of ['SUPABASE_URL', 'SUPABASE_REPLICATE_URL'] as const) {
-    const origin = originFromEnvUrl(getEnv(c, key))
-    if (origin)
-      origins.add(origin)
-  }
-  return [...origins]
+  return [...getCachedStorageAllowedOrigins(c)]
 }
 
 export function isSupabaseStorageImageUrl(raw: string) {
@@ -115,7 +133,7 @@ export function resolveWritableImageValue(
 
 export function normalizeImagePath(
   raw?: string | null,
-  options?: { allowedOrigins?: string[] },
+  options?: { allowedOrigins?: readonly string[] },
 ) {
   if (!raw)
     return null
@@ -124,29 +142,53 @@ export function normalizeImagePath(
   if (!trimmed)
     return null
 
-  try {
-    const url = new URL(trimmed)
-    const objectKey = extractStorageImageKey(url.pathname)
-    if (objectKey) {
-      // Require an explicit allow-list; empty list means misconfigured, not open.
-      const allowed = options?.allowedOrigins ?? []
-      if (!allowed.includes(url.origin))
-        return null
-      return objectKey
+  // Relative object keys have no URL scheme delimiter; skip `new URL()` to avoid
+  // throwing and catching thousands of TypeErrors on list responses.
+  if (trimmed.includes(':')) {
+    try {
+      const url = new URL(trimmed)
+      const objectKey = extractStorageImageKey(url.pathname)
+      if (objectKey) {
+        // Require an explicit allow-list; empty list means misconfigured, not open.
+        const allowed = options?.allowedOrigins ?? []
+        if (!allowed.includes(url.origin))
+          return null
+        return objectKey
+      }
+      // External non-storage URL
+      return null
     }
-    // External non-storage URL
-    return null
-  }
-  catch {
-    // Not a URL
+    catch {
+      // Not a URL
+    }
   }
 
-  return trimmed.replace(/^images\//, '').replace(/^\/+/, '')
+  if (trimmed.startsWith('images/'))
+    return trimmed.slice('images/'.length).replace(/^\/+/, '')
+  if (trimmed.charCodeAt(0) === 47 /* '/' */)
+    return trimmed.replace(/^\/+/, '')
+  return trimmed
 }
 
 function hasUnsafeImagePathSegments(normalized: string) {
-  return normalized.includes('\0')
-    || normalized.split('/').some(segment => segment === '.' || segment === '..')
+  if (normalized.includes('\0'))
+    return true
+  let start = 0
+  while (start <= normalized.length) {
+    const slash = normalized.indexOf('/', start)
+    const end = slash === -1 ? normalized.length : slash
+    const len = end - start
+    if (
+      (len === 1 && normalized.charCodeAt(start) === 46 /* '.' */)
+      || (len === 2 && normalized.charCodeAt(start) === 46 && normalized.charCodeAt(start + 1) === 46)
+    ) {
+      return true
+    }
+    if (slash === -1)
+      break
+    start = slash + 1
+  }
+  return false
 }
 
 /**
@@ -156,33 +198,22 @@ function hasUnsafeImagePathSegments(normalized: string) {
  * - app icon: `org/{orgId}/{appId}/...` (app scope never signs sibling apps)
  */
 export function isAllowedImagePath(normalized: string, scope: ImagePathScope) {
-  if (!normalized || hasUnsafeImagePathSegments(normalized))
-    return false
-  if (!normalized.includes('/'))
+  if (!normalized || !normalized.includes('/') || hasUnsafeImagePathSegments(normalized))
     return false
 
-  const prefixes: string[] = []
-  if (scope.userId)
-    prefixes.push(`${scope.userId}/`)
+  if (scope.userId && normalized.startsWith(`${scope.userId}/`))
+    return true
   if (scope.orgId) {
     if (scope.appId)
-      prefixes.push(`org/${scope.orgId}/${scope.appId}/`)
-    else
-      prefixes.push(`org/${scope.orgId}/logo/`)
+      return normalized.startsWith(`org/${scope.orgId}/${scope.appId}/`)
+    return normalized.startsWith(`org/${scope.orgId}/logo/`)
   }
 
-  if (prefixes.length === 0)
-    return false
-
-  return prefixes.some(prefix => normalized.startsWith(prefix))
+  return false
 }
 
 export function assertAllowedImagePath(normalized: string | null, scope: ImagePathScope) {
-  if (!normalized)
-    return null
-  if (hasUnsafeImagePathSegments(normalized))
-    return null
-  if (!isAllowedImagePath(normalized, scope))
+  if (!normalized || !isAllowedImagePath(normalized, scope))
     return null
   return normalized
 }
@@ -191,38 +222,41 @@ export async function createSignedImageUrl(
   c: Context,
   rawPath?: string | null,
   scope?: ImagePathScope,
+  options?: { allowedOrigins?: readonly string[] },
 ) {
   if (!rawPath)
     return null
 
-  const allowedOrigins = getStorageAllowedOrigins(c)
+  let normalized: string | null
 
   // Absolute non-storage / foreign-host URLs are returned unchanged (no admin signing).
   if (rawPath.includes('://')) {
+    const allowedOrigins = options?.allowedOrigins ?? getCachedStorageAllowedOrigins(c)
     try {
       const url = new URL(rawPath)
       const isOurStoragePath = isStorageImagePathname(url.pathname)
         && allowedOrigins.includes(url.origin)
       if (!isOurStoragePath)
         return rawPath
+      normalized = extractStorageImageKey(url.pathname)
     }
     catch {
       return rawPath
     }
   }
-
-  const normalized = normalizeImagePath(rawPath, { allowedOrigins })
-  if (!normalized || hasUnsafeImagePathSegments(normalized))
-    return null
+  else {
+    normalized = normalizeImagePath(
+      rawPath,
+      rawPath.includes(':')
+        ? { allowedOrigins: options?.allowedOrigins ?? getCachedStorageAllowedOrigins(c) }
+        : undefined,
+    )
+  }
 
   // Every images object key requires a matching ownership scope before signing.
-  if (!scope || !isAllowedImagePath(normalized, scope))
+  if (!normalized || !scope || !isAllowedImagePath(normalized, scope))
     return null
 
-  return signImagesObjectKey(c, normalized)
-}
-
-async function signImagesObjectKey(c: Context, normalized: string) {
   try {
     return await presignImageUrl(c, normalized)
   }

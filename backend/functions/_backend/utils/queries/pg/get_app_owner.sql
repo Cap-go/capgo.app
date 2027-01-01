@@ -32,7 +32,7 @@ SELECT
         WHERE o.id = apps.owner_org
       )
       AND (
-        (stripe_info.trial_at::date > CURRENT_DATE)
+        (stripe_info.trial_at::date > :todayDate::date)
         OR stripe_info.status = 'succeeded'
       )
       AND (NOT :checkMau::boolean OR stripe_info.mau_exceeded = false)

@@ -1,4 +1,4 @@
-import { reactive } from 'vue'
+import { reactive, toRaw } from 'vue'
 
 const MAX_CACHED_IMAGES = 250
 const CACHE_TTL_MS = 5 * 60 * 1000
@@ -27,13 +27,84 @@ export function registerImageUrlRefresher(refresher: ImageUrlRefresher | null) {
 // while TTL revalidation + BroadcastChannel cross-tab invalidation keep icons fresh.
 // Once at MAX_CACHED_IMAGES we stop admitting new entries instead of evicting mounted
 // blob URLs (which would trigger reactive rerender/refetch loops on >250-item lists).
+interface PendingCommitEntry {
+  entry: CachedImageEntry
+  normalizedPath: string
+  pathGen: number
+  clearGen: number
+}
+
 const blobUrlCache = reactive(new Map<string, CachedImageEntry>())
+const rawBlobUrlCache = toRaw(blobUrlCache)
+const pendingCommits = new Map<string, PendingCommitEntry>()
+// Pending replacements already occupy a slot in the committed cache.
+let pendingAdditions = 0
 const inFlight = new Map<string, Promise<void>>()
 const failedUrls = new Map<string, number>()
-const pathGenerations = new Map<string, number>()
+const pathGenerations = reactive(new Map<string, number>())
 let clearGeneration = 0
+let pendingFlushRafId: number | null = null
+let pendingFlushTimeoutId: ReturnType<typeof setTimeout> | null = null
+
+function cancelScheduledCommitFlush() {
+  if (pendingFlushRafId !== null) {
+    if (typeof cancelAnimationFrame === 'function')
+      cancelAnimationFrame(pendingFlushRafId)
+    pendingFlushRafId = null
+  }
+  if (pendingFlushTimeoutId !== null) {
+    clearTimeout(pendingFlushTimeoutId)
+    pendingFlushTimeoutId = null
+  }
+}
+
+function flushPendingCommits() {
+  cancelScheduledCommitFlush()
+  if (pendingCommits.size === 0)
+    return
+  const batch = Array.from(pendingCommits.entries())
+  pendingCommits.clear()
+  pendingAdditions = 0
+  for (const [key, pending] of batch) {
+    if (pending.clearGen !== clearGeneration || getPathGeneration(pending.normalizedPath) !== pending.pathGen) {
+      URL.revokeObjectURL(pending.entry.blobUrl)
+      continue
+    }
+    const prev = rawBlobUrlCache.get(key)
+    if (!prev && rawBlobUrlCache.size >= MAX_CACHED_IMAGES) {
+      URL.revokeObjectURL(pending.entry.blobUrl)
+      continue
+    }
+    blobUrlCache.set(key, pending.entry)
+    if (prev && prev.blobUrl !== pending.entry.blobUrl)
+      URL.revokeObjectURL(prev.blobUrl)
+  }
+}
+
+function schedulePendingCommitFlush() {
+  if (pendingFlushRafId !== null || pendingFlushTimeoutId !== null)
+    return
+  if (typeof requestAnimationFrame === 'function') {
+    pendingFlushRafId = requestAnimationFrame(() => {
+      pendingFlushRafId = null
+      flushPendingCommits()
+    })
+  }
+  else {
+    pendingFlushTimeoutId = setTimeout(() => {
+      pendingFlushTimeoutId = null
+      flushPendingCommits()
+    }, 16)
+  }
+}
+
+function getCommittedAndPendingCount(): number {
+  return rawBlobUrlCache.size + pendingAdditions
+}
 
 function isConsoleImageReadUrl(rawUrl: string): boolean {
+  if (!rawUrl.includes(CONSOLE_IMAGE_READ_PATH))
+    return false
   try {
     const parsed = new URL(rawUrl)
     return parsed.pathname.endsWith(CONSOLE_IMAGE_READ_PATH)
@@ -94,14 +165,23 @@ export function preloadImage(url?: string | null, options: { revalidate?: boolea
     return
   if (url.startsWith('blob:') || url.startsWith('data:'))
     return
-  if (!isConsoleImageReadUrl(url) || inFlight.has(url))
+  if (!isConsoleImageReadUrl(url))
+    return
+  // Track path invalidation on a cache miss, even if another consumer
+  // already started the fetch or staged a blob for the next frame.
+  const normalizedPath = normalizeImageKey(extractConsoleImagePath(url))
+  const startPathGen = getPathGeneration(normalizedPath)
+  if (inFlight.has(url))
     return
 
-  const existing = blobUrlCache.get(url)
+  const pending = pendingCommits.get(url)?.entry
+  const existing = pending ?? rawBlobUrlCache.get(url)
   const isRevalidating = Boolean(existing && options.revalidate)
   if (existing && !isRevalidating)
     return
-  if (!isRevalidating && blobUrlCache.size + inFlight.size >= MAX_CACHED_IMAGES)
+  if (isRevalidating && pending && Date.now() - pending.cachedAt < CACHE_TTL_MS)
+    return
+  if (!isRevalidating && getCommittedAndPendingCount() + inFlight.size >= MAX_CACHED_IMAGES)
     return
 
   const failedAt = failedUrls.get(url)
@@ -111,9 +191,7 @@ export function preloadImage(url?: string | null, options: { revalidate?: boolea
     failedUrls.delete(url)
   }
 
-  const normalizedPath = normalizeImageKey(extractConsoleImagePath(url))
   const startClearGen = clearGeneration
-  const startPathGen = getPathGeneration(normalizedPath)
   const initialFetchUrl = existing?.fetchUrl ?? url
 
   const promise = (async () => {
@@ -144,17 +222,26 @@ export function preloadImage(url?: string | null, options: { revalidate?: boolea
         failedUrls.set(url, Date.now())
         return
       }
-      const prev = blobUrlCache.get(url)
-      if (!prev && blobUrlCache.size >= MAX_CACHED_IMAGES)
+      const prevPending = pendingCommits.get(url)?.entry
+      const prevCommitted = rawBlobUrlCache.get(url)
+      if (!prevPending && !prevCommitted && getCommittedAndPendingCount() >= MAX_CACHED_IMAGES)
         return
       const objectUrl = URL.createObjectURL(blob)
-      blobUrlCache.set(url, {
-        blobUrl: objectUrl,
-        cachedAt: Date.now(),
-        fetchUrl: activeFetchUrl !== url ? activeFetchUrl : undefined,
+      if (prevPending && prevPending.blobUrl !== objectUrl)
+        URL.revokeObjectURL(prevPending.blobUrl)
+      if (!prevPending && !prevCommitted)
+        pendingAdditions += 1
+      pendingCommits.set(url, {
+        entry: {
+          blobUrl: objectUrl,
+          cachedAt: Date.now(),
+          fetchUrl: activeFetchUrl !== url ? activeFetchUrl : undefined,
+        },
+        normalizedPath,
+        pathGen: startPathGen,
+        clearGen: startClearGen,
       })
-      if (prev)
-        URL.revokeObjectURL(prev.blobUrl)
+      schedulePendingCommitFlush()
     }
     catch {
       if (clearGeneration === startClearGen && getPathGeneration(normalizedPath) === startPathGen)
@@ -172,6 +259,8 @@ export function preloadImage(url?: string | null, options: { revalidate?: boolea
 export function getCachedImageSrc(url?: string | null): string {
   if (!url)
     return ''
+  if (url.startsWith('blob:') || url.startsWith('data:') || !url.includes(CONSOLE_IMAGE_READ_PATH))
+    return url
   const cached = blobUrlCache.get(url)
   if (cached) {
     if (Date.now() - cached.cachedAt >= CACHE_TTL_MS)
@@ -182,28 +271,42 @@ export function getCachedImageSrc(url?: string | null): string {
   return url
 }
 
+function discardPendingImages(matchesTarget: (key: string) => boolean) {
+  for (const [key, pending] of Array.from(pendingCommits.entries())) {
+    if (matchesTarget(key)) {
+      if (!rawBlobUrlCache.has(key))
+        pendingAdditions -= 1
+      pendingCommits.delete(key)
+      URL.revokeObjectURL(pending.entry.blobUrl)
+    }
+  }
+  if (pendingCommits.size === 0)
+    cancelScheduledCommitFlush()
+}
+
 function invalidateImageCacheLocal(pathOrUrl?: string | null) {
   if (!pathOrUrl)
     return
-  const normalizedTarget = normalizeImageKey(pathOrUrl)
+  const normalizedTarget = normalizeImageKey(extractConsoleImagePath(pathOrUrl) || pathOrUrl)
   if (!normalizedTarget)
     return
 
-  pathGenerations.set(normalizedTarget, getPathGeneration(normalizedTarget) + 1)
-
-  for (const [key, entry] of Array.from(blobUrlCache.entries())) {
-    if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget) {
-      blobUrlCache.delete(key)
-      URL.revokeObjectURL(entry.blobUrl)
-    }
-  }
+  const matchesTarget = (key: string) => key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget
+  discardPendingImages(matchesTarget)
   for (const key of Array.from(inFlight.keys())) {
-    if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget)
+    if (matchesTarget(key))
       inFlight.delete(key)
   }
   for (const key of Array.from(failedUrls.keys())) {
-    if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget)
+    if (matchesTarget(key))
       failedUrls.delete(key)
+  }
+  pathGenerations.set(normalizedTarget, getPathGeneration(normalizedTarget) + 1)
+  for (const [key, entry] of Array.from(rawBlobUrlCache.entries())) {
+    if (matchesTarget(key)) {
+      blobUrlCache.delete(key)
+      URL.revokeObjectURL(entry.blobUrl)
+    }
   }
 }
 
@@ -221,7 +324,12 @@ export function invalidateImageCache(pathOrUrl?: string | null) {
 
 function clearImageCacheLocal() {
   clearGeneration += 1
-  for (const entry of blobUrlCache.values())
+  cancelScheduledCommitFlush()
+  for (const pending of pendingCommits.values())
+    URL.revokeObjectURL(pending.entry.blobUrl)
+  pendingCommits.clear()
+  pendingAdditions = 0
+  for (const entry of rawBlobUrlCache.values())
     URL.revokeObjectURL(entry.blobUrl)
   blobUrlCache.clear()
   inFlight.clear()
