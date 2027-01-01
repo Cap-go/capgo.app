@@ -471,9 +471,9 @@ describe('native-aware Capgo release workflow', () => {
     }
     // stats is the largest table, so its builds run last.
     expect(heavy.indexOf('ON public.stats')).toBeGreaterThan(heavy.lastIndexOf('ON public.audit_logs'))
-    // The partial devices index is superseded, never rebuilt.
-    expect(executable).not.toContain('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_onboarding_signals_updated_at')
-    expect(executable).toContain("('idx_devices_app_onboarding_signals_updated_at', 'idx_devices_app_id_updated_at')")
+    // The partial devices index still serves filtered onboarding seeks, so it is kept.
+    expect(executable).toContain('CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_onboarding_signals_updated_at')
+    expect(executable).not.toContain("('idx_devices_app_onboarding_signals_updated_at', 'idx_devices_app_id_updated_at')")
 
     const deploy = parseWorkflow(await readWorkflow(workflowPaths.deploy))
     const deployRun = deploy.jobs?.apply_concurrent_indexes?.steps?.find(step => step.id === 'indexes')?.run ?? ''

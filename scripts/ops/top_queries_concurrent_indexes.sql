@@ -86,8 +86,9 @@ FROM (
     -- Queries #2 & #3: covering index for delta_gc_unreferenced_paths (Index-Only Scan).
     (2, 'delta_files_path_key_cover_idx',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS delta_files_path_key_cover_idx ON public.delta_files USING btree (path_key) INCLUDE (id, app_id);'),
-    -- Query #8: partial index for O(1) onboarding signal seeks on daily_version. The devices
-    -- partial index with the same keys is superseded by idx_devices_app_id_updated_at (ord 11).
+    -- Query #8: partial indexes for O(1) onboarding signal seeks on devices and daily_version.
+    (3, 'idx_devices_app_onboarding_signals_updated_at',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_devices_app_onboarding_signals_updated_at ON public.devices USING btree (app_id, updated_at DESC) WHERE (install_source IS NOT NULL OR (is_prod IS TRUE AND is_emulator IS NOT TRUE));'),
     (4, 'idx_daily_version_app_id_date_installed',
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_daily_version_app_id_date_installed ON public.daily_version USING btree (app_id, date) WHERE (install > 0);'),
     -- Query #9: functional index for case/whitespace-normalized channel_devices override deletes.
@@ -204,8 +205,7 @@ FROM (
     ('idx_stats_app_id_action', 'idx_stats_app_id_action_created_at'),
     ('idx_stats_app_id_version_name', 'idx_stats_app_id_version_name_created_at'),
     ('idx_audit_logs_table_name', 'idx_audit_logs_table_record_created_at'),
-    ('idx_build_requests_org', 'idx_build_requests_owner_org_created_at'),
-    ('idx_devices_app_onboarding_signals_updated_at', 'idx_devices_app_id_updated_at')
+    ('idx_build_requests_org', 'idx_build_requests_owner_org_created_at')
 ) AS pairs(old_idx, cover_idx)
 WHERE EXISTS (
   SELECT 1
