@@ -755,17 +755,17 @@ export declare namespace getCliPreflightIdentity {
 }
 
 export const getDownloadBundle = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT\n  av.id,\n  av.r2_path,\n  av.checksum,\n  av.manifest_checksum,\n  (SELECT o.created_by FROM public.orgs o WHERE o.id = av.owner_org) AS owner_created_by\nFROM public.app_versions av\nWHERE av.app_id = :appId\n  AND av.id = :versionId::int8\nLIMIT 2\n",
+  sql: "SELECT\n  av.id,\n  av.r2_path,\n  av.checksum,\n  av.manifest_checksum,\n  av.manifest_count,\n  (SELECT o.created_by FROM public.orgs o WHERE o.id = av.owner_org) AS owner_created_by\nFROM public.app_versions av\nWHERE av.app_id = :appId\n  AND av.id = :versionId::int8\nLIMIT 2\n",
   params: ["appId","versionId"],
   cardinality: "maybeOne",
   readOnly: true,
-  text: "SELECT\n  av.id,\n  av.r2_path,\n  av.checksum,\n  av.manifest_checksum,\n  (SELECT o.created_by FROM public.orgs o WHERE o.id = av.owner_org) AS owner_created_by\nFROM public.app_versions av\nWHERE av.app_id = $1\n  AND av.id = $2::int8\nLIMIT 2",
+  text: "SELECT\n  av.id,\n  av.r2_path,\n  av.checksum,\n  av.manifest_checksum,\n  av.manifest_count,\n  (SELECT o.created_by FROM public.orgs o WHERE o.id = av.owner_org) AS owner_created_by\nFROM public.app_versions av\nWHERE av.app_id = $1\n  AND av.id = $2::int8\nLIMIT 2",
   order: ["appId","versionId"],
-  marks: [[204,206],[221,223]],
+  marks: [[225,227],[242,244]],
   inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
-  columns: [["id","int8"],["r2_path","text"],["checksum","text"],["manifest_checksum","text"],["owner_created_by","text"]],
-  readers: { int8: reylo.readInt8 },
-  row: (v) => ({ "id": v[0], "r2_path": v[1], "checksum": v[2], "manifest_checksum": v[3], "owner_created_by": v[4] }),
+  columns: [["id","int8"],["r2_path","text"],["checksum","text"],["manifest_checksum","text"],["manifest_count","int"],["owner_created_by","text"]],
+  readers: { int: reylo.readNumber, int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0], "r2_path": v[1], "checksum": v[2], "manifest_checksum": v[3], "manifest_count": v[4], "owner_created_by": v[5] }),
   outer: {"limit":true},
   source: "backend/functions/_backend/private/queries/bundles/get_download_bundle.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
@@ -775,9 +775,9 @@ export const getDownloadBundle = /*#__PURE__*/ reylo.definePostgresQuery({
 };
 export declare namespace getDownloadBundle {
   type Params = { appId: string; versionId: number | bigint | string };
-  type Row = { id: bigint; r2_path: string | null; checksum: string | null; manifest_checksum: string | null; owner_created_by: string | null };
+  type Row = { id: bigint; r2_path: string | null; checksum: string | null; manifest_checksum: string | null; manifest_count: number; owner_created_by: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "r2_path"; decode(value: string): string }, { readonly name: "checksum"; decode(value: string): string }, { readonly name: "manifest_checksum"; decode(value: string): string }, { readonly name: "owner_created_by"; decode(value: string): string }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "r2_path"; decode(value: string): string }, { readonly name: "checksum"; decode(value: string): string }, { readonly name: "manifest_checksum"; decode(value: string): string }, { readonly name: "manifest_count"; decode(value: string): number }, { readonly name: "owner_created_by"; decode(value: string): string }] } }
 }
 
 export const getEventChannelAlertSettings = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1794,11 +1794,11 @@ export declare namespace listDailyVersionForBundleStats {
 }
 
 export const listDownloadManifest = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT file_name, file_hash, s3_path\nFROM public.version_manifest\nWHERE app_version_id = :appVersionId::int8\nLIMIT 1000\n",
+  sql: "SELECT file_name, file_hash, s3_path\nFROM public.version_manifest\nWHERE app_version_id = :appVersionId::int8\nLIMIT 10000\n",
   params: ["appVersionId"],
   cardinality: "many",
   readOnly: true,
-  text: "SELECT file_name, file_hash, s3_path\nFROM public.version_manifest\nWHERE app_version_id = $1::int8\nLIMIT 1000",
+  text: "SELECT file_name, file_hash, s3_path\nFROM public.version_manifest\nWHERE app_version_id = $1::int8\nLIMIT 10000",
   order: ["appVersionId"],
   marks: [[89,91]],
   inputs: {"appVersionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},

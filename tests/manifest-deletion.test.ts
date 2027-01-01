@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { env } from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { listDownloadManifest } from '../backend/functions/_backend/private/queries.generated.ts'
+import { MAX_MANIFEST_ENTRIES } from '../backend/functions/_backend/utils/manifest_limits.ts'
 import { pgExecutor } from '../backend/functions/_backend/plugin_runtime/utils/pg_executor.ts'
 import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -105,6 +107,10 @@ beforeAll(async () => {
     CREATE FUNCTION public.delta_files_compact_on_insert_enabled() RETURNS boolean LANGUAGE sql STABLE SET search_path TO '' AS $$ SELECT false $$;
     CREATE TABLE public.version_files (app_version_id bigint PRIMARY KEY REFERENCES public.app_versions ON DELETE CASCADE,
       file_ids bigint[] NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+    CREATE VIEW public.version_manifest AS
+      SELECT vf.app_version_id, df.file_name, df.file_hash, df.s3_path
+      FROM public.version_files vf CROSS JOIN LATERAL unnest(vf.file_ids) AS entry(file_id)
+      JOIN public.delta_files df ON df.id = entry.file_id;
     CREATE TABLE public.manifest_trash_restore_pending (app_version_id bigint REFERENCES public.app_versions ON DELETE CASCADE,
       s3_path text, created_at timestamptz DEFAULT now(), PRIMARY KEY (app_version_id, s3_path));`)
   await runSqlScript(pool, `INSERT INTO public.apps (app_id) VALUES ('com.test.legacy.restore');
@@ -370,6 +376,13 @@ describe('manifest deletion Postgres effects', () => {
     await seedVersion(1, 1, false)
     expect(await deleteVersionManifestBatch(database, 1)).toEqual({ deleted: 0, complete: true })
     expect(await state(1)).toMatchObject({ kept: 1, manifest_count: '1', manifest_bundle_count: '1' })
+  })
+
+  it('reads every checksummed download entry up to the upload limit', async () => {
+    await seedVersion(1, MAX_MANIFEST_ENTRIES, false)
+    await pool.query('UPDATE public.app_versions SET manifest_checksum = $1 WHERE id = 1', ['a'.repeat(64)])
+    const rows = await listDownloadManifest.run(pool, { appVersionId: 1 })
+    expect(new Set(rows.map(row => row.file_name)).size).toBe(MAX_MANIFEST_ENTRIES)
   })
 
   it('keeps the original checksum when a manifest write is retried', async () => {
