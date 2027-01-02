@@ -1,4 +1,5 @@
 import { reactive, ref } from 'vue'
+import { dismissSimulatorViewer } from './simulatorViewer'
 
 export interface RunningSimulator {
   id: string
@@ -26,6 +27,7 @@ export function simulatorEpoch() {
 }
 
 export function clearSimulatorSessions() {
+  dismissSimulatorViewer()
   sessionEpoch += 1
   for (const appId of Object.keys(sessionsByApp))
     delete sessionsByApp[appId]
@@ -65,6 +67,7 @@ export async function sessionRemainsAfterLookup(lookup: () => Promise<{ httpStat
 }
 
 export function forgetSimulator(appId: string, id: string) {
+  dismissSimulatorViewer(id)
   const sessions = runningSimulators(appId)
   const index = sessions.findIndex(item => item.id === id)
   if (index >= 0)

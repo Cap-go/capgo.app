@@ -6,6 +6,7 @@ import { useConsole } from './console'
 
 export interface CapgoApiInvokeOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  signal?: AbortSignal
   body?: BodyInit | Record<string, unknown> | null
   headers?: Record<string, string>
   /**
@@ -203,7 +204,10 @@ export async function invokeCapgoApi<T = any>(
 
   return invokeWithRetry<T>(async () => {
     try {
+      if (options.signal?.aborted)
+        return { data: null, error: new Error('Request aborted') }
       const response = await fetch(url, {
+        ...(options.signal ? { signal: options.signal } : {}),
         method,
         headers,
         body: method === 'GET' || method === 'HEAD' ? undefined : body,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconX from '~/icons/x.svg?component'
 import { setBillingModalOpen } from '~/services/billingModalState'
@@ -7,6 +7,12 @@ import { setBillingModalOpen } from '~/services/billingModalState'
 const props = withDefaults(defineProps<{
   title: string
   description?: string
+  // Hide without unmounting embedded content such as a running simulator.
+  open?: boolean
+  // Fullscreen callers supply their own visible controls in the default slot.
+  fullscreen?: boolean
+  // Keep the fullscreen slot mounted as a non-modal floating panel.
+  floating?: boolean
   size?: 'md' | 'lg' | 'xl' | 'checkout'
   // Block Escape/backdrop while a payment is being confirmed.
   busy?: boolean
@@ -16,6 +22,8 @@ const props = withDefaults(defineProps<{
   // The title stays available to screen readers and the close button floats in the corner.
   headerless?: boolean
 }>(), {
+  open: true,
+  fullscreen: false,
   size: 'md',
   busy: false,
   flush: false,
@@ -58,34 +66,67 @@ function onWindowKeydown(event: KeyboardEvent) {
     requestClose()
 }
 
-onMounted(async () => {
-  previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  setBillingModalOpen(true)
-  window.addEventListener('keydown', onWindowKeydown)
-  await nextTick()
-  box.value?.focus()
-})
+let active = false
 
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onWindowKeydown)
-  setBillingModalOpen(false)
-  // Return focus to the control that opened the dialog.
-  previouslyFocused?.focus?.()
-})
+function syncVisibility(open: boolean, floating = false) {
+  const modal = open && !floating
+  if (modal !== active) {
+    active = modal
+    if (modal) {
+      window.addEventListener('keydown', onWindowKeydown)
+      if (!box.value?.contains(document.activeElement)) {
+        previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+        void nextTick(() => {
+          if (active && !box.value?.contains(document.activeElement))
+            box.value?.focus()
+        })
+      }
+    }
+    else {
+      window.removeEventListener('keydown', onWindowKeydown)
+    }
+    setBillingModalOpen(modal)
+  }
+  // Resizing keeps the same controls mounted. Only return focus on close.
+  if (!open) {
+    const focused = document.activeElement
+    if (!focused || focused === document.body || box.value?.contains(focused))
+      previouslyFocused?.focus()
+    previouslyFocused = null
+  }
+}
+
+onMounted(() => syncVisibility(props.open, props.floating))
+watch(() => [props.open, props.floating] as const, ([open, floating]) => syncVisibility(open, floating), { flush: 'post' })
+onBeforeUnmount(() => syncVisibility(false))
 </script>
 
 <template>
   <Teleport to="body">
     <dialog
-      open
-      class="d-modal d-modal-open"
-      aria-modal="true"
+      v-show="props.open"
+      :open="props.open"
+      :class="props.fullscreen ? 'fixed inset-0 z-[100] m-0 h-full max-h-none w-full max-w-none border-0 p-0' : 'd-modal d-modal-open'"
+      :aria-modal="!props.floating"
+      :style="props.floating ? { pointerEvents: 'none', background: 'transparent', zIndex: 40 } : undefined"
       :aria-labelledby="titleId"
       @click.self="requestClose"
       @keydown="onKeydown"
       @cancel.prevent="requestClose"
     >
       <div
+        v-if="props.fullscreen"
+        ref="box"
+        tabindex="-1"
+        class="h-full outline-none"
+      >
+        <h2 :id="titleId" class="sr-only">
+          {{ props.title }}
+        </h2>
+        <slot />
+      </div>
+      <div
+        v-else
         ref="box"
         tabindex="-1"
         class="d-modal-box relative outline-none w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-0 shadow-2xl dark:border-slate-700 dark:bg-slate-900"

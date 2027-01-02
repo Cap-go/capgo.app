@@ -118,3 +118,25 @@ describe('named retry exclusion', () => {
     }
   })
 })
+
+it('passes the caller signal to fetch and never replays an aborted GET', async () => {
+  const controller = new AbortController()
+  const fetchMock = vi.fn((_url: string, options: RequestInit) => {
+    expect(options.signal).toBe(controller.signal)
+    controller.abort()
+    return Promise.reject(new TypeError('Failed to fetch'))
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    const { error } = await invokeCapgoApi('private/simulator/example', {
+      method: 'GET',
+      headers: { Authorization: 'Bearer test' },
+      signal: controller.signal,
+    })
+    expect(error?.message).toBe('Request aborted')
+    expect(fetchMock).toHaveBeenCalledOnce()
+  }
+  finally {
+    vi.unstubAllGlobals()
+  }
+})

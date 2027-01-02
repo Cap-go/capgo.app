@@ -22,6 +22,7 @@ import { invokeCapgoApi } from '~/services/capgoApi'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatDate } from '~/services/date'
 import { forgetSimulator, noteSimulatorStartError, rememberSimulator, simulatorConfigured, simulatorEpoch } from '~/services/simulatorSessions'
+import { openNativeSimulator } from '~/services/simulatorViewer'
 import { sendEvent } from '~/services/tracking'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useOrganizationStore } from '~/stores/organization'
@@ -481,6 +482,7 @@ async function loadSavedOutputs(builds: Element[], current: () => boolean, silen
   }
 }
 
+let unmounted = false
 async function openSavedBuild(jobId: string) {
   if (openingJobs.value.includes(jobId))
     return
@@ -530,7 +532,9 @@ async function openSavedBuild(jobId: string) {
     }
     // The running session shows on the Simulators sub-tab with its Open link.
     // The user may have switched apps or stopped simulators while this one started.
-    if (appId !== props.appId || epoch !== simulatorEpoch())
+    if (unmounted || appId !== props.appId || epoch !== simulatorEpoch())
+      return
+    if (payload.data?.id && openNativeSimulator(appId, payload.data.id, url))
       return
     toast.success(t('saved-build-simulator-ready'))
     void router.push(`/app/${encodeURIComponent(appId)}/builds/simulators`)
@@ -804,6 +808,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  unmounted = true
   if (savedBuildClock)
     clearInterval(savedBuildClock)
   stopAutoRefresh()

@@ -5,6 +5,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Spinner from '~/components/Spinner.vue'
 import IconPlay from '~/icons/play.svg?component'
+import { openNativeSimulator, simulatorViewer } from '~/services/simulatorViewer'
 import { getConsoleApiHost, useConsole } from '../../services/console'
 import { applySimulatorList, forgetSimulator, noteSimulatorStartError, rememberSimulator, runningSimulators, sessionRemainsAfterLookup, simulatorConfigured, simulatorEpoch } from '../../services/simulatorSessions'
 import SimulatorSessionTable from './SimulatorSessionTable.vue'
@@ -135,7 +136,9 @@ function armDeadline(read: SessionRead, delay: number) {
 // Sessions this tab started that the list does not include: ask for each one.
 async function refreshSessions(read: SessionRead, listed: boolean) {
   const { appId, current, get } = read
-  const known = runningSimulators(appId).filter(session => !listed || !recent.value.some(item => item.id === session.id))
+  // The viewer already polls its own session and tolerates replica lag after launch.
+  const known = runningSimulators(appId).filter(session =>
+    session.id !== simulatorViewer.value?.id && (!listed || !recent.value.some(item => item.id === session.id)))
   if (!known.length)
     return
   // The list may have used its entire grace period. Give details their own.
@@ -149,7 +152,8 @@ async function refreshSessions(read: SessionRead, listed: boolean) {
       const payload = await response.json() as { data?: { status?: string } }
       return { httpStatus: response.status, sessionStatus: payload.data?.status }
     })
-    if (!remains && current())
+    // The viewer may have opened while this request was pending.
+    if (!remains && current() && session.id !== simulatorViewer.value?.id)
       forgetSimulator(appId, session.id)
   }))
 }
@@ -246,6 +250,17 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisible)
 })
 
+function handleStartedSession(appId: string, epoch: number, session?: { id?: string, url?: string }) {
+  const { id, url = '' } = session ?? {}
+  if (id)
+    rememberSimulator(appId, { id, url }, epoch)
+  if (unmounted || appId !== props.appId)
+    return
+  if (id && url)
+    openNativeSimulator(appId, id, url)
+  refresh(true)
+}
+
 async function start(platform: 'ios' | 'android') {
   const appId = props.appId
   const epoch = simulatorEpoch()
@@ -273,11 +288,7 @@ async function start(platform: 'ios' | 'android') {
       }
       throw new Error(payload?.message || payload?.error || t('simulator-did-not-start'))
     }
-    const id = payload?.data?.id
-    if (id)
-      rememberSimulator(appId, { id, url: payload.data?.url || '' }, epoch)
-    if (!unmounted && appId === props.appId)
-      refresh(true)
+    handleStartedSession(appId, epoch, payload?.data)
   }
   catch (cause) {
     if (!unmounted && appId === props.appId && epoch === simulatorEpoch())
@@ -343,6 +354,7 @@ async function stop(id: string) {
     <div class="flex overflow-hidden flex-col bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10" data-test="simulator-table">
       <SimulatorSessionTable
         v-model:search="search"
+        :app-id="appId"
         :rows="rows"
         :is-loading="listing"
         :busy="pending !== '' || stoppingId !== ''"

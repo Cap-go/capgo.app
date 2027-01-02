@@ -17,6 +17,7 @@ import appsIcon from '~/icons/apps.svg?raw'
 import dashboardIcon from '~/icons/dashboard.svg?raw'
 import moreIcon from '~/icons/more.svg?raw'
 import scanIcon from '~/icons/qr-code.svg?raw'
+import { simulatorCompact, simulatorVisible, toggleSimulatorViewer } from '~/services/simulatorViewer'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
@@ -221,6 +222,10 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
   async function renderTabbar() {
     if (!active)
       return
+    if (simulatorVisible.value && !simulatorCompact.value) {
+      await NativeNavigation.setTabbar({ hidden: true })
+      return
+    }
     const colors = palette()
     await NativeNavigation.setTabbar({
       selectedId: selectedTabId.value,
@@ -328,7 +333,7 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
       return true
     }
-    const modals = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"], dialog[open]'))
+    const modals = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"], dialog[open]:not([aria-modal="false"])'))
       .filter(modal => modal.getClientRects().length > 0)
     // Index access instead of .at(): older native WebViews lack Array.prototype.at.
     const top = modals[modals.length - 1]
@@ -367,8 +372,13 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
 
   // Android system back: close a modal, then go up, then return to Apps, then leave the app.
   function onHardwareBack() {
-    if (dismissOpenModal())
+    // A compact viewer leaves the dashboard interactive beneath foreground dialogs.
+    if ((!simulatorVisible.value || simulatorCompact.value) && dismissOpenModal())
       return
+    if (simulatorVisible.value) {
+      toggleSimulatorViewer()
+      return
+    }
     cancelPendingNavigation()
     if (showBack.value) {
       void goBack()
@@ -475,7 +485,7 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
       void renderNavbar()
     })
   }
-  watch([selectedTabId, tabbarTabs, isDark, () => t('more-menu')], () => {
+  watch([simulatorVisible, simulatorCompact, selectedTabId, tabbarTabs, isDark, () => t('more-menu')], () => {
     void renderTabbar()
   })
   watch(isDark, () => {

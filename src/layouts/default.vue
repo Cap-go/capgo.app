@@ -2,13 +2,14 @@
 import type { OrganizationApp } from '~/stores/organization'
 import { Capacitor } from '@capacitor/core'
 import { useLocalStorage, useMediaQuery } from '@vueuse/core'
-import { computed, defineAsyncComponent, ref, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import LogAsDialogField from '~/components/LogAsDialogField.vue'
 import { useEdgeSwipeBack } from '~/composables/useEdgeSwipeBack'
 import { isNativeChromeEnabled, useNativeChrome } from '~/composables/useNativeChrome'
 import { useRealtimeCLIFeed } from '~/composables/useRealtimeCLIFeed'
 import { useConsole } from '~/services/console'
+import { collapseSimulatorViewer, simulatorViewer } from '~/services/simulatorViewer'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
@@ -17,6 +18,7 @@ import Navbar from '../components/Navbar.vue'
 import Sidebar from '../components/Sidebar.vue'
 
 // Overlays and prompts that wait on their own data load after the page instead of blocking it.
+const SimulatorLayer = defineAsyncComponent(() => import('~/components/dashboard/SimulatorLayer.vue'))
 const AssistantChat = defineAsyncComponent(() => import('~/components/assistant/AssistantChat.vue'))
 const OnboardingExploreBanner = defineAsyncComponent(() => import('~/components/dashboard/OnboardingExploreBanner.vue'))
 const OnboardingExploreReminder = defineAsyncComponent(() => import('~/components/dashboard/OnboardingExploreReminder.vue'))
@@ -131,6 +133,8 @@ useRealtimeCLIFeed()
 // Navbar renders interactive breadcrumbs + alerts (replacing the old native
 // navbar and stacked horizontal segment rows).
 const nativeChrome = isNativeChromeEnabled
+// Other layouts (including the scanner) share native navigation but have no viewer.
+onBeforeUnmount(collapseSimulatorViewer)
 const contentShell = useTemplateRef<HTMLElement>('contentShell')
 const { goBack, canGoBack, showBack, isWebTabbarActive } = useNativeChrome({ navbar: false, webTabbar: true })
 watch(isWebTabbarActive, (active) => {
@@ -164,6 +168,7 @@ useEdgeSwipeBack(contentShell, {
         <RouterView class="native-route-scroll h-full overflow-y-auto grow" />
       </main>
     </div>
+    <SimulatorLayer v-if="simulatorViewer" :key="simulatorViewer.id" :url="simulatorViewer.url" />
     <LogAsDialogField />
     <TrialCardPrompt />
     <LegacyChannelSelfModal />
