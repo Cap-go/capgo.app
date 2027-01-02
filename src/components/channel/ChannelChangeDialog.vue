@@ -111,7 +111,10 @@ const strategyHint = computed(() => {
 })
 
 const compatHint = computed(() => {
-  const requirement = impact.value?.requirement
+  // Without an impact the update strategy's effect is unknown.
+  if (!impact.value)
+    return ''
+  const requirement = impact.value.requirement
   if (!requirement)
     return t('channel-impact-compat-unguarded')
   const builds = requirement.strategy === 'minor' || requirement.strategy === 'patch'
@@ -249,7 +252,7 @@ function choose(choice: 'previous' | 'builtin') {
             </span>
             <span class="block text-sm text-slate-600 dark:text-slate-400">
               <template v-if="previousBundle || state.loading">{{ t('channel-revert-option-previous-desc') }}</template>
-              <template v-else-if="state.failed">{{ t('channel-revert-option-previous-failed') }}</template>
+              <template v-else-if="!response">{{ t('channel-revert-option-previous-failed') }}</template>
               <template v-else>{{ t('channel-revert-option-previous-unavailable') }}</template>
             </span>
           </span>

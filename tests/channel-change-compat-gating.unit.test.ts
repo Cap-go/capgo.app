@@ -143,6 +143,14 @@ describe('failed impact and compatibility checks', () => {
     expect(dialog.state.failed).toBe(false)
   })
 
+  it('keeps the missing history answer when only the device counts fail', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ error: 'no_previous_bundle' }, { status: 400 }))
+    fetchMock.mockResolvedValueOnce(Response.json({ ...response('major', '1.1.0'), population_unavailable: true }))
+    await openRevert()
+    expect(dialog.state.failed).toBe(true)
+    expect(dialog.state.response?.previous_bundle).toBeNull()
+  })
+
   it('reports any other error as a failed preview', async () => {
     fetchMock.mockImplementation(async () => Response.json({ error: 'fetch_error' }, { status: 400 }))
     await openRevert()
