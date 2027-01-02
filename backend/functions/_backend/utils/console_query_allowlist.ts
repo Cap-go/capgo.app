@@ -46,6 +46,7 @@ export const CONSOLE_RPCS = new Set([
   'get_build_time_daily_seconds',
   'get_bundle_channel_removals',
   'get_bundle_upload_daily_counts',
+  'get_channel_permission_override_state',
   'get_channels_previous_deploys',
   'get_current_plan_name_org',
   'get_deploy_daily_counts',
