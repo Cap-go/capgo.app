@@ -322,7 +322,7 @@ it('hides the native tabs while viewing and handles Android back before dashboar
   vi.resetModules()
   mocks.android = true
   const { useNativeChrome } = await import(/* @vite-ignore */ nativeChromeModule) as NativeChromeApi
-  const { openNativeSimulator, simulatorVisible, dismissSimulatorViewer } = await import('../src/services/simulatorViewer')
+  const { openNativeSimulator, simulatorCompact, simulatorVisible, dismissSimulatorViewer } = await import('../src/services/simulatorViewer')
   const app = createApp(defineComponent({
     setup() {
       useNativeChrome({ navbar: false })
@@ -336,6 +336,9 @@ it('hides the native tabs while viewing and handles Android back before dashboar
     openNativeSimulator('app', 'a', 'https://viewer.example.com/s/a/')
     await nextTick()
     expect(mocks.setTabbar).toHaveBeenLastCalledWith({ hidden: true })
+    simulatorCompact.value = true
+    await nextTick()
+    expect(mocks.setTabbar).toHaveBeenLastCalledWith(expect.objectContaining({ tabs: expect.any(Array) }))
     mocks.listeners.get('backButton')?.({})
     await nextTick()
     expect(simulatorVisible.value).toBe(false)

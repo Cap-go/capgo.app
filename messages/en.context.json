@@ -4592,6 +4592,8 @@
   "simulator-did-not-stop": "Used in Capgo web console areas: components/dashboard. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "simulator-empty": "Used in Capgo web console areas: components/dashboard. Role: empty state text. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "simulator-not-configured-hint": "Used in Capgo web console areas: components/dashboard, components/tables. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "simulator-expand": "Show the floating simulator at full size.",
+  "simulator-shrink": "Keep the simulator running in a small floating panel.",
   "simulator-hide": "Accessible label for minimizing the in-app simulator to its floating button.",
   "simulator-dismiss": "Accessible label for removing the viewer without stopping the cloud simulator.",
   "simulator-open": "Used in Capgo web console areas: components/dashboard. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",

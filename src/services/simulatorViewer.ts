@@ -10,6 +10,7 @@ interface Viewer {
 
 export const simulatorViewer = shallowRef<Viewer>()
 const expanded = ref(false)
+export const simulatorCompact = ref(false)
 export const simulatorVisible = computed(() => !!simulatorViewer.value && expanded.value)
 
 export function collapseSimulatorViewer() {
@@ -40,6 +41,7 @@ export function openNativeSimulator(appId: string, id: string, url: string) {
   const current = simulatorViewer.value
   const allowMissingUntil = current?.id === id ? current.allowMissingUntil : Date.now() + 60_000
   simulatorViewer.value = { appId, id, url, allowMissingUntil }
+  simulatorCompact.value = false
   expanded.value = true
   return true
 }

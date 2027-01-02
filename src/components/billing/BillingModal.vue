@@ -11,6 +11,8 @@ const props = withDefaults(defineProps<{
   open?: boolean
   // Fullscreen callers supply their own visible controls in the default slot.
   fullscreen?: boolean
+  // Keep the fullscreen slot mounted as a non-modal floating panel.
+  floating?: boolean
   size?: 'md' | 'lg' | 'xl' | 'checkout'
   // Block Escape/backdrop while a payment is being confirmed.
   busy?: boolean
@@ -86,8 +88,8 @@ function syncVisibility(open: boolean) {
   previouslyFocused = null
 }
 
-onMounted(() => syncVisibility(props.open))
-watch(() => props.open, syncVisibility, { flush: 'post' })
+onMounted(() => syncVisibility(props.open && !props.floating))
+watch(() => props.open && !props.floating, syncVisibility, { flush: 'post' })
 onBeforeUnmount(() => syncVisibility(false))
 </script>
 
@@ -97,7 +99,8 @@ onBeforeUnmount(() => syncVisibility(false))
       v-show="props.open"
       :open="props.open"
       :class="props.fullscreen ? 'fixed inset-0 z-[100] m-0 h-full max-h-none w-full max-w-none border-0 p-0' : 'd-modal d-modal-open'"
-      aria-modal="true"
+      :aria-modal="!props.floating"
+      :style="props.floating ? { pointerEvents: 'none', background: 'transparent', zIndex: 40 } : undefined"
       :aria-labelledby="titleId"
       @click.self="requestClose"
       @keydown="onKeydown"
