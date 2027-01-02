@@ -2126,6 +2126,31 @@ export declare namespace lockOrgForCustomDomain {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
+export const lockUserApikeyPrincipals = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.lock_rbac_apikey_principals(ARRAY(\n  SELECT a.rbac_id\n  FROM public.apikeys a\n  WHERE a.user_id = :userId::uuid\n))\n",
+  params: ["userId"],
+  cardinality: "one",
+  value: true,
+  text: "SELECT public.lock_rbac_apikey_principals(ARRAY(\n  SELECT a.rbac_id\n  FROM public.apikeys a\n  WHERE a.user_id = $1::uuid\n))",
+  order: ["userId"],
+  marks: [[112,114]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["lock_rbac_apikey_principals","text"]],
+  row: (v) => ({ "lock_rbac_apikey_principals": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/private/queries/console/lock_user_apikey_principals.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockUserApikeyPrincipals.Params, lockUserApikeyPrincipals.Row, "one", "postgres", lockUserApikeyPrincipals.QueryError> & QueryColumns<lockUserApikeyPrincipals.Row> & {
+  readonly source: string;
+  readonly "~standard": lockUserApikeyPrincipals.StandardQuery;
+};
+export declare namespace lockUserApikeyPrincipals {
+  type Params = { userId: string };
+  type Row = string | null;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_apikey_principals"; decode(value: string): string }] } }
+}
+
 export const readConsoleQueryCatalog = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH RECURSIVE fk_edges AS MATERIALIZED (\n  SELECT\n    con.conname AS name,\n    src.relname::text COLLATE \"C\" AS source_table,\n    sa.attname AS source_column,\n    dst.relname::text COLLATE \"C\" AS target_table,\n    da.attname AS target_column,\n    EXISTS (\n      SELECT 1\n      FROM pg_catalog.pg_constraint AS uniq\n      WHERE uniq.conrelid = con.conrelid\n        AND uniq.contype IN ('u', 'p')\n        AND uniq.conkey = con.conkey\n    ) AS is_unique\n  FROM pg_catalog.pg_constraint AS con\n  JOIN pg_catalog.pg_class AS src ON src.oid = con.conrelid\n  JOIN pg_catalog.pg_namespace AS sn ON sn.oid = src.relnamespace\n  JOIN pg_catalog.pg_class AS dst ON dst.oid = con.confrelid\n  JOIN pg_catalog.pg_namespace AS dn ON dn.oid = dst.relnamespace\n  JOIN pg_catalog.pg_attribute AS sa ON sa.attrelid = src.oid AND sa.attnum = con.conkey[1]\n  JOIN pg_catalog.pg_attribute AS da ON da.attrelid = dst.oid AND da.attnum = con.confkey[1]\n  WHERE con.contype = 'f'\n    AND sn.nspname = 'public'\n    AND dn.nspname = 'public'\n    AND cardinality(con.conkey) = 1\n),\nfk_adj AS MATERIALIZED (\n  SELECT source_table AS a, target_table AS b FROM fk_edges\n  UNION\n  SELECT target_table AS a, source_table AS b FROM fk_edges\n),\nreachable_tables(relname) AS (\n  SELECT DISTINCT t.relname COLLATE \"C\"\n  FROM pg_catalog.unnest(:tableNames::text[]) AS t(relname)\n  UNION\n  SELECT adj.b\n  FROM reachable_tables AS rt\n  JOIN fk_adj AS adj ON adj.a = rt.relname\n)\nSELECT\n  COALESCE((\n    SELECT json_agg(json_build_object(\n      'table_name', c.relname,\n      'column_name', a.attname,\n      'udt', t.typname\n    ))\n    FROM pg_catalog.pg_attribute AS a\n    JOIN pg_catalog.pg_class AS c ON c.oid = a.attrelid\n    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace\n    JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid\n    WHERE n.nspname = 'public'\n      AND c.relkind IN ('r', 'p', 'v')\n      AND c.relname::text COLLATE \"C\" IN (SELECT relname FROM reachable_tables)\n      AND a.attnum > 0\n      AND NOT a.attisdropped\n  ), '[]'::json) AS columns,\n  COALESCE((\n    SELECT json_agg(json_build_object(\n      'name', e.name,\n      'sourceTable', e.source_table,\n      'sourceColumn', e.source_column,\n      'targetTable', e.target_table,\n      'targetColumn', e.target_column,\n      'unique', e.is_unique\n    ))\n    FROM fk_edges AS e\n    WHERE e.source_table IN (SELECT relname FROM reachable_tables)\n      AND e.target_table IN (SELECT relname FROM reachable_tables)\n  ), '[]'::json) AS foreign_keys,\n  COALESCE((\n    SELECT json_agg(json_build_object(\n      'name', p.proname,\n      'returns_set', p.proretset,\n      'arg_count', p.pronargs,\n      'default_count', p.pronargdefaults,\n      'arg_names', p.proargnames,\n      'arg_modes', p.proargmodes,\n      'return_kind', ret.typtype,\n      'arg_types', ARRAY(\n        SELECT typ.typname::text\n        FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY AS args(oid, ord)\n        JOIN pg_catalog.pg_type AS typ ON typ.oid = args.oid\n        ORDER BY args.ord\n      )\n    ))\n    FROM pg_catalog.pg_proc AS p\n    JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace\n    JOIN pg_catalog.pg_type AS ret ON ret.oid = p.prorettype\n    WHERE n.nspname = 'public'\n      AND p.proname = ANY(:rpcNames::text[])\n  ), '[]'::json) AS functions\n",
   params: ["tableNames","rpcNames"],

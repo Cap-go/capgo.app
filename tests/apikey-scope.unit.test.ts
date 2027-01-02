@@ -99,6 +99,23 @@ describe('api key manager rotate guard', () => {
 
     await expect(assertApiKeyManagerCanRotateTarget(context, auth, '00000000-0000-4000-8000-000000000333')).resolves.toBeUndefined()
   })
+
+  it.each([
+    ['rejects', false],
+    ['allows', true],
+  ])('%s rotating a key whose only org access is an expired bootstrap binding when role management is %s', async (_label, allowed) => {
+    checkPermissionMock.mockResolvedValue(allowed)
+    // The expired binding is not a current binding; only the bootstrap query returns its org.
+    getPgClientMock.mockReturnValue(mockPgClient(vi.fn(async (sql: string) => ({
+      rows: sql.includes('Auto-granted to API key on org creation') ? [{ id: ORG_ID }] : [],
+    }))))
+
+    const rotation = assertApiKeyManagerCanRotateTarget(context, auth, '00000000-0000-4000-8000-000000000333')
+    if (allowed)
+      await expect(rotation).resolves.toBeUndefined()
+    else
+      await expect(rotation).rejects.toMatchObject({ status: 403, cause: { error: 'forbidden_binding' } })
+  })
 })
 
 describe('api key bindings cap', () => {

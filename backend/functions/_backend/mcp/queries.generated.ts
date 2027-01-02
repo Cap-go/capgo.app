@@ -506,6 +506,56 @@ export declare namespace insertMcpOauthRequest {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
+export const lockExpiredAgentIdentityApikeyPrincipals = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.lock_rbac_apikey_principals(ARRAY(\n  SELECT a.rbac_id\n  FROM public.agent_identity_registrations g\n  JOIN public.apikeys a ON a.id = g.apikey_id\n  WHERE g.status = 'approved'\n    AND g.expires_at < now() - interval '1 day'\n))\n",
+  params: [],
+  cardinality: "one",
+  value: true,
+  text: "SELECT public.lock_rbac_apikey_principals(ARRAY(\n  SELECT a.rbac_id\n  FROM public.agent_identity_registrations g\n  JOIN public.apikeys a ON a.id = g.apikey_id\n  WHERE g.status = 'approved'\n    AND g.expires_at < now() - interval '1 day'\n))",
+  order: [],
+  marks: [],
+  inputs: {},
+  columns: [["lock_rbac_apikey_principals","text"]],
+  row: (v) => ({ "lock_rbac_apikey_principals": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/mcp/queries/lock_expired_agent_identity_apikey_principals.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockExpiredAgentIdentityApikeyPrincipals.Params, lockExpiredAgentIdentityApikeyPrincipals.Row, "one", "postgres", lockExpiredAgentIdentityApikeyPrincipals.QueryError> & QueryColumns<lockExpiredAgentIdentityApikeyPrincipals.Row> & {
+  readonly source: string;
+  readonly "~standard": lockExpiredAgentIdentityApikeyPrincipals.StandardQuery;
+};
+export declare namespace lockExpiredAgentIdentityApikeyPrincipals {
+  type Params = Record<string, never>;
+  type Row = string | null;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_apikey_principals"; decode(value: string): string }] } }
+}
+
+export const lockMcpApikeyPrincipalsByToken = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.lock_rbac_apikey_principals(ARRAY(\n  SELECT a.rbac_id\n  FROM public.apikeys a\n  WHERE a.key = :token\n     OR a.key_hash = :tokenHash\n  UNION\n  SELECT a.rbac_id\n  FROM public.mcp_oauth_requests r\n  JOIN public.apikeys a ON a.id = r.apikey_id\n  WHERE :tokenHash::text IN (r.refresh_token_hash, r.previous_refresh_token_hash)\n))\n",
+  params: ["token","tokenHash"],
+  cardinality: "one",
+  value: true,
+  text: "SELECT public.lock_rbac_apikey_principals(ARRAY(\n  SELECT a.rbac_id\n  FROM public.apikeys a\n  WHERE a.key = $1\n     OR a.key_hash = $2\n  UNION\n  SELECT a.rbac_id\n  FROM public.mcp_oauth_requests r\n  JOIN public.apikeys a ON a.id = r.apikey_id\n  WHERE $2::text IN (r.refresh_token_hash, r.previous_refresh_token_hash)\n))",
+  order: ["token","tokenHash"],
+  marks: [[108,110],[132,134],[251,253]],
+  inputs: {"token":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"tokenHash":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["lock_rbac_apikey_principals","text"]],
+  row: (v) => ({ "lock_rbac_apikey_principals": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/mcp/queries/lock_mcp_apikey_principals_by_token.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockMcpApikeyPrincipalsByToken.Params, lockMcpApikeyPrincipalsByToken.Row, "one", "postgres", lockMcpApikeyPrincipalsByToken.QueryError> & QueryColumns<lockMcpApikeyPrincipalsByToken.Row> & {
+  readonly source: string;
+  readonly "~standard": lockMcpApikeyPrincipalsByToken.StandardQuery;
+};
+export declare namespace lockMcpApikeyPrincipalsByToken {
+  type Params = { token: string; tokenHash: string };
+  type Row = string | null;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_apikey_principals"; decode(value: string): string }] } }
+}
+
 export const lockMcpOauthGrantsByApikey = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT r.id\nFROM public.mcp_oauth_requests r\nJOIN public.apikeys a ON a.id = r.apikey_id\nWHERE a.key = :token\n   OR a.key_hash = :tokenHash\nFOR UPDATE OF r, a\n",
   params: ["token","tokenHash"],

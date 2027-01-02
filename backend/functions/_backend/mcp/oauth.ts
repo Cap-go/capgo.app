@@ -37,6 +37,7 @@ import {
   getMcpOauthClientById,
   insertMcpOauthClient,
   insertMcpOauthRequest,
+  lockMcpApikeyPrincipalsByToken,
   lockMcpOauthGrantsByApikey,
   lockMcpOauthGrantsByRefreshToken,
   lockMcpOauthRefreshGrant,
@@ -467,6 +468,8 @@ async function handleRefreshGrant(c: McpContext, params: Record<string, string>)
 
   let clientMismatch = false
   const grant = await withPg(c, pg => withPgTransaction(pg, async (tx): Promise<RefreshedGrant | null> => {
+    // Extending the key renews bindings too: take the API-key principal before the key row, like PUT /apikey.
+    await lockMcpApikeyPrincipalsByToken.run(tx, { token: refreshToken, tokenHash: refreshHash })
     const row = await lockMcpOauthRefreshGrant.run(tx, {
       refreshTokenHash: refreshHash,
       graceSeconds: REFRESH_TOKEN_GRACE_SECONDS,
@@ -585,6 +588,8 @@ app.post(`${MCP_OAUTH_PATH}/revoke`, async (c) => {
   try {
     const tokenHash = await sha256Hex(token)
     await withPg(c, pg => withPgTransaction(pg, async (tx) => {
+      // Deleting a key deletes its bindings: take the API-key principal before the key row, like PUT /apikey.
+      await lockMcpApikeyPrincipalsByToken.run(tx, { token, tokenHash })
       // Lock the grant and key rows before deleting the key, like the refresh grant does, so a concurrent refresh,
       // expiry edit or regeneration waits instead of deadlocking or slipping in between the check and the delete.
       // The current refresh token, or the one a concurrent refresh just rotated out, revokes the whole grant.

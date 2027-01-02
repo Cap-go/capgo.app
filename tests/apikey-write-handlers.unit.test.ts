@@ -11,10 +11,11 @@ const {
   closeClientMock,
   createRoleBindingForPrincipalMock,
   createRoleBindingsForPrincipalBatchMock,
+  ensureApiKeyCanManageTargetOrgIdsMock,
   ensureApiKeyManagementAllowedMock,
-  getApiKeyBindingOrgIdsMock,
   getPgExecutorMock,
   getPgClientMock,
+  lockRbacApikeyPrincipalMock,
   lockRbacOrgsMock,
   parseApiKeyGlobalPermissionsMock,
   partitionOrgIdsByBillingMock,
@@ -36,10 +37,11 @@ const {
   closeClientMock: vi.fn(),
   createRoleBindingForPrincipalMock: vi.fn(),
   createRoleBindingsForPrincipalBatchMock: vi.fn(),
+  ensureApiKeyCanManageTargetOrgIdsMock: vi.fn(),
   ensureApiKeyManagementAllowedMock: vi.fn(),
-  getApiKeyBindingOrgIdsMock: vi.fn(),
   getPgExecutorMock: vi.fn(),
   getPgClientMock: vi.fn(),
+  lockRbacApikeyPrincipalMock: vi.fn(),
   lockRbacOrgsMock: vi.fn(),
   parseApiKeyGlobalPermissionsMock: vi.fn(),
   partitionOrgIdsByBillingMock: vi.fn(),
@@ -57,6 +59,21 @@ const {
 const ORG_ID = '00000000-0000-4000-8000-000000000111'
 const USER_ID = '00000000-0000-4000-8000-000000000222'
 const APIKEY_RBAC_ID = '00000000-0000-4000-8000-000000000333'
+
+interface RenewalScopeFixture { current: string[], bootstrap: string[], created: string[] }
+// What the reads before the transaction see, and what the reads under the principal lock see.
+let preflightScope: RenewalScopeFixture = { current: [], bootstrap: [], created: [] }
+let lockedScope: RenewalScopeFixture = { current: [], bootstrap: [], created: [] }
+
+function renewalScopeRows(sql: string, scope: RenewalScopeFixture): Record<string, unknown>[] | null {
+  if (sql.includes('Auto-granted to API key on org creation'))
+    return scope.bootstrap.map(id => ({ id }))
+  if (sql.includes('WHERE o.created_via_apikey_rbac_id'))
+    return scope.created.map(id => ({ id }))
+  if (sql.includes('SELECT DISTINCT principal_id::text'))
+    return scope.current.map(org_id => ({ principal_id: APIKEY_RBAC_ID, org_id }))
+  return null
+}
 
 vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareAuth: () => async (c: { set: (key: string, value: unknown) => void }, next: () => Promise<void>) => {
@@ -96,7 +113,9 @@ vi.mock('../backend/functions/_backend/private/role_bindings.ts', () => ({
   createRoleBindingsForPrincipalBatch: createRoleBindingsForPrincipalBatchMock,
   createRoleBindingBatchCache: () => ({ roles: new Map(), callerMaxRank: new Map() }),
   prefetchRolesForBindings: async () => {},
+  isApikeyExpiryWidened: () => false,
   lockRbacOrgs: lockRbacOrgsMock,
+  roleBindingGrantKey: (...parts: unknown[]) => parts.join('|'),
 }))
 
 vi.mock('../backend/functions/_backend/public/apikey/global_permissions.ts', () => ({
@@ -111,14 +130,19 @@ vi.mock('../backend/functions/_backend/public/apikey/global_permissions.ts', () 
 vi.mock('../backend/functions/_backend/public/apikey/scope.ts', () => ({
   apiKeyManagerPrincipal: vi.fn(() => ({ kind: 'service' })),
   assertApiKeyManagerCanAssignBindings: assertApiKeyManagerCanAssignBindingsMock,
-  ensureApiKeyCanManageTargetOrgIds: vi.fn(),
+  assertApiKeyManagerCanRotateTarget: vi.fn(async () => undefined),
+  ensureApiKeyCanManageTargetOrgIds: ensureApiKeyCanManageTargetOrgIdsMock,
   ensureApiKeyManagementAllowed: ensureApiKeyManagementAllowedMock,
-  getApiKeyBindingOrgIds: getApiKeyBindingOrgIdsMock,
   isValidApiKeyIdFormat: () => true,
   requireApiKeyManagementAuth: requireApiKeyManagementAuthMock,
   requireJwtMfaForPrivilegedAction: requireJwtMfaForPrivilegedActionMock,
   sanitizeClientBindings: sanitizeClientBindingsMock,
   selectOwnedApiKeyByIdentifier: selectOwnedApiKeyByIdentifierMock,
+}))
+
+vi.mock('../backend/functions/_backend/public/queries.generated.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/public/queries.generated.ts')>()),
+  lockRbacApikeyPrincipal: { run: lockRbacApikeyPrincipalMock },
 }))
 
 vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
@@ -138,7 +162,21 @@ vi.mock('../backend/functions/_backend/utils/org_billing_gate.ts', async importO
   requireOrgBillingActive: requireOrgBillingActiveMock,
   requireOrgsBillingActive: requireOrgsBillingActiveMock,
   throwOrgBillingRequired: throwOrgBillingRequiredMock,
-  withServicePg: async (_c: unknown, run: (pg: unknown) => Promise<unknown>) => run(getPgClientMock()),
+  withServicePg: async (_c: unknown, run: (pg: unknown) => Promise<unknown>) => {
+    const pg = mockPgClient(async (sql, params): Promise<{ rows: Record<string, unknown>[] } | void> => {
+      const scopeRows = renewalScopeRows(sql, preflightScope)
+      if (scopeRows) {
+        return { rows: scopeRows }
+      }
+      const client = await Promise.resolve(getPgClientMock())
+      if (client && typeof (client as { query?: (text: string, values?: readonly unknown[]) => unknown }).query === 'function') {
+        const result = await (client as { query: (text: string, values?: readonly unknown[]) => Promise<{ rows?: Record<string, unknown>[] } | void> }).query(sql, params)
+        return { rows: result?.rows ?? [] }
+      }
+      return { rows: [] }
+    })
+    return run(pg)
+  },
 }))
 
 beforeEach(() => {
@@ -399,7 +437,8 @@ describe('api key create postgres round trips', () => {
 
 describe('api key update authorization recheck', () => {
   beforeEach(() => {
-    getApiKeyBindingOrgIdsMock.mockResolvedValue([ORG_ID])
+    preflightScope = { current: [ORG_ID], bootstrap: [], created: [] }
+    lockedScope = { current: [ORG_ID], bootstrap: [], created: [] }
     selectOwnedApiKeyByIdentifierMock.mockResolvedValue({
       data: {
         id: 41,
@@ -412,9 +451,7 @@ describe('api key update authorization recheck', () => {
     })
     parseApiKeyGlobalPermissionsMock.mockReturnValue(['org.create'])
     checkPermissionPgMock.mockResolvedValue(false)
-    getPgExecutorMock.mockReturnValue({
-      transaction: async (callback: (tx: unknown) => Promise<unknown>) => await callback({ id: 'tx' }),
-    })
+    getPgExecutorMock.mockReturnValue(mockPgExecutor(async sql => ({ rows: renewalScopeRows(sql, lockedScope) ?? [] })))
   })
 
   it('rejects JWT updates when MFA assurance fails', async () => {
@@ -571,7 +608,7 @@ describe('api key update authorization recheck', () => {
         capturedParams.push(params ?? [])
         return { rows: [{ id: 41 }] }
       }
-      return { rows: [] }
+      return { rows: renewalScopeRows(sql, lockedScope) ?? [] }
     }))
     getPgClientMock.mockResolvedValue(mockPgClient(async () => ({
       rows: [{
@@ -739,7 +776,7 @@ describe('api key update authorization recheck', () => {
       { id: MISMATCHED_APP_UUID, owner_org: OTHER_ORG_ID, app_id: 'com.example.mismatched' },
     )
 
-    getApiKeyBindingOrgIdsMock.mockResolvedValue([...orgIds, ORG_ID])
+    preflightScope = { ...preflightScope, current: [...orgIds, ORG_ID] }
     getPgClientMock.mockReturnValue(mockPgClient(async (sql) => {
       if (sql.includes('FROM public.role_bindings'))
         return { rows: roleBindingRows }
@@ -780,5 +817,221 @@ describe('api key update authorization recheck', () => {
       USER_ID,
       { appTargets: expectedAppTargets },
     )
+  })
+})
+
+describe('api key renewal scope', () => {
+  const BOOTSTRAP_ORG_ID = '00000000-0000-4000-8000-000000000a01'
+  const CREATED_ORG_ID = '00000000-0000-4000-8000-000000000a02'
+  const LATE_ORG_ID = '00000000-0000-4000-8000-000000000a03'
+  const EXPIRES_AT = '2030-01-01T00:00:00.000Z'
+  const APIKEY_AUTH = { authType: 'apikey', userId: USER_ID, apikey: { id: 7, key: 'manager-key' } }
+  let events: string[]
+  let writes: string[]
+
+  const denyOrg = (orgId: string) => async (_c: unknown, _permission: string, scope: { orgId?: string }) => scope.orgId !== orgId
+
+  async function put(body: Record<string, unknown>) {
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/put.ts')
+    return await app.request(new Request('http://local/', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 41, ...body }),
+    }))
+  }
+
+  beforeEach(() => {
+    events = []
+    writes = []
+    // The bootstrap binding already expired, so it is not a current binding.
+    preflightScope = { current: [ORG_ID], bootstrap: [BOOTSTRAP_ORG_ID], created: [BOOTSTRAP_ORG_ID, CREATED_ORG_ID] }
+    lockedScope = structuredClone(preflightScope)
+    selectOwnedApiKeyByIdentifierMock.mockResolvedValue({
+      data: { id: 41, rbac_id: APIKEY_RBAC_ID, expires_at: null, key: null, key_hash: null },
+      error: null,
+    })
+    parseApiKeyGlobalPermissionsMock.mockImplementation((value: unknown) => value)
+    checkPermissionPgMock.mockResolvedValue(true)
+    ensureApiKeyCanManageTargetOrgIdsMock.mockResolvedValue(undefined)
+    assertExpirationMatchesOrgPoliciesMock.mockReturnValue(undefined)
+    assertCanKeepOrgCreateMock.mockResolvedValue(undefined)
+    replaceApiKeyGlobalPermissionsMock.mockResolvedValue(undefined)
+    lockRbacApikeyPrincipalMock.mockImplementation(async () => { events.push('lock principal') })
+    lockRbacOrgsMock.mockImplementation(async () => { events.push('lock orgs') })
+    const query = async (sql: string) => {
+      const scopeRows = renewalScopeRows(sql, lockedScope)
+      if (scopeRows) {
+        events.push('read scope')
+        return { rows: scopeRows }
+      }
+      if (sql.includes('FROM public.orgs'))
+        return { rows: [{ require_apikey_expiration: false, max_apikey_expiration_days: null }] }
+      if (sql.includes('FOR UPDATE'))
+        return { rows: [{ expires_at: null }] }
+      if (sql.includes('UPDATE public.apikeys')) {
+        events.push('write')
+        writes.push(sql)
+        if (!sql.includes('RETURNING *') && !sql.includes('key_hash'))
+          return { rows: [{ id: 41 }] }
+      }
+      return {
+        rows: [{
+          id: 41,
+          created_at: '2026-01-01T00:00:00.000Z',
+          updated_at: '2026-01-02T00:00:00.000Z',
+          user_id: USER_ID,
+          key: null,
+          key_hash: null,
+          name: 'Key',
+          rbac_id: APIKEY_RBAC_ID,
+          expires_at: EXPIRES_AT,
+        }],
+      }
+    }
+    getPgClientMock.mockResolvedValue(mockPgClient(query))
+    getPgExecutorMock.mockReturnValue(mockPgExecutor(query))
+  })
+
+  function expectLockOrder() {
+    expect(events[0]).toBe('lock principal')
+    expect(events.lastIndexOf('read scope')).toBeLessThan(events.indexOf('lock orgs'))
+    expect(events.indexOf('lock orgs')).toBeLessThan(events.indexOf('write'))
+  }
+
+  it('lets a JWT caller renew a key and locks the principal, then the orgs', async () => {
+    const response = await put({ expires_at: EXPIRES_AT })
+
+    expect(response.status).toBe(200)
+    expect(writes).toHaveLength(1)
+    expectLockOrder()
+    expect(lockRbacApikeyPrincipalMock).toHaveBeenCalledWith(expect.anything(), { rbacId: APIKEY_RBAC_ID })
+    expect(lockRbacOrgsMock).toHaveBeenCalledWith(expect.anything(), [ORG_ID, BOOTSTRAP_ORG_ID, CREATED_ORG_ID])
+    expect(checkPermissionPgMock.mock.calls.map(call => [call[1], call[2]])).toEqual([
+      ['org.update_user_roles', { orgId: BOOTSTRAP_ORG_ID }],
+    ])
+  })
+
+  it('refuses a JWT renewal without role rights in an expired bootstrap org', async () => {
+    checkPermissionMock.mockImplementation(denyOrg(BOOTSTRAP_ORG_ID))
+
+    const response = await put({ expires_at: EXPIRES_AT })
+
+    expect(response.status).toBe(403)
+    expect(writes).toEqual([])
+  })
+
+  it('refuses a JWT renewal for a bootstrap org that appears before the principal lock', async () => {
+    lockedScope.bootstrap.push(LATE_ORG_ID)
+    checkPermissionPgMock.mockImplementation(denyOrg(LATE_ORG_ID))
+
+    const response = await put({ expires_at: EXPIRES_AT })
+
+    expect(response.status).toBe(403)
+    expect(checkPermissionMock).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), { orgId: LATE_ORG_ID })
+    expect(lockRbacOrgsMock).toHaveBeenCalledWith(expect.anything(), expect.arrayContaining([LATE_ORG_ID]))
+    expect(writes).toEqual([])
+  })
+
+  it('lets an API-key caller renew a key it manages in every renewed org', async () => {
+    requireApiKeyManagementAuthMock.mockReturnValue(APIKEY_AUTH)
+
+    const response = await put({ expires_at: EXPIRES_AT })
+
+    expect(response.status).toBe(200)
+    expect(writes).toHaveLength(1)
+    expectLockOrder()
+    expect(ensureApiKeyCanManageTargetOrgIdsMock.mock.calls[0][3]).toEqual([ORG_ID, BOOTSTRAP_ORG_ID])
+    expect(checkPermissionPgMock.mock.calls.map(call => [call[1], call[2]])).toEqual([
+      ['org.manage_apikeys', { orgId: ORG_ID }],
+      ['org.manage_apikeys', { orgId: BOOTSTRAP_ORG_ID }],
+    ])
+  })
+
+  it('refuses an API-key renewal when it cannot manage an expired bootstrap org', async () => {
+    requireApiKeyManagementAuthMock.mockReturnValue(APIKEY_AUTH)
+    checkPermissionPgMock.mockImplementation(denyOrg(BOOTSTRAP_ORG_ID))
+
+    const response = await put({ expires_at: EXPIRES_AT })
+
+    expect(response.status).toBe(401)
+    expect(writes).toEqual([])
+  })
+
+  it('refuses an API-key renewal when the locked key has no binding left', async () => {
+    requireApiKeyManagementAuthMock.mockReturnValue(APIKEY_AUTH)
+    lockedScope = { current: [], bootstrap: [], created: [] }
+
+    const response = await put({ expires_at: EXPIRES_AT })
+
+    expect(response.status).toBe(401)
+    expect(writes).toEqual([])
+  })
+
+  it.each([
+    ['allows', true, 200],
+    ['refuses', false, 403],
+  ])('%s regenerating a key with an expired bootstrap binding when role rights are %s', async (_label, allowed, status) => {
+    if (!allowed)
+      checkPermissionMock.mockImplementation(denyOrg(BOOTSTRAP_ORG_ID))
+
+    const response = await put({ regenerate: true })
+
+    expect(response.status).toBe(status)
+    expect(checkPermissionMock).toHaveBeenCalledWith(expect.anything(), 'org.update_user_roles', { orgId: BOOTSTRAP_ORG_ID })
+    expect(writes).toHaveLength(allowed ? 1 : 0)
+  })
+
+  it('locks and rechecks current and bootstrap orgs when expires_at and global_permissions change together', async () => {
+    const response = await put({ expires_at: EXPIRES_AT, global_permissions: ['org.create'] })
+
+    expect(response.status).toBe(200)
+    expectLockOrder()
+    expect(lockRbacOrgsMock).toHaveBeenCalledWith(expect.anything(), [ORG_ID, BOOTSTRAP_ORG_ID])
+    expect(checkPermissionPgMock.mock.calls.map(call => call[2])).toEqual([{ orgId: ORG_ID }, { orgId: BOOTSTRAP_ORG_ID }])
+    expect(replaceApiKeyGlobalPermissionsMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses the combined update when the locked recheck loses a bootstrap org', async () => {
+    checkPermissionPgMock.mockImplementation(denyOrg(BOOTSTRAP_ORG_ID))
+
+    const response = await put({ expires_at: EXPIRES_AT, global_permissions: ['org.create'] })
+
+    expect(response.status).toBe(403)
+    expect(writes).toEqual([])
+    expect(replaceApiKeyGlobalPermissionsMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['expires_at', {}],
+    ['expires_at and global_permissions', { global_permissions: ['org.create'] }],
+  ])('checks the org expiry policies again under the locks when %s changes', async (_label, extra) => {
+    // The policy got stricter after the check that runs before the transaction.
+    assertExpirationMatchesOrgPoliciesMock.mockImplementation(() => {
+      if (events.includes('lock orgs'))
+        throw new HTTPException(400, { message: 'expiration_exceeds_max' })
+    })
+
+    const response = await put({ expires_at: EXPIRES_AT, ...extra })
+
+    expect(events).toContain('lock orgs')
+    expect(response.status).toBe(400)
+    expect(writes).toEqual([])
+  })
+
+  it('keeps a permissions-only update on the current orgs', async () => {
+    const response = await put({ global_permissions: ['org.create'] })
+
+    expect(response.status).toBe(200)
+    expect(lockRbacOrgsMock).toHaveBeenCalledWith(expect.anything(), [ORG_ID])
+  })
+
+  it('locks the principal before the orgs when bindings and expires_at are replaced', async () => {
+    createRoleBindingForPrincipalMock.mockResolvedValue({ ok: true, data: { id: 'binding-1' } })
+
+    const response = await put({ expires_at: EXPIRES_AT, bindings: [{ role_name: 'org_admin', scope_type: 'org', org_id: CREATED_ORG_ID }] })
+
+    expect(response.status).toBe(200)
+    expectLockOrder()
+    expect(lockRbacOrgsMock).toHaveBeenCalledWith(expect.anything(), [ORG_ID, BOOTSTRAP_ORG_ID, CREATED_ORG_ID])
   })
 })

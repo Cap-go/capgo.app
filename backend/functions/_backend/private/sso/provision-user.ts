@@ -10,7 +10,7 @@ import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { getRequestCountry } from '../../utils/request_country.ts'
 import { userById } from '../../utils/shared_queries/lookups.ts'
-import { lockRbacOrg } from '../../utils/shared_queries/ops.generated.ts'
+import { lockRbacOrg, lockUserOrgApikeyPrincipals } from '../../utils/shared_queries/ops.generated.ts'
 import { version } from '../../utils/version.ts'
 import {
   acquireSsoAdvisoryXactLock,
@@ -205,6 +205,11 @@ async function provisionOrgsInTransaction(
   // cannot deadlock with a transfer or another login that locks the same orgs.
   // It also waits for a running app transfer before app owners are read.
   const orgIds = [...new Set(targets.map(target => target.orgId))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  // Revoking a membership deletes the bindings of the user's API keys in that org:
+  // lock those principals before the orgs, the order PUT /apikey uses.
+  const revokedOrgIds = targets.filter(target => target.access?.orgRole === null).map(target => target.orgId)
+  if (revokedOrgIds.length > 0)
+    await lockUserOrgApikeyPrincipals.run(client, { userId, orgIds: revokedOrgIds })
   for (const orgId of orgIds)
     await lockRbacOrg.run(client, { orgId })
 

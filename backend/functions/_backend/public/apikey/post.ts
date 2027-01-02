@@ -10,13 +10,13 @@ import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
 import { partitionOrgIdsByBilling, throwOrgBillingRequired } from '../../utils/org_billing_gate.ts'
 import { checkPermissionsBatchPg, getRequestApikeyString } from '../../utils/rbac.ts'
-import { assertExpirationMatchesOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
+import { validateExpirationDate } from '../../utils/supabase.ts'
 import { isStripeConfigured } from '../../utils/utils.ts'
 import {
   insertApikey,
   listAppsByUuids,
-  listOrgApikeyExpirationPolicies,
 } from '../app_queries.generated.ts'
+import { assertExpirationMatchesOrgPoliciesPg } from './expiration_policies.ts'
 import { parseApiKeyGlobalPermissions, replaceApiKeyGlobalPermissions, validateApiKeyGlobalPermissionsForBindings } from './global_permissions.ts'
 import { assertApiKeyManagerCanAssignBindings, ensureApiKeyManagementAllowed, requireApiKeyManagementAuth, requireJwtMfaForPrivilegedAction, sanitizeClientBindings } from './scope.ts'
 
@@ -123,20 +123,6 @@ async function assertCanManageApiKeyBindingsPg(
 
     throw quickError(403, 'forbidden_binding', `Forbidden - API key management rights required for org ${orgId}`)
   }
-}
-
-async function assertExpirationMatchesOrgPoliciesPg(
-  db: QueryExecutor,
-  orgIds: string[],
-  expiresAt: string | null,
-): Promise<void> {
-  if (orgIds.length === 0) {
-    return
-  }
-
-  const rows = await listOrgApikeyExpirationPolicies.run(db, { orgIds })
-
-  assertExpirationMatchesOrgPolicies(rows, expiresAt)
 }
 
 app.post('/', middlewareAuth(), async (c) => {

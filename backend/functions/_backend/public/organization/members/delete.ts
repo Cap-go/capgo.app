@@ -12,7 +12,7 @@ import { limit, where } from '../../../utils/reylo_clauses.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
 import { usersRef } from '../../../utils/shared_queries/identity.generated.ts'
 import { userById } from '../../../utils/shared_queries/lookups.ts'
-import { lockRbacOrg } from '../../../utils/shared_queries/ops.generated.ts'
+import { lockRbacOrg, lockUserOrgApikeyPrincipals } from '../../../utils/shared_queries/ops.generated.ts'
 import {
   deleteOrgBaseMembership,
   getMemberRemovalRanks as getMemberRemovalRanksQuery,
@@ -176,6 +176,9 @@ async function removeMember(c: Context<MiddlewareKeyVariables>, pgPool: PgClient
     dbClient = await checkoutPgClient(pgPool)
     await beginWriteTransaction(dbClient)
     transactionOpen = true
+    // The member's API keys lose their bindings in this org: lock those principals
+    // before the org, the order PUT /apikey uses.
+    await lockUserOrgApikeyPrincipals.run(dbClient, { userId: targetUserId, orgIds: [body.orgId] })
     await lockRbacOrg.run(dbClient, { orgId: body.orgId })
     await assertMemberRemovalAuthorizedAfterLock(c, auth, body, targetUserId, dbClient)
 

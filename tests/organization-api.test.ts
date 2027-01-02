@@ -600,12 +600,14 @@ describe('x-limited-key-id subkeys enforce organization scope on middlewareKey r
 describe('aPI key organization creation', () => {
   it.concurrent('allows a key with org.create to create an organization and auto-binds that key', async () => {
     const createKeyValue = randomUUID()
+    const keyExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
     const createKey = await createDirectApiKeyWithBindings({
       userId: USER_ID,
       key: createKeyValue,
       name: `Organization create key ${randomUUID()}`,
       orgId: ORG_ID,
       roleName: 'org_admin',
+      expiresAt: keyExpiresAt,
     })
     if (!createKey?.key || !createKey.rbac_id || typeof createKey.id !== 'number') {
       throw new Error('Failed to seed organization create API key')
@@ -655,6 +657,26 @@ describe('aPI key organization creation', () => {
       )
       expect(bindingRows.length).toBe(1)
 
+      const [keyExpiryRow] = await executeSQL(
+        `SELECT expires_at FROM public.apikeys WHERE rbac_id = $1::uuid`,
+        [createKey.rbac_id],
+      )
+      const [bootstrapExpiryRow] = await executeSQL(
+        `SELECT rb.expires_at
+         FROM public.role_bindings rb
+         JOIN public.roles r ON r.id = rb.role_id
+         WHERE rb.principal_type = public.rbac_principal_apikey()
+           AND rb.principal_id = $1::uuid
+           AND rb.org_id = $2::uuid
+           AND r.name = public.rbac_role_org_super_admin()`,
+        [createKey.rbac_id, createdOrgId],
+      )
+      const keyExpiryMs = keyExpiryRow?.expires_at ? new Date(String(keyExpiryRow.expires_at)).getTime() : null
+      const bindingExpiryMs = bootstrapExpiryRow?.expires_at ? new Date(String(bootstrapExpiryRow.expires_at)).getTime() : null
+      expect(keyExpiryMs).not.toBeNull()
+      expect(bindingExpiryMs).not.toBeNull()
+      expect(bindingExpiryMs).toBe(keyExpiryMs)
+
       const getResponse = await fetch(`${BASE_URL}/organization?orgId=${createdOrgId}`, {
         headers: {
           'Content-Type': 'application/json',
@@ -686,6 +708,81 @@ describe('aPI key organization creation', () => {
         await getSupabaseClient().from('stripe_info').delete().eq('customer_id', `pending_${createdOrgId}`)
       }
       await getSupabaseClient().from('apikeys').delete().eq('id', createKey.id)
+    }
+  })
+
+  it.concurrent('rejects org.create when only a self-created org remains after origin rights are removed', async () => {
+    const createKeyValue = randomUUID()
+    let createdOrgId: string | undefined
+    let createKey: Awaited<ReturnType<typeof createDirectApiKeyWithBindings>> | undefined
+    try {
+      createKey = await createDirectApiKeyWithBindings({
+        userId: USER_ID,
+        key: createKeyValue,
+        name: `Organization create self-org key ${randomUUID()}`,
+        orgId: ORG_ID,
+        roleName: 'org_admin',
+      })
+      if (!createKey?.key || !createKey.rbac_id || typeof createKey.id !== 'number') {
+        throw new Error('Failed to seed self-org organization create API key')
+      }
+
+      await executeSQL(
+        `INSERT INTO public.apikey_global_permissions (
+           apikey_rbac_id,
+           permission_key,
+           granted_by,
+           reason
+         )
+         VALUES ($1::uuid, public.rbac_perm_org_create(), $2::uuid, 'Test org.create grant')
+         ON CONFLICT DO NOTHING`,
+        [createKey.rbac_id, USER_ID],
+      )
+      const firstResponse = await fetch(`${BASE_URL}/organization`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'capgkey': createKey.key,
+        },
+        method: 'POST',
+        body: JSON.stringify({
+          name: `Self-created org ${randomUUID()}`,
+        }),
+      })
+      expect(firstResponse.status).toBe(200)
+      const responseType = z.object({ id: z.uuid() })
+      createdOrgId = parseSchema(responseType, await firstResponse.json()).id
+
+      await executeSQL(
+        `DELETE FROM public.role_bindings
+         WHERE principal_type = public.rbac_principal_apikey()
+           AND principal_id = $1::uuid
+           AND org_id = $2::uuid`,
+        [createKey.rbac_id, ORG_ID],
+      )
+
+      const secondResponse = await fetch(`${BASE_URL}/organization`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'capgkey': createKey.key,
+        },
+        method: 'POST',
+        body: JSON.stringify({
+          name: `Blocked after self-org only ${randomUUID()}`,
+        }),
+      })
+      expect(secondResponse.status).toBe(403)
+      const payload = await secondResponse.json() as { error?: string }
+      expect(payload.error).toBe('permission_denied')
+    }
+    finally {
+      if (createdOrgId) {
+        await getSupabaseClient().from('org_users').delete().eq('org_id', createdOrgId)
+        await getSupabaseClient().from('orgs').delete().eq('id', createdOrgId)
+        await getSupabaseClient().from('stripe_info').delete().eq('customer_id', `pending_${createdOrgId}`)
+      }
+      if (createKey && typeof createKey.id === 'number') {
+        await getSupabaseClient().from('apikeys').delete().eq('id', createKey.id)
+      }
     }
   })
 
@@ -1352,6 +1449,7 @@ describe('[POST] /organization', () => {
       expect(data?.name).toBe(name)
       expect(data?.onboarding).toEqual({ intent: 'unknown', starting_out: true, development_environment: 'skipped' })
       expect(data?.website).toBe('https://capgo.app/')
+      expect(data?.created_via_apikey_rbac_id).toBeNull()
     }
     finally {
       await getSupabaseClient().from('orgs').delete().eq('id', safe.data.id)

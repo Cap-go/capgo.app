@@ -10,6 +10,7 @@ import { assertJwtMfaAssurance } from '../utils/jwt_mfa_assurance.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { callerHoldsAllRolePermissions, callerHoldsAllRolePermissionsBatch, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
+import { lockRbacApikeyPrincipal } from '../public/queries.generated.ts'
 import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
 import { appVersionById } from '../utils/shared_queries/lookups.ts'
 import type { OrgBillingTarget } from '../utils/org_billing_gate.ts'
@@ -107,6 +108,20 @@ export async function lockRbacOrgs(
       await lockRbacOrg.run(pgSession, { orgId: firstOrgId })
     }
   }
+}
+
+/**
+ * Locks for writing one role binding. The role_bindings trigger also locks an API-key
+ * principal, so take that lock before the org, in the same order as PUT /apikey.
+ */
+export async function lockRbacBindingTarget(
+  pgSession: Parameters<typeof lockRbacApikeyPrincipal.run>[0] & QueryExecutor,
+  target: { principalType: string, principalId: string, orgId: string },
+): Promise<void> {
+  if (target.principalType === 'apikey') {
+    await lockRbacApikeyPrincipal.run(pgSession, { rbacId: target.principalId })
+  }
+  await lockRbacOrgs(pgSession, [target.orgId])
 }
 
 export const app = createHono('', version)
@@ -487,13 +502,16 @@ export async function validatePrincipalAccess(
   return { ok: true, data: null }
 }
 
-async function loadRoleBindingLockOrgId(
+async function loadRoleBindingLockTarget(
   pgSession: PgSession,
   bindingId: string,
-): Promise<string | null> {
+): Promise<Parameters<typeof lockRbacBindingTarget>[1] | null> {
   const [binding] = await roleBindingById(bindingId).run(pgSession)
+  if (!binding?.org_id) {
+    return null
+  }
 
-  return binding?.org_id ?? null
+  return { principalType: binding.principal_type, principalId: binding.principal_id, orgId: binding.org_id }
 }
 
 async function loadManagedBinding(
@@ -1494,7 +1512,7 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, roleBindingsBillingGate, async 
     const pgSession = getPgExecutor(pgClient)
     const result = await pgSession.transaction(async (tx) => {
       const txPgSession = tx as unknown as PgSession
-      await lockRbacOrgs(txPgSession, [org_id])
+      await lockRbacBindingTarget(txPgSession, { principalType: principal_type, principalId: principal_id, orgId: org_id })
 
       if (!(await canManageRoleBindingScope(c, txPgSession, {
         scope_type,
@@ -1597,14 +1615,14 @@ app.patch(
     try {
       pgClient = await getPgClient(c)
       const pgSession = getPgExecutor(pgClient)
-      const lockOrgId = await loadRoleBindingLockOrgId(pgSession, bindingId)
-      if (!lockOrgId) {
+      const lockTarget = await loadRoleBindingLockTarget(pgSession, bindingId)
+      if (!lockTarget) {
         return c.json({ error: 'Role binding not found' }, 404)
       }
 
       const result = await pgSession.transaction(async (tx) => {
         const txPgSession = tx as unknown as PgSession
-        await lockRbacOrgs(txPgSession, [lockOrgId])
+        await lockRbacBindingTarget(txPgSession, lockTarget)
 
         const bindingResult = await loadManagedBinding(c, txPgSession, bindingId)
         if (!bindingResult.ok) {
@@ -1622,7 +1640,7 @@ app.patch(
         }
         const role = roleResult.data
 
-        // loadRoleBindingLockOrgId already returned 404 for a binding without org_id;
+        // loadRoleBindingLockTarget already returned 404 for a binding without org_id;
         // keep the same answer if the row changed before the lock.
         if (!binding.org_id) {
           return { ok: false as const, response: c.json({ error: 'Role binding not found' }, 404) }
@@ -1714,14 +1732,14 @@ app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bind
   try {
     pgClient = await getPgClient(c)
     const pgSession = getPgExecutor(pgClient)
-    const lockOrgId = await loadRoleBindingLockOrgId(pgSession, bindingId)
-    if (!lockOrgId) {
+    const lockTarget = await loadRoleBindingLockTarget(pgSession, bindingId)
+    if (!lockTarget) {
       return c.json({ error: 'Role binding not found' }, 404)
     }
 
     const result = await pgSession.transaction(async (tx) => {
       const txPgSession = tx as unknown as PgSession
-      await lockRbacOrgs(txPgSession, [lockOrgId])
+      await lockRbacBindingTarget(txPgSession, lockTarget)
 
       const bindingResult = await loadManagedBinding(c, txPgSession, bindingId)
       if (!bindingResult.ok) {

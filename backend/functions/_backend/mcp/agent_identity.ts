@@ -25,6 +25,7 @@ import {
   exchangeApprovedAgentIdentityRegistration,
   getAgentIdentityRegistrationByClaimTokenHash,
   insertAgentIdentityRegistration,
+  lockExpiredAgentIdentityApikeyPrincipals,
   recordAgentIdentityPoll,
   refreshAgentIdentityClaimAttempt,
 } from './queries.generated.ts'
@@ -140,6 +141,8 @@ app.post(AGENT_IDENTITY_PATH, async (c) => {
     // Key generation runs only after the per-IP limit passed, so rejected floods cost no crypto work.
     const [keys, attempt, claimTokenHash] = await Promise.all([createClaimKeyPair(claimToken), newClaimAttempt(), sha256Hex(claimToken)])
     // An approved registration the agent never collected left a live key behind: revoke it with the row.
+    // API-key principals first: deleting a key row deletes its bindings.
+    await lockExpiredAgentIdentityApikeyPrincipals.run(tx, {})
     await deleteExpiredAgentIdentityApikeys.run(tx, {})
     await deleteExpiredAgentIdentityRegistrations.run(tx, {})
     // IP hashes only feed the hourly registration limit: drop them once they are a day old.
