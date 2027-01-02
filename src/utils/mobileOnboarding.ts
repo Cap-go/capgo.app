@@ -488,8 +488,6 @@ export function withMobileOnboardingState(
   return next as Json
 }
 
-export { shouldKeepMobileVibeOnboardingOnAppPage } from '~/utils/mobileOnboardingGuard'
-
 /**
  * Decides whether `/onboarding/app` opens on the phone-specific chooser/resume screen.
  * Honors an already-completed "Continue on this phone" (`this_phone`) choice across reloads

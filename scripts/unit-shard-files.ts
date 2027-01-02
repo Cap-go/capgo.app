@@ -2,52 +2,20 @@
 import { readdirSync } from 'node:fs'
 import process from 'node:process'
 
-// Rounded Vitest file times in ms (four-worker local run, cold migration cache).
-// Leave a small cost for the long tail of short files and their worker setup.
-export const defaultWeightMs = 100
+// Rounded file times in ms. Leave a small cost for the long tail of short files.
+const defaultWeightMs = 100
 const weights: Record<string, number> = {
-  'terminal-git-sync': 15700,
-  'deployment-state': 8500,
-  'cicd-setup-guide': 3900,
-  'app-onboarding-apikey-runtime': 3800,
-  'cron_sync_sub': 2900,
-  'build-table-next-steps': 2800,
-  'private-table-rls-policies': 2400,
-  'backend-alert-resilience': 2200,
-  'background-service-readiness': 2000,
-  'read-replica-release-workflow': 1900,
-  'console-security-policy': 1800,
-  'read-replica-manifest-exclusion': 1700,
-  'app-onboarding-progress-integration': 1200,
-  'product-rules-round7': 1600,
-  'version-notification-query': 1400,
-  'statistics-retries': 1300,
-  'retry-transient-ci-run': 1200,
-  'resend-email-page': 1200,
-  'scan-scanner-lifecycle': 1100,
-  'plugin-worker-size': 1100,
-  'ios-signing-setup': 1100,
-  'read-replica-schema-new-table': 1100,
-  'snippet-edge-answer': 1000,
-  'build-table-onboarding-access': 1000,
-  'console-client': 1000,
-  'snippet-workerd-contract': 1000,
-  'drop-pg-net-major-migration': 900,
-  'push-release-migrations': 800,
-  'invoice-pdf': 700,
-  'release-recommendation-flow': 700,
-  'notification-claim-precision': 700,
-  'release-usage-db': 700,
-  'delta-files-compact': 500,
-  'read-replica-commit-marker-privileges': 300,
+  'do-leak-workerd': 6000,
+  'private-table-rls-policies': 5000,
+  'doc-agent-feedback-quota': 500,
 }
 
-export function unitFileWeight(file: string) {
+function unitFileWeight(file: string) {
   const name = file.slice('tests/'.length, -'.unit.test.ts'.length)
   return Object.hasOwn(weights, name) ? weights[name] : defaultWeightMs
 }
 
-export function unitShards(total: number) {
+function unitShards(total: number) {
   const files = readdirSync(new URL('../tests/', import.meta.url))
     .filter(name => name.endsWith('.unit.test.ts'))
     .map(name => `tests/${name}`)

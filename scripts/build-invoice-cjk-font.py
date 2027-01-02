@@ -12,7 +12,6 @@ from fontTools.ttLib import TTFont
 
 OUTPUT = 'cloudflare_workers/api/assets/invoice/NotoSansCJKsc-Regular-subset.otf'
 # CJK_TEXT in backend/functions/shared/invoice-pdf.ts must match every character kept here.
-# tests/invoice-pdf-cjk.unit.test.ts checks it.
 RANGES = [
     (0x1100, 0x11FF),
     (0x2E80, 0x9FFF),

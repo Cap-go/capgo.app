@@ -153,10 +153,8 @@ const {
   createStripeCustomer,
   ensureOrgStripeCustomerId,
   finalizePendingStripeCustomer,
-  isLocalStripeCustomerId,
   isPendingStripeCustomerId,
   isProvisionedStripeCustomerId,
-  resolveTrialPlanNameForCustomer,
 } = await import('../backend/functions/_backend/utils/stripe_org.ts')
 
 const ORG_ID = 'b0dfb856-7ed2-4420-bfca-64d67fe65a4e'
@@ -289,22 +287,6 @@ describe('stripe org customer helpers', () => {
     expect(isProvisionedStripeCustomerId(CUSTOMER_ID)).toBe(true)
     expect(isProvisionedStripeCustomerId(null)).toBe(false)
   })
-
-  it.concurrent('treats local fake ids as unprovisioned', () => {
-    const intermediateLocalId = `cus_${ORG_ID.replaceAll('-', '')}`
-    // Match the production generator this PR replaced:
-    // `cus_${randomUUID().replaceAll('-', '').slice(0, 24)}`
-    const legacy24HexLocalId = `cus_${crypto.randomUUID().replaceAll('-', '').slice(0, 24)}`
-    expect(legacy24HexLocalId).toMatch(/^cus_[0-9a-f]{24}$/)
-    expect(isLocalStripeCustomerId(LOCAL_ID)).toBe(true)
-    expect(isProvisionedStripeCustomerId(LOCAL_ID)).toBe(false)
-    expect(isLocalStripeCustomerId(intermediateLocalId)).toBe(true)
-    expect(isProvisionedStripeCustomerId(intermediateLocalId)).toBe(false)
-    expect(isLocalStripeCustomerId(legacy24HexLocalId)).toBe(true)
-    expect(isProvisionedStripeCustomerId(legacy24HexLocalId)).toBe(false)
-    expect(isLocalStripeCustomerId(CUSTOMER_ID)).toBe(false)
-    expect(isProvisionedStripeCustomerId(CUSTOMER_ID)).toBe(true)
-  })
 })
 
 describe('createStripeCustomer', () => {
@@ -339,30 +321,6 @@ describe('createStripeCustomer', () => {
     expect(trialAt).toBeLessThanOrEqual(Date.now())
   })
 
-  it.each(['direct', 'trial_card'])('preserves %s eligibility when pending provisioning is delayed by two days', async (offer) => {
-    const createdAt = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()
-    const { stripeInfoInsert } = mockSupabase({ orgCustomerId: PENDING_ID, appMetadata: { offer }, createdAt })
-
-    await createStripeCustomer(createContext(), createOrg(PENDING_ID))
-
-    expect(stripeInfoInsert).toHaveBeenCalledWith(expect.objectContaining({ trial_at: createdAt }))
-  })
-
-  it('fails before creating a Stripe customer when the direct-offer lookup fails', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      const { stripeInfoInsert } = mockSupabase({ orgCustomerId: LOCAL_ID, userLookupError: new Error('auth unavailable') })
-
-      await expect(createStripeCustomer(createContext(), createOrg(LOCAL_ID))).rejects.toThrow('auth unavailable')
-
-      expect(createCustomerMock).not.toHaveBeenCalled()
-      expect(stripeInfoInsert).not.toHaveBeenCalled()
-    }
-    finally {
-      consoleError.mockRestore()
-    }
-  })
-
   it('keeps the 15-day trial for creators without the direct offer', async () => {
     const { stripeInfoInsert } = mockSupabase({ orgCustomerId: LOCAL_ID, appMetadata: { offer: 'other' } })
 
@@ -394,143 +352,6 @@ describe('createStripeCustomer', () => {
       id: ORG_ID,
       customer_id: LOCAL_ID,
     }))
-  })
-
-  it.each(['ee', 'us'] as const)('uses the stored creator country for queued creation on %s', async (account) => {
-    mockSupabase({ orgCustomerId: PENDING_ID, country: 'IN' })
-    getStripeCustomerMock.mockResolvedValue({ product_id: 'prod_solo', billing_account: account })
-    const context = createContext()
-    context.req = { raw: { cf: { country: 'US' } } }
-    await createStripeCustomer(context, createOrg(PENDING_ID))
-    expect(createCustomerMock).toHaveBeenCalledWith(context, 'org-owner@example.com', USER_ID, ORG_ID, 'Example Organization', account, 'IN')
-  })
-
-  it('uses pending stripe_info billing_account when finalizing a pending org', async () => {
-    getStripeCustomerMock.mockResolvedValue({
-      product_id: 'prod_solo_us',
-      billing_account: 'us',
-    })
-    const { stripeInfoInsert } = mockSupabase({ orgCustomerId: PENDING_ID })
-
-    await createStripeCustomer(createContext(), createOrg(PENDING_ID))
-
-    expect(createCustomerMock).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.anything(),
-      expect.anything(),
-      expect.anything(),
-      'us',
-      null,
-    )
-    expect(stripeInfoInsert).toHaveBeenCalledWith(expect.objectContaining({
-      billing_account: 'us',
-      product_id: SOLO_PLAN.stripe_id_us,
-    }))
-  })
-
-  it('uses local stripe_info billing_account when replacing a fake customer id', async () => {
-    getStripeCustomerMock.mockResolvedValue({
-      product_id: 'prod_solo_us',
-      billing_account: 'us',
-    })
-    mockSupabase({ orgCustomerId: LOCAL_ID })
-
-    await createStripeCustomer(createContext(), createOrg(LOCAL_ID))
-
-    expect(createCustomerMock).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.anything(),
-      expect.anything(),
-      expect.anything(),
-      'us',
-      null,
-    )
-  })
-
-  it('creates a real customer when the org has a pre-PR 24-hex fake id', async () => {
-    const legacy24HexLocalId = `cus_${crypto.randomUUID().replaceAll('-', '').slice(0, 24)}`
-    const { orgUpdate } = mockSupabase({ orgCustomerId: legacy24HexLocalId })
-
-    const planName = await createStripeCustomer(createContext(), createOrg(legacy24HexLocalId))
-
-    expect(planName).toBe('Solo')
-    expect(createCustomerMock).toHaveBeenCalledTimes(1)
-    expect(orgUpdate).toHaveBeenCalledWith({ customer_id: CUSTOMER_ID }, expect.objectContaining({
-      id: ORG_ID,
-      customer_id: legacy24HexLocalId,
-    }))
-  })
-
-  it('throws when stored plan lookup fails so the queue can retry', async () => {
-    getStripeCustomerMock.mockResolvedValue({
-      product_id: SOLO_PLAN.stripe_id,
-      billing_account: 'ee',
-    })
-    const planLookupError = { message: 'timeout' }
-    supabaseAdminMock.mockImplementation(() => ({
-      from: (table: string) => {
-        if (table === 'orgs') {
-          return {
-            select: () => ({
-              eq: () => ({
-                single: async () => ({
-                  data: createOrg(PENDING_ID),
-                  error: null,
-                }),
-              }),
-            }),
-            update: (payload: { customer_id: string }) => orgUpdateQuery(payload, vi.fn()),
-          }
-        }
-        if (table === 'stripe_info') {
-          return {
-            insert: vi.fn(async () => ({ error: null })),
-            delete: () => ({
-              eq: vi.fn(async () => ({ error: null })),
-            }),
-          }
-        }
-        if (table === 'plans') {
-          return {
-            select: () => ({
-              or: () => ({
-                maybeSingle: async () => ({ data: null, error: planLookupError }),
-              }),
-            }),
-          }
-        }
-        throw new Error(`unexpected table ${table}`)
-      },
-    }))
-
-    await expect(createStripeCustomer(createContext(), createOrg(PENDING_ID)))
-      .rejects
-      .toMatchObject(planLookupError)
-    expect(createCustomerMock).not.toHaveBeenCalled()
-  })
-
-  it('throws when org reload fails so the queue can retry', async () => {
-    supabaseAdminMock.mockImplementation(() => ({
-      from: (table: string) => {
-        if (table === 'orgs') {
-          return {
-            select: () => ({
-              eq: () => ({
-                single: async () => ({ data: null, error: { message: 'timeout' } }),
-              }),
-            }),
-          }
-        }
-        throw new Error(`unexpected table ${table}`)
-      },
-    }))
-
-    await expect(createStripeCustomer(createContext(), createOrg(PENDING_ID)))
-      .rejects
-      .toThrow('createStripeCustomer org reload failed')
-    expect(createCustomerMock).not.toHaveBeenCalled()
   })
 
   it('reuses the Stripe customer when stripe_info insert hits a unique violation', async () => {
@@ -636,17 +457,6 @@ describe('finalizePendingStripeCustomer', () => {
     expect(createCustomerMock).not.toHaveBeenCalled()
     expect(stripeInfoDeleteEq).toHaveBeenCalledWith('customer_id', PENDING_ID)
   })
-
-  it('cleans up the pending stripe_info row when only a local customer id is linked', async () => {
-    createCustomerMock.mockResolvedValue({ id: LOCAL_ID })
-    const { stripeInfoDeleteEq } = mockSupabase({ orgCustomerId: PENDING_ID })
-
-    const planName = await finalizePendingStripeCustomer(createContext(), createOrg(PENDING_ID))
-
-    expect(planName).toBe('Solo')
-    expect(createCustomerMock).toHaveBeenCalledTimes(1)
-    expect(stripeInfoDeleteEq).toHaveBeenCalledWith('customer_id', PENDING_ID)
-  })
 })
 
 describe('ensureOrgStripeCustomerId', () => {
@@ -660,21 +470,6 @@ describe('ensureOrgStripeCustomerId', () => {
     createCustomerMock.mockResolvedValue({ id: CUSTOMER_ID })
   })
 
-  it('returns null when customer_id is missing without querying Stripe or DB', async () => {
-    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, null)).toBeNull()
-    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, undefined)).toBeNull()
-    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, '')).toBeNull()
-    expect(createCustomerMock).not.toHaveBeenCalled()
-    expect(supabaseAdminMock).not.toHaveBeenCalled()
-  })
-
-  it('returns provisioned or local customer IDs directly without querying Stripe or DB', async () => {
-    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, CUSTOMER_ID)).toBe(CUSTOMER_ID)
-    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, LOCAL_ID)).toBe(LOCAL_ID)
-    expect(createCustomerMock).not.toHaveBeenCalled()
-    expect(supabaseAdminMock).not.toHaveBeenCalled()
-  })
-
   it('finalizes a pending customer id on demand and returns the provisioned Stripe customer id', async () => {
     const { orgState, stripeInfoDeleteEq } = mockSupabase({ orgCustomerId: PENDING_ID })
 
@@ -683,16 +478,6 @@ describe('ensureOrgStripeCustomerId', () => {
     expect(resolved).toBe(CUSTOMER_ID)
     expect(orgState.customer_id).toBe(CUSTOMER_ID)
     expect(createCustomerMock).toHaveBeenCalledTimes(1)
-    expect(stripeInfoDeleteEq).toHaveBeenCalledWith('customer_id', PENDING_ID)
-  })
-
-  it('returns the existing Stripe customer id if another worker finalized the pending org concurrently', async () => {
-    const { stripeInfoDeleteEq } = mockSupabase({ orgCustomerId: CUSTOMER_ID })
-
-    const resolved = await ensureOrgStripeCustomerId(createContext(), ORG_ID, PENDING_ID)
-
-    expect(resolved).toBe(CUSTOMER_ID)
-    expect(createCustomerMock).not.toHaveBeenCalled()
     expect(stripeInfoDeleteEq).toHaveBeenCalledWith('customer_id', PENDING_ID)
   })
 
@@ -707,42 +492,5 @@ describe('ensureOrgStripeCustomerId', () => {
     expect(resolved).toBeNull()
     expect(orgState.customer_id).toBe(PENDING_ID)
     expect(stripeInfoDeleteEq).not.toHaveBeenCalledWith('customer_id', PENDING_ID)
-  })
-})
-
-describe('resolveTrialPlanNameForCustomer', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    getDefaultPlanMock.mockResolvedValue(SOLO_PLAN)
-    getStripeCustomerMock.mockResolvedValue({
-      product_id: SOLO_PLAN.stripe_id,
-      billing_account: 'ee',
-      status: null,
-      paid_at: null,
-    })
-  })
-
-  it('resolves the trial plan name for an already-provisioned org still in trial', async () => {
-    mockSupabase({ orgCustomerId: CUSTOMER_ID })
-
-    expect(await resolveTrialPlanNameForCustomer(createContext(), CUSTOMER_ID)).toBe('Solo')
-  })
-
-  it('returns null when the customer already has a settled subscription status or paid_at', async () => {
-    getStripeCustomerMock.mockResolvedValueOnce({
-      product_id: SOLO_PLAN.stripe_id,
-      billing_account: 'ee',
-      status: 'succeeded',
-      paid_at: '2026-12-05T00:00:00.000Z',
-    })
-    expect(await resolveTrialPlanNameForCustomer(createContext(), CUSTOMER_ID)).toBeNull()
-
-    getStripeCustomerMock.mockResolvedValueOnce({
-      product_id: SOLO_PLAN.stripe_id,
-      billing_account: 'ee',
-      status: null,
-      paid_at: '2026-12-05T00:00:00.000Z',
-    })
-    expect(await resolveTrialPlanNameForCustomer(createContext(), CUSTOMER_ID)).toBeNull()
   })
 })

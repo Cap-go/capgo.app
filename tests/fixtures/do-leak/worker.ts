@@ -242,7 +242,7 @@ export const QueueDispatcher = instrumented(RealQueueDispatcher as unknown as Du
 // The same dispatcher in an environment whose QUEUE_DISPATCHER binding was removed (the emergency stop).
 export const QueueDispatcherUnbound = instrumented(RealQueueDispatcher as unknown as DurableObjectClass, 'QueueDispatcherUnbound', { omitEnv: ['QUEUE_DISPATCHER'] })
 // Its waits are 60 s, 10 s and 2 s in production.
-export const AttachmentUploadHandler = instrumented(RealUploadHandler as unknown as DurableObjectClass, 'AttachmentUploadHandler', { timerSpeed: 20, bucket: 'UPLOAD_BUCKET' })
+export const AttachmentUploadHandler = instrumented(RealUploadHandler as unknown as DurableObjectClass, 'AttachmentUploadHandler', { timerSpeed: 40, bucket: 'UPLOAD_BUCKET' })
 export const ConstructorLeakControl = instrumented(LeakyConstructor, 'ConstructorLeakControl')
 
 const NAMESPACES: Record<string, string> = {

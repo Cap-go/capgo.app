@@ -1,5 +1,5 @@
 import { i18n } from '~/modules/i18n'
-import { getFormatLocale, resolveFormatLocale } from '~/services/formatLocale'
+import { getFormatLocale } from '~/services/formatLocale'
 
 const ZONELESS_ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/
 const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
@@ -32,10 +32,6 @@ function parseDatePreservingUtc(date: Date | string | undefined | null): Date | 
   const normalized = ZONELESS_ISO_DATETIME_RE.test(date) ? `${date}Z` : date
   const parsed = new Date(normalized)
   return Number.isNaN(parsed.getTime()) ? null : parsed
-}
-
-export function resolveDateLocale(formatLocale?: string | null): string {
-  return resolveFormatLocale(formatLocale)
 }
 
 export function getDateLocale(): string {
@@ -84,7 +80,6 @@ export const formatLocalDate = createLocalDateFormatter()
 export const formatLocalDateLong = createLocalDateFormatter({ month: 'long', day: 'numeric' })
 export const formatLocalDateShort = createLocalDateFormatter({ month: 'short', day: 'numeric' })
 export const formatLocalTime = createLocalDateFormatter({ hour: 'numeric', minute: '2-digit' })
-export const formatLocalMonthYear = createLocalDateFormatter({ month: 'short', year: 'numeric' })
 export const formatLocalDateTime = createLocalDateFormatter({ dateStyle: 'medium', timeStyle: 'short' })
 export const formatLocalDateTimeWithSeconds = createLocalDateFormatter({ dateStyle: 'medium', timeStyle: 'medium' })
 

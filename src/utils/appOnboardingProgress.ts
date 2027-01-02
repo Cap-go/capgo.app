@@ -4,9 +4,6 @@ import { getAppOnboardingStepIds, parseAppOnboarding } from '~/services/appOnboa
 import { BUILDER_STEP_IDS, hasSupportedBuilderTodoList, parseBuilderOnboarding } from '~/services/builderOnboardingChecklist'
 import { hasDualOnboardingChecklists, resolveDualChecklistResume } from '~/utils/dualOnboardingChecklists'
 
-export const APP_ONBOARDING_FEATURES = ['cli_install', 'ota', 'builder'] as const
-export type AppOnboardingFeatureKey = typeof APP_ONBOARDING_FEATURES[number]
-
 export const APP_ONBOARDING_STAGES = [
   'no_device',
   'local_only',
@@ -104,71 +101,10 @@ export function withoutGettingStartedDismissed(value: unknown): Json {
   return existing
 }
 
-export function getAppOnboardingFeature(
-  ledger: AppOnboardingLedger,
-  key: AppOnboardingFeatureKey,
-): AppOnboardingFeature {
-  return parseAppOnboardingLedger(ledger).features?.[key] ?? {}
-}
-
 export function rankAppOnboardingStage(stage: AppOnboardingStage | null | undefined): number {
   if (!stage)
     return -1
   return STAGE_RANK.get(stage) ?? -1
-}
-
-export function highestAppOnboardingStage(
-  stages: Array<AppOnboardingStage | null | undefined>,
-): AppOnboardingStage | null {
-  let best: AppOnboardingStage | null = null
-  let bestRank = -1
-  for (const stage of stages) {
-    const rank = rankAppOnboardingStage(stage)
-    if (rank > bestRank) {
-      best = stage ?? null
-      bestRank = rank
-    }
-  }
-  return best
-}
-
-export function isFeatureRetained30d(feature: AppOnboardingFeature): boolean {
-  return Boolean(feature.retained_30d_at)
-}
-
-export function isFeatureUsedSince(feature: AppOnboardingFeature, sinceMs: number, now = Date.now()): boolean {
-  if (!feature.last_used_at)
-    return false
-  const usedAt = Date.parse(feature.last_used_at)
-  return Number.isFinite(usedAt) && usedAt >= now - sinceMs
-}
-
-export function nextOnboardingAction(ledger: AppOnboardingLedger): {
-  feature: AppOnboardingFeatureKey
-  stage: AppOnboardingStage | null
-} {
-  const cliInstall = ledger.features?.cli_install ?? {}
-  const ota = ledger.features?.ota ?? {}
-  const builder = ledger.features?.builder ?? {}
-  const parsedOtaStage = parseAppOnboardingStage(ota.stage)
-  const cliDone = Boolean(cliInstall.succeeded_at)
-    || Boolean(ota.succeeded_at)
-    || rankAppOnboardingStage(parsedOtaStage) > LOCAL_ONLY_STAGE_RANK
-  const stage = parsedOtaStage ?? (cliDone ? 'native_unknown' : 'no_device')
-
-  if (builder.started_at && !builder.succeeded_at)
-    return { feature: 'builder', stage }
-  if (!cliDone)
-    return { feature: 'cli_install', stage }
-  if (!ota.started_at || !ota.succeeded_at)
-    return { feature: 'ota', stage }
-  if (stage === 'testflight' || stage === 'play_unknown' || stage === 'native_unknown')
-    return { feature: 'ota', stage }
-  return { feature: 'ota', stage }
-}
-
-export function shouldShowOnboardingNextStep(ledger: AppOnboardingLedger): boolean {
-  return nextOnboardingAction(ledger).stage !== 'store_live'
 }
 
 export const GETTING_STARTED_STEP_IDS = ['cli_install', 'live_update', 'store_release', 'builder'] as const
@@ -258,20 +194,6 @@ export function buildGettingStartedSteps(
   }))
 }
 
-export function gettingStartedProgress(steps: GettingStartedStep[]): {
-  done: number
-  total: number
-  percent: number
-} {
-  const total = steps.length
-  const done = steps.filter(step => step.done).length
-  return {
-    done,
-    total,
-    percent: total === 0 ? 0 : Math.round((done / total) * 100),
-  }
-}
-
 function usageProvenStepIdsFromLedger(ledger: AppOnboardingLedger): AppOnboardingStepId[] {
   const { cli_install: cliInstall, ota } = ledger.features ?? {}
   // A device row only exists once the updater plugin reported from a running app.
@@ -281,12 +203,6 @@ function usageProvenStepIdsFromLedger(ledger: AppOnboardingLedger): AppOnboardin
   if (ota?.succeeded_at)
     ids.push('login_cli_mcp', 'add_channel', 'add_code', 'upload_bundle', 'test_update')
   return ids
-}
-
-// Steps proven by real usage in the features ledger (refreshed by the backend
-// worker from devices and daily_version), even if the CLI never reported them.
-export function usageProvenStepIds(onboarding: unknown): AppOnboardingStepId[] {
-  return usageProvenStepIdsFromLedger(parseAppOnboardingLedger(onboarding))
 }
 
 function applyUsageProvenSteps(checklist: AppOnboardingState, ledger: AppOnboardingLedger): AppOnboardingState {
@@ -382,33 +298,4 @@ export function shouldSkipOnboardingResume(onboarding: unknown): boolean {
     return true
   const outcome = setupOutcome(onboarding)
   return outcome === 'completed' || outcome === 'skipped'
-}
-
-export function onboardingNextStepMessageKeys(ledger: AppOnboardingLedger): {
-  titleKey: string
-  descKey: string
-} {
-  const next = nextOnboardingAction(ledger)
-  if (next.feature === 'cli_install') {
-    return {
-      titleKey: 'onboarding-next-cli-install',
-      descKey: 'onboarding-next-cli-install-desc',
-    }
-  }
-  if (next.feature === 'builder') {
-    return {
-      titleKey: 'onboarding-next-builder',
-      descKey: 'onboarding-next-builder-desc',
-    }
-  }
-  if (next.stage === 'testflight' || next.stage === 'play_unknown' || next.stage === 'native_unknown') {
-    return {
-      titleKey: 'onboarding-next-ota-store',
-      descKey: 'onboarding-next-ota-store-desc',
-    }
-  }
-  return {
-    titleKey: 'onboarding-next-ota-device',
-    descKey: 'onboarding-next-ota-device-desc',
-  }
 }

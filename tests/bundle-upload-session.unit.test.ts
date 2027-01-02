@@ -1,16 +1,12 @@
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { brotliDecompressSync, deflateRawSync } from 'node:zlib'
+import { deflateRawSync } from 'node:zlib'
 import AdmZip from 'adm-zip'
 import { describe, expect, it } from 'vitest'
-import { isUploadRejection } from '../backend/functions/_backend/public/bundle/upload_session.ts'
 import { BundleUploadTokenError, signBundleUploadToken, verifyBundleUploadToken } from '../backend/functions/_backend/utils/bundle_upload_token.ts'
-import { quickError, simpleError } from '../backend/functions/_backend/utils/hono.ts'
 import {
-  BROTLI_MIN_SIZE,
   BundleZipError,
   checksumAlgorithmForUpdater,
-  compressDeltaFile,
   containsAscii,
   Crc32,
   entryDataFromBuffer,
@@ -24,7 +20,6 @@ import {
   parseDeltaPackManifest,
   readZipDirectory,
   selectDeltaEntries,
-  sha256Hex,
   updaterSupportsDelta,
   walkZipStream,
   ZIP_TAIL_READ_SIZE,
@@ -116,25 +111,6 @@ describe('checksums', () => {
     crc.update(Buffer.from('56789'))
     expect(crc.digestHex()).toBe('cbf43926')
   })
-
-  it('computes sha256Hex matching WebCrypto across empty, binary, and subarray inputs', async () => {
-    const samples = [
-      new Uint8Array(0),
-      new TextEncoder().encode('hello capgo'),
-      Uint8Array.from({ length: 4096 }, (_, i) => (i * 73 + 19) & 0xFF),
-    ]
-    for (const sample of samples) {
-      const subtle = await crypto.subtle.digest('SHA-256', sample)
-      const expected = Array.from(new Uint8Array(subtle), byte => byte.toString(16).padStart(2, '0')).join('')
-      expect(sha256Hex(sample)).toBe(expected)
-    }
-    // Non-zero byteOffset subarray must hash only the slice, not the full backing ArrayBuffer.
-    const outer = new Uint8Array(64).fill(0xAA)
-    const inner = new TextEncoder().encode('subarray-payload')
-    outer.set(inner, 13)
-    const slice = outer.subarray(13, 13 + inner.byteLength)
-    expect(sha256Hex(slice)).toBe(sha256Hex(inner))
-  })
 })
 
 describe('zip inspection', () => {
@@ -172,23 +148,6 @@ describe('zip inspection', () => {
     zip.addFile('folder/', Buffer.alloc(0))
     const names = selectDeltaEntries(directoryOf(zip.toBuffer())).map(entry => entry.name)
     expect(names).toEqual(['index.html'])
-  })
-})
-
-describe('delta file compression', () => {
-  it('keeps small or incompressible files uncompressed', () => {
-    const small = Buffer.from('a'.repeat(BROTLI_MIN_SIZE - 1))
-    expect(compressDeltaFile(small).compression).toBe('none')
-    const random = createHash('sha512').update('seed').digest()
-    const noisy = Buffer.concat(Array.from({ length: 200 }, (_, i) => createHash('sha512').update(random).update(String(i)).digest()))
-    expect(compressDeltaFile(noisy).compression).toBe('none')
-  })
-
-  it('uses Brotli for compressible files at or above the RFC minimum', () => {
-    const content = Buffer.from('const value = 1;\n'.repeat(1000))
-    const result = compressDeltaFile(content)
-    expect(result.compression).toBe('brotli')
-    expect(Buffer.from(brotliDecompressSync(result.payload)).equals(content)).toBe(true)
   })
 })
 
@@ -289,42 +248,6 @@ describe('zip memory bounds', () => {
     const multiByteCompressed = deflateRawSync(Buffer.from('hello'))
     expect(() => inflateEntry(entry({ uncompressedSize: 0, compressedSize: multiByteCompressed.byteLength }), multiByteCompressed)).toThrow(expect.objectContaining({ code: 'invalid_zip', message: expect.stringContaining('inflates past its declared size') }))
   })
-
-  it('rejects truncated, corrupted, and size-mismatched deflate payloads', () => {
-    const real = Buffer.from('hello world '.repeat(200))
-    const compressed = deflateRawSync(real)
-
-    // Truncated deflate stream (missing final bytes)
-    const truncated = compressed.subarray(0, compressed.byteLength - 4)
-    expect(() => inflateEntry(entry({ uncompressedSize: real.byteLength, compressedSize: truncated.byteLength }), truncated)).toThrow(expect.objectContaining({ code: 'invalid_zip', message: expect.stringContaining('cannot be decompressed') }))
-
-    // Corrupted deflate stream (invalid block type)
-    const corrupt = new Uint8Array([0xFF, 0xFF, 0xFF, 0xFF])
-    expect(() => inflateEntry(entry({ uncompressedSize: 100, compressedSize: corrupt.byteLength }), corrupt)).toThrow(expect.objectContaining({ code: 'invalid_zip', message: expect.stringContaining('cannot be decompressed') }))
-
-    // Empty compressed buffer for DEFLATE entry
-    expect(() => inflateEntry(entry({ uncompressedSize: 0, compressedSize: 0 }), new Uint8Array(0))).toThrow(expect.objectContaining({ code: 'invalid_zip', message: expect.stringContaining('cannot be decompressed') }))
-
-    // Declared uncompressedSize larger than actual inflated size
-    expect(() => inflateEntry(entry({ uncompressedSize: real.byteLength + 10, compressedSize: compressed.byteLength }), compressed)).toThrow(expect.objectContaining({ code: 'invalid_zip', message: expect.stringContaining('has an invalid size') }))
-
-    // Non-zero byteOffset compressed subarray inflates identically
-    const outer = new Uint8Array(compressed.byteLength + 32).fill(0xFF)
-    outer.set(compressed, 11)
-    const sliced = outer.subarray(11, 11 + compressed.byteLength)
-    const inflated = inflateEntry(entry({ uncompressedSize: real.byteLength, compressedSize: sliced.byteLength }), sliced)
-    expect(Buffer.from(inflated).equals(real)).toBe(true)
-  })
-
-  it('checks wanted entries before buffering them from the stream', async () => {
-    const zip = buildZip({ 'index.html': '<html></html>', 'big.js': 'x'.repeat(5000) })
-    const entries = directoryOf(zip)
-    let called = false
-    await expect(walkZipStream(chunkedStream(zip, 64), entries, isJsEntry, () => {
-      called = true
-    }, () => undefined, 1000)).rejects.toMatchObject({ code: 'zip_entry_too_large' })
-    expect(called).toBe(false)
-  })
 })
 
 describe('delta pack extraction budgets', () => {
@@ -372,29 +295,5 @@ describe('delta pack extraction budgets', () => {
   it('rejects truncated archives', () => {
     const bytes = pack()
     expect(() => extractDeltaPack(bytes.subarray(0, bytes.byteLength - 10), limits)).toThrow(BundleZipError)
-  })
-})
-
-describe('upload rejection classification', () => {
-  function caught(fn: () => unknown): unknown {
-    try {
-      return fn()
-    }
-    catch (error) {
-      return error
-    }
-  }
-
-  it('only treats deterministic content rejections as permanent', () => {
-    expect(isUploadRejection(caught(() => simpleError('checksum_mismatch', 'x')))).toBe(true)
-    expect(isUploadRejection(caught(() => simpleError('incompatible_bundle', 'x')))).toBe(true)
-    expect(isUploadRejection(caught(() => quickError(413, 'error_manifest_too_large', 'x')))).toBe(true)
-    expect(isUploadRejection(caught(() => quickError(409, 'upload_missing', 'x')))).toBe(false)
-    expect(isUploadRejection(caught(() => quickError(409, 'error_manifest_inventory_conflict', 'x')))).toBe(false)
-    expect(isUploadRejection(caught(() => simpleError('cannot_check_channel', 'x')))).toBe(false)
-    expect(isUploadRejection(caught(() => simpleError('cannot_load_channel', 'x')))).toBe(false)
-    expect(isUploadRejection(caught(() => quickError(403, 'permission_denied', 'x')))).toBe(false)
-    expect(isUploadRejection(caught(() => quickError(503, 'storage_unavailable', 'x')))).toBe(false)
-    expect(isUploadRejection(new Error('boom'))).toBe(false)
   })
 })

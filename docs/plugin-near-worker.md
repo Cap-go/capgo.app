@@ -7,10 +7,6 @@ deploying it moves no traffic.
 - Code: `cloudflare_workers/plugin/near.ts` (the pass-through, free of imports)
   and `nearAnswer.ts` (the answers), mode `near_prod`, worker
   `capgo_plugin-near-prod`.
-- Tests: `tests/plugin-near.unit.test.ts` and
-  `tests/plugin-near-conditions.unit.test.ts` run it and the EU worker in
-  workerd; `tests/plugin-near-entry.unit.test.ts` breaks `nearAnswer.ts` and
-  checks that every request still reaches the EU worker.
 
 ## Why
 

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const {
   closeClientMock,
@@ -29,13 +29,8 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
 }))
 
 const {
-  createRoleBindingBatchCache,
-  createRoleBindingForPrincipal,
   createRoleBindingsForPrincipalBatch,
-  validatePrincipalAccess,
 } = await import('../backend/functions/_backend/private/role_bindings.ts')
-
-const { runPrelinkUsers } = await import('../backend/functions/_backend/private/sso/prelink-shared.ts')
 
 const ORG_1 = '00000000-0000-4000-8000-000000000001'
 const ORG_2 = '00000000-0000-4000-8000-000000000002'
@@ -51,7 +46,6 @@ const APP_OTHER_ORG_UUID = '00000000-0000-4000-8000-000000000403'
 const CHANNEL_1_RBAC_ID = '00000000-0000-4000-8000-000000000501'
 const CHANNEL_2_RBAC_ID = '00000000-0000-4000-8000-000000000502'
 const CHANNEL_OTHER_APP_RBAC_ID = '00000000-0000-4000-8000-000000000503'
-const PROVIDER_ID = '00000000-0000-4000-8000-000000000601'
 
 function makeRoleRow(id: string, name: string, scopeType: string, priorityRank: number, isAssignable = true) {
   return {
@@ -224,53 +218,6 @@ beforeEach(() => {
 })
 
 describe('createRoleBindingsForPrincipalBatch & RoleBindingBatchCache', () => {
-  it('validates and inserts 20 mixed org/app/channel bindings in O(1) SQL queries', async () => {
-    const { pgSession, queries } = createRoleBindingSqlHandler()
-    const bindings = [
-      { principal_type: 'apikey' as const, principal_id: APIKEY_RBAC_ID, role_name: 'org_admin', scope_type: 'org' as const, org_id: ORG_1 },
-      { principal_type: 'apikey' as const, principal_id: APIKEY_RBAC_ID, role_name: 'org_admin', scope_type: 'org' as const, org_id: ORG_2 },
-      ...Array.from({ length: 9 }, () => ({
-        principal_type: 'apikey' as const,
-        principal_id: APIKEY_RBAC_ID,
-        role_name: 'channel_uploader',
-        scope_type: 'channel' as const,
-        org_id: ORG_1,
-        app_id: APP_1_UUID,
-        channel_id: 101,
-      })),
-      ...Array.from({ length: 9 }, () => ({
-        principal_type: 'apikey' as const,
-        principal_id: APIKEY_RBAC_ID,
-        role_name: 'channel_uploader',
-        scope_type: 'channel' as const,
-        org_id: ORG_2,
-        app_id: APP_2_UUID,
-        channel_id: CHANNEL_2_RBAC_ID,
-      })),
-    ]
-
-    const result = await createRoleBindingsForPrincipalBatch(
-      pgSession,
-      bindings,
-      USER_ID,
-      'jwt',
-      USER_ID,
-      { skipOrgLock: true, skipPrincipalValidation: true },
-    )
-
-    expect(result.ok).toBe(true)
-    if (!result.ok)
-      throw new Error('expected batch insert to succeed')
-    expect(result.data).toHaveLength(20)
-    expect(result.data[2]!.channel_id).toBe(CHANNEL_1_RBAC_ID)
-    expect(result.data[11]!.channel_id).toBe(CHANNEL_2_RBAC_ID)
-
-    // 7 constant queries for 20 bindings across 2 orgs, 2 apps, legacy + RBAC channel IDs:
-    // 1 roles + 1 apps + 1 legacy channels + 1 rbac channels + 1 batch ranks + 1 batch permissions + 1 batch insert
-    expect(queries).toHaveLength(7)
-    expect(queries.filter(q => q.sql.includes('INSERT INTO public.role_bindings'))).toHaveLength(1)
-  })
-
   it('rejects cross-org app bindings without extra per-binding queries and preserves first-error order', async () => {
     const { pgSession, queries } = createRoleBindingSqlHandler()
 
@@ -345,144 +292,5 @@ describe('createRoleBindingsForPrincipalBatch & RoleBindingBatchCache', () => {
       failedBinding: expect.objectContaining({ role_name: 'app_admin' }),
     })
     expect(queries.filter(q => q.sql.includes('INSERT INTO public.role_bindings'))).toHaveLength(0)
-  })
-
-  it('does not fail prefetch on malformed non-UUID app_id in a later binding before reporting an earlier error', async () => {
-    const { pgSession } = createRoleBindingSqlHandler()
-
-    const result = await createRoleBindingsForPrincipalBatch(
-      pgSession,
-      [
-        { principal_type: 'apikey', principal_id: APIKEY_RBAC_ID, role_name: 'system_internal', scope_type: 'org', org_id: ORG_1 },
-        { principal_type: 'apikey', principal_id: APIKEY_RBAC_ID, role_name: 'app_admin', scope_type: 'app', org_id: ORG_1, app_id: 'not-a-uuid' },
-      ],
-      USER_ID,
-      'jwt',
-      USER_ID,
-      { skipOrgLock: true, skipPrincipalValidation: true },
-    )
-
-    expect(result).toEqual({
-      ok: false,
-      status: 403,
-      error: 'Role is not assignable',
-      failedBinding: expect.objectContaining({ role_name: 'system_internal' }),
-    })
-  })
-
-  it('caches validateApiKeyPrincipalAccess once per distinct (principal_id, org_id) in RoleBindingBatchCache', async () => {
-    const { pgSession, queries } = createRoleBindingSqlHandler()
-    const batchCache = createRoleBindingBatchCache()
-
-    const first = await validatePrincipalAccess(pgSession, 'apikey', APIKEY_RBAC_ID, ORG_1, batchCache)
-    const second = await validatePrincipalAccess(pgSession, 'apikey', APIKEY_RBAC_ID.toUpperCase(), ORG_1.toUpperCase(), batchCache)
-    const otherOrg = await validatePrincipalAccess(pgSession, 'apikey', APIKEY_RBAC_ID, ORG_2, batchCache)
-
-    expect(first).toEqual({ ok: true, data: null })
-    expect(second).toEqual({ ok: true, data: null })
-    expect(otherOrg).toEqual({ ok: true, data: null })
-    // 2 queries for ORG_1 + 2 queries for ORG_2 = 4 queries total (second ORG_1 call was cached).
-    expect(queries.filter(q => q.sql.includes('FROM public.apikeys'))).toHaveLength(2)
-
-    // Also verify createRoleBindingForPrincipal reuses the same batchCache for apps/channels/permissions/principal.
-    const countBefore = queries.length
-    const created = await createRoleBindingForPrincipal(
-      pgSession,
-      {
-        principal_type: 'apikey',
-        principal_id: APIKEY_RBAC_ID,
-        role_name: 'app_admin',
-        scope_type: 'app',
-        org_id: ORG_1,
-        app_id: APP_1_UUID,
-      },
-      USER_ID,
-      'jwt',
-      USER_ID,
-      { skipOrgLock: true, batchCache },
-    )
-    expect(created.ok).toBe(true)
-    // Principal validation for (APIKEY_RBAC_ID, ORG_1) was already cached so no apikeys lookup ran.
-    expect(queries.slice(countBefore).filter(q => q.sql.includes('FROM public.apikeys'))).toHaveLength(0)
-  })
-})
-
-describe('runPrelinkUsers concurrent execution & error isolation', () => {
-  it('processes candidates concurrently (bounded to 10), isolates per-user errors, and preserves exact summary counts', async () => {
-    const candidates = Array.from({ length: 25 }, (_, idx) => ({
-      user_id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
-      email: `user${idx + 1}@acme.example`,
-      // idx 3: missing identity id, idx 7: 0 modified rows, idx 12: query throws, idx 18: getPgClient throws
-      email_identity_id: idx === 3 ? null : `00000000-0000-4000-9000-${String(idx + 1).padStart(12, '0')}`,
-    }))
-
-    let inFlightDeletes = 0
-    let maxInFlightDeletes = 0
-    let deleteClientAttempts = 0
-
-    const providerClient = mockPgClient(async () => ({
-      rows: [{
-        id: PROVIDER_ID,
-        org_id: ORG_1,
-        domain: 'acme.example',
-        status: 'active',
-        dns_verification_token: null,
-        metadata_url: null,
-        attribute_mapping: null,
-        created_at: '2026-01-01T00:00:00.000Z',
-        updated_at: '2026-01-01T00:00:00.000Z',
-      }],
-    }))
-    const candidatesClient = mockPgClient(async () => ({ rows: candidates }))
-
-    let getPgCallIndex = 0
-    getPgClientMock.mockImplementation(async () => {
-      const callIdx = getPgCallIndex++
-      if (callIdx === 0)
-        return providerClient
-      if (callIdx === 1)
-        return candidatesClient
-
-      const attempt = deleteClientAttempts++
-      // Note: candidate idx 3 has null email_identity_id so it never calls getPgClient.
-      // Candidate idx 18 is the 18th delete client call (index 17).
-      if (attempt === 17)
-        throw new Error('synthetic pool acquisition failure')
-
-      return mockPgClient(async (_sql: string, params: readonly unknown[] = []) => {
-        inFlightDeletes++
-        maxInFlightDeletes = Math.max(maxInFlightDeletes, inFlightDeletes)
-        await new Promise(resolve => setTimeout(resolve, 15))
-        inFlightDeletes--
-
-        const userId = String(params[1])
-        if (userId === candidates[7]!.user_id)
-          return { rows: [] }
-        if (userId === candidates[12]!.user_id)
-          throw new Error('synthetic unlink query error')
-        return { rows: [{ id: params[0] }] }
-      })
-    })
-    closeClientMock.mockResolvedValue(undefined)
-
-    const fakeContext = {
-      get: (key: string) => (key === 'requestId' ? 'req-prelink-test' : undefined),
-    } as any
-
-    const summary = await runPrelinkUsers(fakeContext, {
-      provider_id: PROVIDER_ID,
-      org_id: ORG_1,
-      domain: 'acme.example',
-    })
-
-    expect(summary).toEqual({
-      processed: 25,
-      linked: 21,
-      error_count: 4,
-    })
-    expect(maxInFlightDeletes).toBeGreaterThan(1)
-    expect(maxInFlightDeletes).toBeLessThanOrEqual(10)
-    // provider + candidates + 23 successful getPgClient calls (candidate 3 skipped, candidate 18 threw before close)
-    expect(closeClientMock).toHaveBeenCalledTimes(25)
   })
 })

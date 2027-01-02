@@ -134,38 +134,6 @@ export async function loadStrategyGateContext(
 }
 
 /**
- * Describe how (and why) an event was resolved, for the history row.
- *
- * - `auto_compatible`: the default became compatible again on its own. The
- *   generated note already reads as a full sentence, so it is surfaced verbatim.
- * - `accepted`: a human acknowledged an intended native release. Rendered as
- *   `Accepted by <user> — <note>` (the user label is resolved by the caller from
- *   `resolved_by`; pass it in, or omit for a generic "a team member").
- *
- * Returns `null` for an unresolved event (nothing to describe yet).
- */
-export function reasonLabel(
-  row: Pick<CompatibilityEventRow, 'resolved_at' | 'resolution_kind' | 'resolution_note'>,
-  acceptedByLabel?: string | null,
-): string | null {
-  if (!isResolved(row))
-    return null
-
-  const note = row.resolution_note?.trim() ?? ''
-
-  if (row.resolution_kind === 'auto_compatible')
-    return note.length > 0 ? note : 'Resolved automatically — the default became compatible again.'
-
-  if (row.resolution_kind === 'accepted') {
-    const who = acceptedByLabel?.trim() || 'a team member'
-    return note.length > 0 ? `Accepted by ${who} — ${note}` : `Accepted by ${who}`
-  }
-
-  // Resolved with an unexpected kind: surface the note if present.
-  return note.length > 0 ? note : null
-}
-
-/**
  * Link to the existing bundle dependency-diff view for this event, comparing the
  * current default bundle against the previous one:
  * `/app/:app/bundle/:current/dependencies?compare=:previous`.

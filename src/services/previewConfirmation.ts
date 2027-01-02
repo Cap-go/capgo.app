@@ -98,7 +98,3 @@ export function revokeNativePreviewConfirmed(value: string) {
     clearPendingNativePreviewNavigation(key)
   }
 }
-
-export function resetNativePreviewConfirmationForTests() {
-  confirmedNativePreviewKeys.clear()
-}

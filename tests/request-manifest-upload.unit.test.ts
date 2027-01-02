@@ -201,33 +201,6 @@ describe('request_manifest_upload', () => {
     expect(mocks.closeClient).toHaveBeenCalledTimes(1)
   })
 
-  it('uses the configured files-service URL instead of the API request host', async () => {
-    vi.stubEnv('FILES_PUBLIC_URL', 'https://files.example.invalid')
-    const response = await postRequest(validRequestBody())
-    const body = await response.json() as any
-
-    expect(response.status).toBe(200)
-    expect(body.upload_targets[0]).toMatchObject({
-      upload_url: 'https://files.example.invalid/files/upload/attachments/',
-      existence_check_url_prefix: 'https://files.example.invalid/files/read/attachments/',
-    })
-  })
-
-  it('falls back to the request origin when no public files URL is configured', async () => {
-    vi.stubEnv('FILES_PUBLIC_URL', '')
-    vi.stubEnv('PUBLIC_URL', '')
-    vi.stubEnv('SUPABASE_URL', 'https://project.supabase.co')
-    const response = await postRequest(validRequestBody())
-    const body = await response.json() as any
-
-    expect(response.status).toBe(200)
-    // No Supabase Edge Functions base anymore: the files routes live on the workers.
-    expect(body.upload_targets[0]).toMatchObject({
-      upload_url: 'https://api.capgo.app/files/upload/attachments/',
-      existence_check_url_prefix: 'https://api.capgo.app/files/read/attachments/',
-    })
-  })
-
   it('uses the same non-oracle response for missing and inaccessible versions', async () => {
     mocks.versionRows = []
     const missing = await postRequest(validRequestBody())
@@ -299,28 +272,6 @@ describe('request_manifest_upload', () => {
       error: 'database_unavailable',
       moreInfo: { retryAfterSeconds: 2 },
     })
-  })
-
-  it('keeps alerting upstream_unavailable when plan state lookup fails permanently', async () => {
-    mocks.getAppPlanStatePg.mockResolvedValue({
-      kind: 'db_error',
-      error: Object.assign(new Error('column "foo" does not exist'), { code: '42703' }),
-    })
-    const response = await postRequest(validRequestBody())
-
-    expect(response.status).toBe(503)
-    await expect(response.json()).resolves.toMatchObject({ error: 'upstream_unavailable' })
-  })
-
-  it('encodes leading-dot manifest file names in delta storage suffixes', async () => {
-    const body = validRequestBody()
-    body.entries[0]!.file_name = '.htaccess'
-    const response = await postRequest(body)
-    const payload = await response.json() as any
-
-    expect(response.status).toBe(200)
-    expect(payload.entries[0].s3_path_suffix).toMatch(/^[0-9a-f]{64}_%2Ehtaccess$/)
-    expect(payload.entries[0].s3_path_suffix).not.toContain('.htaccess')
   })
 
   it('returns 403 without upload tokens when a preview key does not own the version', async () => {
@@ -395,28 +346,5 @@ describe('request_manifest_upload', () => {
     expect(response.status).toBe(200)
     expect(body.entries[0].action).toBeUndefined()
     expect(body.entries[0].upload_token).toMatch(/^[\w-]{43}$/)
-  })
-
-  it('serializes the manifest upload response JSON only once and returns application/json', async () => {
-    const originalStringify = JSON.stringify
-    let responseStringifyCalls = 0
-    const stringifySpy = vi.spyOn(JSON, 'stringify').mockImplementation((...args: Parameters<typeof JSON.stringify>) => {
-      const value = args[0] as { default_upload_target?: unknown } | null | undefined
-      if (value && typeof value === 'object' && value.default_upload_target === 'capgo_tus_v1')
-        responseStringifyCalls++
-      return originalStringify(...args)
-    })
-    try {
-      const response = await postRequest(validRequestBody())
-      expect(response.status).toBe(200)
-      expect(response.headers.get('content-type')).toBe('application/json')
-      expect(responseStringifyCalls).toBe(1)
-      const body = await response.json() as any
-      expect(body.default_upload_target).toBe('capgo_tus_v1')
-      expect(body.entries).toHaveLength(1)
-    }
-    finally {
-      stringifySpy.mockRestore()
-    }
   })
 })

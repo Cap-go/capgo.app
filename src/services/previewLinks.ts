@@ -643,11 +643,6 @@ export function previewLinkFromInstallReferrer(referrer?: string) {
   return undefined
 }
 
-export function parseChannelPreviewDeepLink(value: string): ChannelPreviewLink | null {
-  const previewLink = parsePreviewDeepLink(value)
-  return previewLink?.type === 'channel' ? previewLink : null
-}
-
 export function buildChannelPreviewLatestOptions(previewLink: ChannelPreviewLink) {
   return {
     appId: previewLink.appId,

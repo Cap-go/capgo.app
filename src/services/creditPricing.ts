@@ -21,10 +21,6 @@ export type CreditPricedMetricType = Exclude<CreditMetricType, 'bandwidth'>
 
 export const creditPricedMetrics: CreditPricedMetricType[] = ['mau', 'storage', 'build_time', 'terminal_time']
 
-export function isCreditPricedMetric(metric: CreditMetricType): metric is CreditPricedMetricType {
-  return metric !== 'bandwidth'
-}
-
 const creditPricingUnitLabelKeys: Record<CreditMetricType, string> = {
   mau: 'credits-pricing-unit-per-1k-users',
   bandwidth: 'credits-pricing-unit-per-gib',
@@ -77,15 +73,6 @@ export function sortCreditPricingSteps(steps: CreditPricingStep[]) {
 
     return left.step_max - right.step_max
   })
-}
-
-export function getFirstTierCreditUnitPricing(steps: CreditPricingStep[]) {
-  return sortCreditPricingSteps(steps).reduce<Partial<Record<CreditPricedMetricType, number>>>((pricing, step) => {
-    if (isCreditPricedMetric(step.type))
-      pricing[step.type] ??= step.price_per_unit
-
-    return pricing
-  }, {})
 }
 
 export function formatCreditPriceValue(pricePerUnit: number, currency = 'USD') {

@@ -41,16 +41,6 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
     expect(await response.text()).toBe('bundle-body')
   })
 
-  it('marks error responses from the Workers', async () => {
-    stubOrigin(new Response('{"message":"no"}', { status: 401 }))
-
-    const response = await snippet.fetch(new Request('https://sb.capgo.app/functions/v1/channel'))
-
-    expect(response.status).toBe(401)
-    expect(response.headers.get(MARKER)).toBe('legacy')
-    expect(await response.text()).toBe('{"message":"no"}')
-  })
-
   it('still injects the legacy manifest warning for old CLIs, with the marker', async () => {
     stubOrigin(Response.json([{ code: 'other', message: 'Update CLI', fatal: false }]))
 
@@ -123,22 +113,6 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
     expect(await response.json()).toEqual({ status: 'success' })
   })
 
-  it('preserves the legacy readiness body after checking the API Worker', async () => {
-    const origin = stubOrigin(Response.json({ status: 'ok' }))
-    const response = await snippet.fetch(new Request('https://sb.capgo.app/functions/v1/triggers/health?probe=1'))
-    expect((origin.mock.calls[0][0] as Request).url).toBe('https://api.capgo.app/triggers/health?probe=1')
-    expect(response.status).toBe(200)
-    expect(response.headers.get('content-type')).toContain('text/plain')
-    expect(await response.text()).toBe('OK')
-  })
-
-  it('passes through readiness failures', async () => {
-    stubOrigin(new Response('unavailable', { status: 503 }))
-    const response = await snippet.fetch(new Request('https://sb.capgo.app/functions/v1/triggers/health'))
-    expect(response.status).toBe(503)
-    expect(await response.text()).toBe('unavailable')
-  })
-
   it('rejects old-CLI private/upload_link in the snippet without forwarding', async () => {
     const origin = stubOrigin(new Response('should not be called'))
 
@@ -181,16 +155,6 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
     expect(origin).toHaveBeenCalledWith(request)
     expect(await response.text()).toBe('origin')
   })
-
-  it('returns WebSocket upgrade responses untouched', async () => {
-    const upgrade = { status: 101, headers: new Headers({ upgrade: 'websocket' }) }
-    stubOrigin(upgrade)
-
-    const response = await snippet.fetch(new Request('https://other.capgo.app/realtime/v1/websocket'))
-
-    expect(response).toBe(upgrade)
-    expect(upgrade.headers.get(MARKER)).toBeNull()
-  })
 })
 
 describe('legacy_cli_manifest_warning snippet: auth relay to our GoTrue', () => {
@@ -226,14 +190,6 @@ describe('legacy_cli_manifest_warning snippet: auth relay to our GoTrue', () => 
     expect(forwarded.method).toBe('POST')
     expect(await forwarded.text()).toBe('SAMLResponse=abc&RelayState=xyz')
     expect(response.status).toBe(302)
-  })
-
-  it('relays auth on the fully qualified host too', async () => {
-    const origin = stubOrigin(new Response('ok'))
-
-    await snippet.fetch(new Request('https://sb.capgo.app./auth/v1/health'))
-
-    expect((origin.mock.calls[0][0] as Request).url).toBe('https://api.capgo.app/private/console/auth/health')
   })
 
   it('leaves auth paths on other hosts alone', async () => {

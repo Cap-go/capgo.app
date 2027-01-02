@@ -333,26 +333,6 @@ export function resumableOnboardingFlowStep(
   return step
 }
 
-export function fallbackUsersOnboardingProgressForLegacyConstraint(
-  progress: UserOnboardingProgress,
-): UserOnboardingProgress {
-  if (progress.step !== 'publish_app_question')
-    return progress
-  return {
-    ...progress,
-    step: 'intent',
-    publish_app_question: true,
-  }
-}
-
-export function isUsersOnboardingCheckConstraintError(error: unknown): boolean {
-  if (!error || typeof error !== 'object')
-    return false
-  const { code, message } = error as { code?: unknown, message?: unknown }
-  return code === '23514'
-    || (typeof message === 'string' && message.includes('users_onboarding_valid'))
-}
-
 export function shouldPromptOnboardingResume(
   progress: UserOnboardingProgress | null,
   flow: OnboardingAnalyticsFlow,

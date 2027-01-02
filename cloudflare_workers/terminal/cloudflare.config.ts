@@ -31,7 +31,7 @@ export const modes = {
       HYPERDRIVE_CAPGO_DIRECT_EU: hyperdrive('primary'),
     },
   },
-  // Bundled by tests/terminal-mcp-streamable-do.unit.test.ts, never deployed.
+  // Bundled by tests/terminal-mcp-streamable-do.test.ts, never deployed.
   miniflare: {
     ...base,
     name: 'capgo_terminal_miniflare',

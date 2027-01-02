@@ -486,28 +486,12 @@ export async function checkPermissionsWithStatus(
   return combineWithStatus(results, options.mode ?? 'all')
 }
 
-/**
- * Check whether a SPECIFIC user holds a permission in a scope.
- *
- * Unlike checkPermissions() (which checks the current user), this resolves another
- * member's access. It is used to surface "who can grant you access" when the current
- * user is blocked, so we list the people who actually hold the required permission.
- */
-export async function userHasPermission(
-  permission: Permission,
-  userId: string,
-  scope: PermissionScope,
-): Promise<boolean> {
-  const [allowed] = await userHasPermissionsBatch([{ permissions: permission, userId, scope }])
-  return allowed ?? false
-}
-
 export interface UserPermissionCheckRequest extends PermissionCheckRequest {
   userId: string
 }
 
 /**
- * Batch variant of userHasPermission(): one RPC for every member and permission.
+ * Check whether SPECIFIC users hold a permission in a scope: one RPC for every member and permission.
  * A request with several permissions defaults to ANY (the member holds at least one).
  */
 export async function userHasPermissionsBatch(requests: UserPermissionCheckRequest[]): Promise<boolean[]> {
