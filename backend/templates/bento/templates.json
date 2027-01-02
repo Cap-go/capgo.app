@@ -1001,13 +1001,6 @@
     "inbox_snippet": "Capgo signs and builds your iOS app in the cloud with one command."
   },
   {
-    "id": 122500,
-    "workflow": "Support",
-    "file": "122500_upgrade_the_capgo_cli_before.html",
-    "subject": "Upgrade the Capgo CLI before {{ event.details.cutoff_date | date: \"%B %-d, %Y\" }}",
-    "inbox_snippet": "Old CLI versions stop working soon. Upgrading takes one command."
-  },
-  {
     "id": 125287,
     "workflow": "Compatibility",
     "file": "125287_only_reaches_the_matching_store_build.html",

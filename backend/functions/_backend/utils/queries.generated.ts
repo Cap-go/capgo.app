@@ -1151,31 +1151,6 @@ export declare namespace getExistingDeviceForTrack {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "version_name"; decode(value: string): string }, { readonly name: "platform"; decode(value: string): "ios" | "android" | "electron" }, { readonly name: "plugin_version"; decode(value: string): string }, { readonly name: "os_version"; decode(value: string): string }, { readonly name: "version_build"; decode(value: string): string }, { readonly name: "custom_id"; decode(value: string): string }, { readonly name: "is_prod"; decode(value: string): boolean }, { readonly name: "is_emulator"; decode(value: string): boolean }, { readonly name: "install_source"; decode(value: string): string }, { readonly name: "default_channel"; decode(value: string): string }, { readonly name: "key_id"; decode(value: string): string }, { readonly name: "country_code"; decode(value: string): string }] } }
 }
 
-export const getLegacyCliNoticeTarget = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT users.email,\n       org_users.org_id AS \"orgId\"\nFROM public.users\nINNER JOIN public.org_users ON org_users.user_id = users.id\nWHERE users.id = :userId AND org_users.is_invite = false\nORDER BY org_users.rbac_role_name IN ('org_super_admin', 'org_admin') DESC, org_users.id ASC\nLIMIT 1\n",
-  params: ["userId"],
-  cardinality: "maybeOne",
-  readOnly: true,
-  text: "SELECT users.email,\n       org_users.org_id AS \"orgId\"\nFROM public.users\nINNER JOIN public.org_users ON org_users.user_id = users.id\nWHERE users.id = $1 AND org_users.is_invite = false\nORDER BY org_users.rbac_role_name IN ('org_super_admin', 'org_admin') DESC, org_users.id ASC\nLIMIT 1",
-  order: ["userId"],
-  marks: [[150,152]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["email","text"],["orgId","text"]],
-  row: (v) => ({ "email": v[0], "orgId": v[1] }),
-  outer: {"order":true,"limit":true},
-  source: "backend/functions/_backend/utils/queries/legacy_cli_notice/get_legacy_cli_notice_target.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getLegacyCliNoticeTarget.Params, getLegacyCliNoticeTarget.Row, "maybeOne", "postgres", getLegacyCliNoticeTarget.QueryError> & QueryColumns<getLegacyCliNoticeTarget.Row> & {
-  readonly source: string;
-  readonly "~standard": getLegacyCliNoticeTarget.StandardQuery;
-};
-export declare namespace getLegacyCliNoticeTarget {
-  type Params = { userId: string };
-  type Row = { email: string; orgId: string };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "email"; decode(value: string): string }, { readonly name: "orgId"; decode(value: string): string }] } }
-}
-
 export const getMonthlyReportBatchStats = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT :appIds::text[] AS app_ids, :startAt::timestamptz AS start_at, :endAt::timestamptz AS end_at\n)\nSELECT\n  a.app_id,\n  a.owner_org,\n  (SELECT count(*)::int FROM public.app_versions av\n    WHERE av.app_id = a.app_id AND av.created_at >= input.start_at AND av.created_at < input.end_at) AS bundle_count,\n  (SELECT count(*)::int FROM public.deploy_history dh\n    WHERE dh.app_id = a.app_id AND dh.deployed_at >= input.start_at AND dh.deployed_at < input.end_at) AS publish_count\nFROM input\nJOIN public.apps a ON a.app_id = ANY(input.app_ids) AND a.owner_org IS NOT NULL\n",
   params: ["appIds","startAt","endAt"],
