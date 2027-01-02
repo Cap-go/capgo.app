@@ -24,7 +24,8 @@ describe('simulator viewer', () => {
     const host = document.createElement('div')
     host.id = 'app'
     const opener = document.createElement('button')
-    document.body.append(opener, host)
+    document.body.appendChild(opener)
+    document.body.appendChild(host)
     opener.focus()
     const app = createApp(SimulatorLayer, { url })
     app.mount(host)
