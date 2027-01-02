@@ -38,10 +38,11 @@ Renovate (`renovate.json`, group `gotrue`) bumps the three tags together in one 
 starts `Run tests` (including the backend and Playwright E2E suites), `Self-host end-to-end`
 and `Self-host images`.
 
-The `main` ruleset requires one approval and no status checks, so Renovate cannot merge by
-itself. `.github/workflows/merge_gotrue_update.yml` squash-merges a same-major update once
-those three workflows pass, no other pull request workflow has failed, and DeepSec is
-neither pending nor failed. It only merges a diff that changes nothing but the three tags.
+The `main` ruleset requires one approval and no status checks, so Renovate's own automerge
+is off for GoTrue. `.github/workflows/merge_gotrue_update.yml` squash-merges a same-major
+update once those three workflows pass for that PR, DeepSec has finished without failing,
+and no other pull request workflow has failed. It only merges a diff that raises the three
+tags from one version to a newer one and changes nothing else.
 Upstream GoTrue migrations ship with these updates: CI applies them first, on the `auth_cf`
 layout in `Self-host end-to-end` and `Self-host images`.
 

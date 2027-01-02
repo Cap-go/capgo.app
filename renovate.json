@@ -75,7 +75,7 @@
       "enabled": false
     },
     {
-      "description": "GoTrue: bump every pinned reference in one PR. .github/workflows/merge_gotrue_update.yml merges the renovate/gotrue branch once CI passes.",
+      "description": "GoTrue: bump every pinned reference in one PR. Only .github/workflows/merge_gotrue_update.yml merges the renovate/gotrue branch, once CI passes.",
       "matchPackageNames": [
         "supabase/gotrue"
       ],
@@ -85,19 +85,8 @@
       ],
       "prPriority": 10,
       "allowedVersions": "/^v\\d+\\.\\d+\\.\\d+$/",
-      "platformAutomerge": false,
       "rebaseWhen": "conflicted",
       "automerge": false
-    },
-    {
-      "matchPackageNames": [
-        "supabase/gotrue"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch"
-      ],
-      "automerge": true
     }
   ]
 }

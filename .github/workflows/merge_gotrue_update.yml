@@ -53,27 +53,28 @@ jobs:
           [ -n "$found" ] || skip "no mergeable Renovate PR"
           read -r pr sha <<<"$found"
 
-          # Latest run of each pull request workflow for this commit. DeepSec runs on
+          # Latest run of each workflow for this PR and commit. DeepSec runs on
           # pull_request_target; a startup_failure there means it scanned nothing.
-          runs=$(gh api "repos/$REPO/actions/runs?head_sha=$sha&per_page=100" \
-            --jq '[.workflow_runs | map(select(.event == "pull_request" or .event == "pull_request_target")) | group_by(.path)[] | max_by(.id)]')
-          jq -e '
-            ([.[] | select(.conclusion == "success") | .path]) as $passed
-            | all("tests", "selfhost_e2e", "selfhost_images"; ".github/workflows/\(.).yml" | IN($passed[]))
-            and all(.[]; (.conclusion | IN("failure", "timed_out") | not)
-              and (.event != "pull_request_target" or (.conclusion | IN("success", "skipped", "startup_failure"))))
-          ' <<<"$runs" >/dev/null || skip "CI has not passed yet"
+          gh api "repos/$REPO/actions/runs?head_sha=$sha&per_page=100" | jq -e --argjson pr "$pr" '
+            [.workflow_runs
+              | map(select((.event | IN("pull_request", "pull_request_target"))
+                and any(.pull_requests[]; .number == $pr and .base.ref == "main")))
+              | group_by(.path)[] | max_by(.id) | {key: (.path | ltrimstr(".github/workflows/")), value: .conclusion}] | from_entries
+            | all(.["tests.yml", "selfhost_e2e.yml", "selfhost_images.yml"]; . == "success")
+            and (.["deepsec.yml"] | IN("success", "skipped", "startup_failure"))
+            and all(.[]; IN("failure", "timed_out") | not)
+          ' >/dev/null || skip "CI has not passed yet"
 
           gh api "repos/$REPO/compare/main...$sha" --jq '.files' | jq -e '
             def line($sign): [.patch | split("\n")[] | select(startswith($sign)) | .[1:]] | if length == 1 then .[0] else error("diff") end;
-            def version: capture("supabase/gotrue:v(?<v>[0-9]+\\.[0-9]+\\.[0-9]+)") | .v;
+            def version: capture("supabase/gotrue:v(?<v>[0-9]+\\.[0-9]+\\.[0-9]+)") | .v | split(".") | map(tonumber);
             def shape: sub("gotrue:v[0-9.]+"; "gotrue:");
             (map(.filename) | sort) == ["backend/local-db.compose.yml", "cloudflare_workers/gotrue/cloudflare.config.ts", "selfhost/compose.yml"]
             and (map({old: line("-"), new: line("+")})
               | all(.[]; (.old | shape) == (.new | shape))
-              and ([.[] | .old, .new | version | split(".")[0]] | unique | length) == 1
-              and ([.[].new | version] | unique | length) == 1)
-          ' >/dev/null || skip "not a same-major GoTrue update of all three files"
+              and ([.[] | [(.old | version), (.new | version)]] | unique
+                | length == 1 and (.[0] | .[0][0] == .[1][0] and .[1] > .[0])))
+          ' >/dev/null || skip "not one same-major GoTrue upgrade of all three files"
 
           [ "$(find_pr)" = "$found" ] || skip "the PR changed during the checks"
 
