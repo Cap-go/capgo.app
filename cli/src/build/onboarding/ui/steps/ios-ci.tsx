@@ -22,7 +22,7 @@ import type { CiSecretSetupAdvice, CiSecretTarget } from '../../ci-secrets.js'
 // comfortable form) gets the original look. All props/handlers/behaviour are
 // identical across both modes.
 //
-// The 16-row frame contract (see ui/components.tsx + test/helpers/frame-fit.mjs)
+// The 16-row frame contract (see ui/components.tsx)
 // is a FLOOR we must survive on short terminals, not a cap on every terminal:
 // every step body's DENSE form must render within BODY_BUDGET_ROWS (13) rows at
 // the reference widths (80 + 60) — that's the form which must survive the floor.
@@ -38,7 +38,6 @@ import type { CiSecretSetupAdvice, CiSecretTarget } from '../../ci-secrets.js'
 //     push the picker off screen.
 // In dense mode pickers cap @inkjs/ui's `Select` with `visibleOptionCount`;
 // every step keeps its interactive control + key instruction on screen.
-// Verified in test-frame-fit-ios-ci.mjs (dense form asserted ≤ 13).
 //
 // Pure spinner steps (detecting-ci-secrets / checking-ci-secrets /
 // uploading-ci-secrets) are a single SpinnerLine that fits both forms

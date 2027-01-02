@@ -916,8 +916,8 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
   //
   // The post-save tail CHOICE/INPUT steps record their field in React state (the
   // synthetic-progress tail driver above reads it back), then advance. Rather
-  // than hardcode the next step in each handler, the MATCH-class tail inputs (see
-  // test/test-android-tail-routing.mjs) derive it the same way the engine does:
+  // than hardcode the next step in each handler, the MATCH-class tail inputs
+  // derive it the same way the engine does:
   //
   //     getAndroidResumeStep(applyAndroidInput(step, syntheticProgress, input))
   //
@@ -3511,8 +3511,7 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
           // ask-ci-secrets) is an in-session branch the engine collapses onto the
           // read-only checking-ci-secrets (any chosen target), and skip/null →
           // re-detection, not build-complete. The fan-out is effect-routed in the
-          // engine (detecting-ci-secrets), so keep these explicit. See
-          // test/test-android-tail-routing.mjs (ci-secrets-target-select cases).
+          // engine (detecting-ci-secrets), so keep these explicit.
           onChange={(value) => {
             if (value === 'skip') {
               setStep('build-complete')
@@ -3708,8 +3707,7 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
             // buildScriptChoice), but its next screen is the preview-workflow-file
             // CONFIRM gate, which the resume router collapses past onto the
             // overwrite-safe writing-workflow-file. __custom__ records no field and
-            // navigates into the custom-command input. Keep these explicit. See
-            // test/test-android-tail-routing.mjs (pick-build-script cases).
+            // navigates into the custom-command input. Keep these explicit.
             onChange={(value) => {
               if (value === '__skip__') {
                 setBuildScriptChoice({ type: 'skip' })
@@ -3749,8 +3747,7 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
               // [DIVERGE — driver-routed] Records buildScriptChoice (a tail
               // input), but advances to the preview-workflow-file CONFIRM gate; the
               // resume router collapses that onto writing-workflow-file. An empty
-              // command is a no-op (no transition). Keep explicit. See
-              // test/test-android-tail-routing.mjs (pick-build-script-custom cases).
+              // command is a no-op (no transition). Keep explicit.
               onSubmit={(value) => {
                 const cleaned = value.trim()
                 if (!cleaned)

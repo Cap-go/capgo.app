@@ -19,11 +19,6 @@ export interface RsaParallelOptions {
   maxWorkers?: number
 }
 
-export interface ChecksumV4Input {
-  plainSha256Hex: string
-  ciphertextSha256Hex: string
-}
-
 export interface RsaV4Signer {
   sign: (plainSha256Hex: string, ciphertextSha256Hex: string) => Promise<string>
   close: () => Promise<void>
@@ -239,38 +234,6 @@ export async function signChecksumsBatch(
 
   try {
     return await runBatchWorkers(mode, checksums, toPrivateKeyPem(key, keyObj), workerCount)
-  }
-  catch {
-    return signSync()
-  }
-}
-
-/**
- * Sign a batch of V4 (plaintext + ciphertext SHA-256) checksum pairs using a
- * pre-parsed KeyObject and a bounded worker_threads pool for large batches.
- */
-export async function signChecksumsV4Batch(
-  pairs: ReadonlyArray<ChecksumV4Input>,
-  key: PrivateKeyInput,
-  options?: RsaParallelOptions,
-): Promise<string[]> {
-  const keyObj = toPrivateKeyObject(key)
-  for (const pair of pairs) {
-    validateSha256Hex(pair.plainSha256Hex, 'Plaintext checksum')
-    validateSha256Hex(pair.ciphertextSha256Hex, 'Ciphertext checksum')
-  }
-  if (pairs.length === 0)
-    return []
-
-  const signSync = () =>
-    pairs.map(pair => encryptChecksumV4(pair.plainSha256Hex, pair.ciphertextSha256Hex, keyObj))
-
-  const workerCount = resolveWorkerCount(pairs.length, options)
-  if (workerCount <= 1)
-    return signSync()
-
-  try {
-    return await runBatchWorkers('v4', pairs, toPrivateKeyPem(key, keyObj), workerCount)
   }
   catch {
     return signSync()

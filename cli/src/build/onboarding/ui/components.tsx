@@ -55,10 +55,7 @@ export const WIZARD_PADDING_ROWS = 2
 // Frame-fit contract. Every rendered frame must fit within the 16-row floor so
 // the wizard never surprises the user with a "terminal too small" block after a
 // step that fit. A frame = adaptive header + body + padding; with the one-line
-// compact header the body's row budget is 13 rows. Each step BODY component is
-// unit-tested (see test/helpers/frame-fit.mjs, which derives the budget from
-// COMPACT_HEADER_ROWS + WIZARD_PADDING_ROWS) to render within that budget at the
-// reference widths, so a too-tall step can never silently regress.
+// compact header the body's row budget is 13 rows.
 
 /**
  * Minimal in-house Table component. Auto-sizes each column to the widest

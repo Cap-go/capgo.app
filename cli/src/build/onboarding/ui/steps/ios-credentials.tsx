@@ -18,13 +18,12 @@ import type { FC } from 'react'
 // comfortable form) gets the original look. All props/handlers/behaviour are
 // identical across both modes.
 //
-// The 16-row frame contract (see ui/components.tsx + test/helpers/frame-fit.mjs)
+// The 16-row frame contract (see ui/components.tsx)
 // is a FLOOR we must survive on short terminals, not a cap on every terminal:
 // every step body's DENSE form must render within BODY_BUDGET_ROWS (13) rows at
 // the reference widths (80 + 60) — that's the form which must survive the floor.
 // The comfortable form may legitimately exceed the budget (it only renders when
-// the parent measured that it fits). Verified in
-// test-frame-fit-ios-credentials.mjs (dense form asserted ≤ 13).
+// the parent measured that it fits).
 //
 // Pure spinner steps (backing-up / p8-method-select / verifying-key /
 // creating-certificate / revoking-certificate / saving-credentials) are a

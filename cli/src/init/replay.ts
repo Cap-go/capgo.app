@@ -706,9 +706,6 @@ export async function createTerminalSnapshot(frameInput: TerminalReplayFrame | s
   return buildTerminalSnapshot(frameInput, options)
 }
 
-export async function createTerminalSnapshotNode(frame: TerminalReplayFrame | string): Promise<serializedNodeWithId> {
-  return buildTerminalSnapshot(frame).node
-}
 export function createTerminalInteractionEvents(input: {
   terminalNodeId: number
   text: string

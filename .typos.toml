@@ -60,9 +60,6 @@ extend-exclude = [
   "*.woff2",
   "*.ttf",
   "*.eot",
-  # prescan manifest-typo test fixtures intentionally misspell tags (activty/aplication/servce)
-  "cli/test/prescan/checks-android-manifest.test.ts",
-  "cli/test/prescan/manifest.test.ts",
 
   # Stripe tax ID enums and ISO billing country codes are identifiers, not prose.
   "backend/functions/shared/billing-profile.ts",

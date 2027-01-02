@@ -17,7 +17,6 @@ export interface StreamingMarkdownRenderer {
  * Because every line is rendered by the exact same function the buffered
  * `renderMarkdown` uses, the concatenated streamed output is byte-identical
  * to `renderMarkdown(fullText)` — regardless of how the text was chunked.
- * (test-ai-stream-markdown.mjs proves this for every possible split point.)
  *
  * Trade-off: nothing prints until a line completes, so streaming is
  * line-by-line rather than character-by-character. Rewriting a partial line

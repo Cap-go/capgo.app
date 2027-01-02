@@ -1236,8 +1236,7 @@ jobs:
           fi
 
   # Consolidated CLI tests: replaces cli_node_compatibility, cli_typos, and
-  # cli_create_valid_zip_linux with a single runner, one production CLI build,
-  # and cached version-detection fixtures.
+  # cli_create_valid_zip_linux with a single runner and one production CLI build.
   cli_tests:
     needs: changes
     if: needs.changes.outputs.run_cli == 'true'
@@ -1259,32 +1258,6 @@ jobs:
         uses: actions/setup-node@v6 # v6
         with:
           node-version: 24.x
-      - name: Cache CLI version-detection fixtures
-        id: cli_fixtures_cache
-        uses: actions/cache@v5
-        with:
-          path: |
-            cli/test/fixtures/.fixtures-ready-sha
-            cli/test/fixtures/npm-project
-            cli/test/fixtures/yarn-project
-            cli/test/fixtures/pnpm-project
-            cli/test/fixtures/bun-project
-            cli/test/fixtures/yarn-workspaces
-            cli/test/fixtures/pnpm-workspaces
-            cli/test/fixtures/pnpm-catalog
-            cli/test/fixtures/npm-workspaces
-            cli/test/fixtures/turborepo
-            cli/test/fixtures/nx-monorepo
-            cli/test/fixtures/lerna-monorepo
-            cli/test/fixtures/version-mismatch
-            cli/test/fixtures/wrong-nested-version
-            cli/test/fixtures/fake-version-trap
-          key: cli-version-fixtures-${{ runner.os }}-${{ hashFiles('cli/test/fixtures/setup-test-projects.sh') }}
-      - name: Setup pnpm (only on fixture cache miss)
-        if: steps.cli_fixtures_cache.outputs.cache-hit != 'true'
-        uses: pnpm/action-setup@v4 # v4
-        with:
-          version: latest
       - name: Install dependencies
         run: bun install
       - name: Lint CLI
@@ -1298,8 +1271,6 @@ jobs:
           node cli/dist/index.js --version
           node cli/dist/index.js --help >/dev/null
       - name: Run CLI validation tests
-        env:
-          SKIP_CLI_DCE_BUILD: 'true'
         run: bun run --cwd cli test:run
       - name: Create Linux bundle zip for POSIX verification
         run: |

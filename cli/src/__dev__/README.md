@@ -10,7 +10,7 @@ Why this is safe in the NPM release:
    so `minify`'s dead-code elimination removes the branch **and** tree-shakes the
    imported `__dev__` module out of `dist/index.js`.
 2. npm publishes only `dist/` (`package.json` `files`), so source is never published.
-3. `test/test-dev-gate-stripped.mjs` greps the built bundle for dev markers and
+3. `test/bundle-integrity.test.ts` greps the built bundle for dev markers and
    fails the build if any leak.
 
 Never import a `__dev__` module from a non-dev (always-on) code path.

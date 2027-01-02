@@ -241,39 +241,6 @@ export function getCiSecretTargetLabel(target: CiSecretTarget | null | undefined
  * commands silently overwrite without backup, so the user has to know which
  * repo they're about to mutate.
  */
-export function getCiSecretRepoLabel(
-  target: CiSecretTarget,
-  runner: CommandRunner = runCommand,
-): string | null {
-  if (target.provider === 'github') {
-    // gh respects `gh-resolved` git config and handles multi-remote correctly,
-    // so trust gh's view of the repo rather than parsing `git remote -v`.
-    const result = runner('gh', ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'])
-    if (result.status === 0) {
-      const trimmed = result.stdout.trim()
-      return trimmed.length > 0 ? trimmed : null
-    }
-    return null
-  }
-  // GitLab
-  const result = runner('glab', ['repo', 'view', '-F', 'json'])
-  if (result.status === 0) {
-    try {
-      const parsed = JSON.parse(result.stdout) as { path_with_namespace?: string, name?: string }
-      return parsed.path_with_namespace ?? parsed.name ?? null
-    }
-    catch {
-      return null
-    }
-  }
-  return null
-}
-
-/**
- * Non-blocking variant of `getCiSecretRepoLabel`. Identical logic, but
- * `await`s the runner so the event loop can tick during the gh/glab call —
- * lets Ink spinners actually animate during the resolution.
- */
 export async function getCiSecretRepoLabelAsync(
   target: CiSecretTarget,
   runner: AsyncCommandRunner = runCommandAsync,
@@ -299,19 +266,6 @@ export async function getCiSecretRepoLabelAsync(
   return null
 }
 
-export function listExistingCiSecretKeys(
-  target: CiSecretTarget,
-  keys: string[],
-  runner: CommandRunner = runCommand,
-): string[] {
-  const remoteKeys = target.provider === 'github'
-    ? listGithubSecretKeys(runner)
-    : listGitlabVariableKeys(runner)
-  const remoteKeySet = new Set(remoteKeys)
-  return keys.filter(key => remoteKeySet.has(key))
-}
-
-/** Non-blocking variant of `listExistingCiSecretKeys`. */
 export async function listExistingCiSecretKeysAsync(
   target: CiSecretTarget,
   keys: string[],
@@ -459,53 +413,6 @@ function createSetupAdvice(
       ? ['Install GitLab CLI: https://gitlab.com/gitlab-org/cli#installation', 'glab auth login']
       : ['glab auth login'],
   }
-}
-
-function listGithubSecretKeys(runner: CommandRunner): string[] {
-  const result = runner('gh', ['secret', 'list', '--json', 'name'])
-  if (result.status !== 0)
-    throw new Error(formatCommandFailure('gh', ['secret', 'list'], result))
-
-  const parsed = parseJson(result.stdout, 'gh secret list')
-  if (!Array.isArray(parsed))
-    return []
-
-  return parsed
-    .map(item => typeof item?.name === 'string' ? item.name : null)
-    .filter((name): name is string => !!name)
-}
-
-function listGitlabVariableKeys(runner: CommandRunner): string[] {
-  const keys = new Set<string>()
-
-  for (let page = 1; page <= GITLAB_MAX_PAGES; page += 1) {
-    const result = runner('glab', [
-      'variable',
-      'list',
-      '--output',
-      'json',
-      '--per-page',
-      String(GITLAB_PAGE_SIZE),
-      '--page',
-      String(page),
-    ])
-    if (result.status !== 0)
-      throw new Error(formatCommandFailure('glab', ['variable', 'list'], result))
-
-    const parsed = parseJson(result.stdout, 'glab variable list')
-    const pageItems = normalizeGitlabVariableList(parsed)
-    for (const item of pageItems) {
-      if (typeof item.key === 'string')
-        keys.add(item.key)
-      else if (typeof item.name === 'string')
-        keys.add(item.name)
-    }
-
-    if (pageItems.length < GITLAB_PAGE_SIZE)
-      break
-  }
-
-  return [...keys]
 }
 
 function normalizeGitlabVariableList(parsed: unknown): Array<{ key?: string, name?: string }> {

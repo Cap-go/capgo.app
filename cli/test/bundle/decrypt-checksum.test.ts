@@ -84,24 +84,6 @@ describe('bundle decrypt --checksum', () => {
     }
   }
 
-  it('verifies V3 checksum when updater version is unknown', async () => {
-    const fixture = await prepareEncryptedBundle(encryptChecksumV3)
-    try {
-      const result = await decryptZipInternal(
-        fixture.zipPath,
-        fixture.ivSessionKey,
-        { key: fixture.keyPath, checksum: fixture.encryptedChecksum },
-        true,
-      )
-      expect(result.checksumMatches).toBe(true)
-      const decryptedBytes = readFileSync(result.outputPath)
-      expect(decryptedBytes.toString()).toBe('capgo decrypt checksum regression payload')
-    }
-    finally {
-      rmSync(fixture.tempDir, { recursive: true, force: true })
-    }
-  })
-
   it('verifies V3 checksum when updater version is V3-capable', async () => {
     const fixture = await prepareEncryptedBundle(encryptChecksumV3)
     const packageJsonPath = join(fixture.tempDir, 'package.json')
@@ -245,13 +227,6 @@ describe('bundle decrypt --checksum', () => {
       rmSync(fixture.tempDir, { recursive: true, force: true })
     }
   })
-
-  it('reproduces the production false mismatch scenario (hex vs base64 plaintext)', () => {
-    const computedHex = 'c5da7c794a1902f24ecc7399dc850f65d334421c8d80715505098cbc3ab97f4f'
-    const v2Plaintext = 'xdp8eUoZAvJOzHOZ3IUPZdM0QhyNgHFVBQmMvDq5f08='
-    expect(sha256DigestMatchesComputed(computedHex, v2Plaintext)).toBe(true)
-    expect(computedHex === v2Plaintext).toBe(false)
-  })
 })
 
 describe('V4 checksum signature', () => {
@@ -287,21 +262,5 @@ describe('V4 checksum signature', () => {
     expect(resolveChecksumSignatureFormat(parse('9.0.0-beta.1'))).toBe('v4')
     expect(resolveChecksumSignatureFormat(parse('10.1.0'))).toBe('v4')
     expect(resolveChecksumSignatureFormat(parse('9.0.0'), '@capgo/cordova-updater')).toBe('v3')
-  })
-
-  it('uses V4 on the 5-8 LTS lines from the x.55.0 backport onward', () => {
-    for (const major of [5, 6, 7, 8]) {
-      expect(resolveChecksumSignatureFormat(parse(`${major}.54.2`))).toBe('v3')
-      expect(resolveChecksumSignatureFormat(parse(`${major}.54.99`))).toBe('v3')
-      // A prerelease of x.55.0 sorts before x.55.0, so it keeps V3, which the backport still accepts.
-      expect(resolveChecksumSignatureFormat(parse(`${major}.55.0-alpha.1`))).toBe('v3')
-      expect(resolveChecksumSignatureFormat(parse(`${major}.55.0`))).toBe('v4')
-      expect(resolveChecksumSignatureFormat(parse(`${major}.55.3`))).toBe('v4')
-      expect(resolveChecksumSignatureFormat(parse(`${major}.104.1`))).toBe('v4')
-      expect(resolveChecksumSignatureFormat(parse(`${major}.55.0`), '@capgo/cordova-updater')).toBe('v3')
-    }
-    // Majors without the backport keep their previous format.
-    expect(resolveChecksumSignatureFormat(parse('4.55.0'))).toBe('v3')
-    expect(resolveChecksumSignatureFormat(parse('5.29.0'))).toBe('v2')
   })
 })

@@ -64,7 +64,7 @@ import { DEFAULT_P12_PASSWORD } from '../csr.js'
 // classifyAppVerification / evaluateGate are PURE helpers (no IO) — importing
 // them keeps the verify-app effect IO-free while reusing the exact invariant
 // classification + gate-escalation logic the TUI's verify-app step uses
-// (app-verification.ts, unit-tested via test-app-verification.mjs). The fetches
+// (app-verification.ts). The fetches
 // (listApps / listBundleIds), the fresh pbxproj re-detect and the Path-A
 // auto-fix write are injected deps; DetectedBundleIds is the TYPE-only shape of
 // the injected fresh-detect dep (the real detectIosBundleIds does the FS reads

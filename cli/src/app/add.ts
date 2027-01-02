@@ -104,14 +104,6 @@ export function resolveAppCreateSource(explicit?: AppCreateSource): AppCreateSou
   return getInvocationSource() === 'mcp' ? 'mcp' : 'cli-direct'
 }
 
-export function isStorageObjectConflict(error: unknown) {
-  if (!error || typeof error !== 'object')
-    return false
-
-  const { status, statusCode } = error as { status?: unknown, statusCode?: unknown }
-  return status === 409 || statusCode === '409'
-}
-
 export function isDuplicateAppCreateError(error: unknown, httpStatus?: number) {
   if (httpStatus === 409)
     return true

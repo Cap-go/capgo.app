@@ -16,12 +16,3 @@ export interface PlatformFlow<Step extends string, Progress, Input> {
   applyInput: (step: Step, progress: Progress, input: Input) => Progress
   runEffect: (step: Step, progress: Progress, deps: unknown) => Promise<unknown>
 }
-
-const KINDS: ReadonlySet<string> = new Set(['auto', 'human_gate', 'choice', 'info', 'input', 'done', 'error'])
-
-/** Runtime guard used by tests + frontends to validate a view-model. */
-export function isStepView(v: unknown): v is StepView {
-  if (!v || typeof v !== 'object') return false
-  const o = v as Record<string, unknown>
-  return typeof o.kind === 'string' && KINDS.has(o.kind) && typeof o.prompt === 'string'
-}
