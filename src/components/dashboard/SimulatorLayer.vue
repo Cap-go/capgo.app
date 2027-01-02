@@ -4,12 +4,14 @@ import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BillingModal from '~/components/billing/BillingModal.vue'
 import Spinner from '~/components/Spinner.vue'
+import { useSimulatorViewerStatus } from '~/composables/useSimulatorViewerStatus'
 import IconMinus from '~/icons/minus.svg?component'
 import IconPhone from '~/icons/smartphone.svg?component'
 import IconClose from '~/icons/x.svg?component'
 import { dismissSimulatorViewer, simulatorVisible, toggleSimulatorViewer } from '~/services/simulatorViewer'
 
 defineProps<{ url: string }>()
+useSimulatorViewerStatus()
 const { t } = useI18n()
 const [DefineHandle, SimulatorHandle] = createReusableTemplate()
 const loading = ref(true)

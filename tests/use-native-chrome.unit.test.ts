@@ -333,7 +333,7 @@ it('hides the native tabs while viewing and handles Android back before dashboar
     app.mount(document.createElement('div'))
     await vi.waitFor(() => expect(mocks.listeners.has('backButton')).toBe(true))
     await flushPromises()
-    openNativeSimulator('a', 'https://viewer.example.com/s/a/')
+    openNativeSimulator('app', 'a', 'https://viewer.example.com/s/a/')
     await nextTick()
     expect(mocks.setTabbar).toHaveBeenLastCalledWith({ hidden: true })
     mocks.listeners.get('backButton')?.({})

@@ -17,6 +17,7 @@ export interface SimulatorRow extends SimulatorSummary {
 }
 
 const props = defineProps<{
+  appId: string
   rows: SimulatorRow[]
   isLoading: boolean
   busy: boolean
@@ -110,7 +111,7 @@ const columns = ref<TableColumn<SimulatorRow>[]>([
         title: t('simulator-open'),
         testId: 'simulator-open',
         visible: row => row.running && !!row.url,
-        onClick: row => openSimulator(row.id, row.url),
+        onClick: row => openSimulator(props.appId, row.id, row.url),
       },
       {
         icon: IconStop,

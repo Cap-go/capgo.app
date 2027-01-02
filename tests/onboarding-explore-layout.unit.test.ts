@@ -132,9 +132,9 @@ it('releases native navigation when the dashboard unmounts for a preview and kee
   mountedApp = createApp(DashboardLayout)
   mountedApp.component('RouterView', { render: () => null })
   mountedApp.mount(document.createElement('div'))
-  openNativeSimulator('first', 'https://viewer.example.com/s/first/')
+  openNativeSimulator('app', 'first', 'https://viewer.example.com/s/first/')
   await nextTick()
-  openNativeSimulator('second', 'https://viewer.example.com/s/second/')
+  openNativeSimulator('app', 'second', 'https://viewer.example.com/s/second/')
   await nextTick()
   expect(simulatorVisible.value).toBe(true)
 

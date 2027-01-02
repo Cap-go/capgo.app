@@ -254,7 +254,7 @@ function handleStartedSession(appId: string, epoch: number, session?: { id?: str
   if (unmounted || appId !== props.appId)
     return
   if (id && url)
-    openNativeSimulator(id, url)
+    openNativeSimulator(appId, id, url)
   refresh(true)
 }
 
@@ -351,6 +351,7 @@ async function stop(id: string) {
     <div class="flex overflow-hidden flex-col bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10" data-test="simulator-table">
       <SimulatorSessionTable
         v-model:search="search"
+        :app-id="appId"
         :rows="rows"
         :is-loading="listing"
         :busy="pending !== '' || stoppingId !== ''"

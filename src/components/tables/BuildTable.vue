@@ -534,7 +534,7 @@ async function openSavedBuild(jobId: string) {
     // The user may have switched apps or stopped simulators while this one started.
     if (unmounted || appId !== props.appId || epoch !== simulatorEpoch())
       return
-    if (payload.data?.id && openNativeSimulator(payload.data.id, url))
+    if (payload.data?.id && openNativeSimulator(appId, payload.data.id, url))
       return
     toast.success(t('saved-build-simulator-ready'))
     void router.push(`/app/${encodeURIComponent(appId)}/builds/simulators`)

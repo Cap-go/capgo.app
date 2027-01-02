@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core'
 import { computed, ref, shallowRef } from 'vue'
 
 interface Viewer {
+  appId: string
   id: string
   url: string
 }
@@ -23,7 +24,7 @@ export function dismissSimulatorViewer(id?: string) {
     simulatorViewer.value = undefined
 }
 
-export function openNativeSimulator(id: string, url: string) {
+export function openNativeSimulator(appId: string, id: string, url: string) {
   if (!Capacitor.isNativePlatform())
     return false
   try {
@@ -34,12 +35,12 @@ export function openNativeSimulator(id: string, url: string) {
   catch {
     return false
   }
-  simulatorViewer.value = { id, url }
+  simulatorViewer.value = { appId, id, url }
   expanded.value = true
   return true
 }
 
-export function openSimulator(id: string, url: string | null) {
-  if (url && !openNativeSimulator(id, url))
+export function openSimulator(appId: string, id: string, url: string | null) {
+  if (url && !openNativeSimulator(appId, id, url))
     window.open(url, '_blank', 'noopener,noreferrer')
 }

@@ -1,11 +1,17 @@
 // @vitest-environment happy-dom
 import { Capacitor } from '@capacitor/core'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick } from 'vue'
+import { createApp, defineComponent, nextTick } from 'vue'
 import SimulatorLayer from '../src/components/dashboard/SimulatorLayer.vue'
-import { clearSimulatorSessions, forgetSimulator } from '../src/services/simulatorSessions'
-import { openNativeSimulator, openSimulator, simulatorViewer, simulatorVisible } from '../src/services/simulatorViewer'
+import { useSimulatorViewerStatus } from '../src/composables/useSimulatorViewerStatus'
+import { clearSimulatorSessions, forgetSimulator, rememberSimulator, runningSimulators } from '../src/services/simulatorSessions'
+import { openNativeSimulator, openSimulator, simulatorViewer, simulatorVisible, toggleSimulatorViewer } from '../src/services/simulatorViewer'
 
+const getSession = vi.hoisted(() => vi.fn(async () => ({ data: { session: null as { access_token: string } | null } })))
+vi.mock('~/services/console', () => ({
+  getConsoleApiHost: () => 'https://api.example.com',
+  useConsole: () => ({ auth: { getSession } }),
+}))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: vi.fn(() => true) } }))
 
@@ -13,13 +19,16 @@ const url = 'https://ios-emulator.capgo.app/s/example/?platform=android'
 
 afterEach(() => {
   clearSimulatorSessions()
+  getSession.mockReset()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
 describe('simulator viewer', () => {
   it('keeps a single frame across hide and reopen, then dismisses without stopping', async () => {
     const external = vi.spyOn(window, 'open').mockReturnValue(null)
-    openSimulator('test', url)
+    openSimulator('app', 'test', url)
     expect(external).not.toHaveBeenCalled()
     const host = document.createElement('div')
     host.id = 'app'
@@ -65,23 +74,55 @@ describe('simulator viewer', () => {
   })
 
   it('clears only the stopped session and resets with the account', () => {
-    openSimulator('a', url)
-    openSimulator('b', url)
+    openSimulator('app', 'a', url)
+    openSimulator('app', 'b', url)
     forgetSimulator('app', 'a')
     expect(simulatorViewer.value?.id).toBe('b')
     forgetSimulator('app', 'b')
     expect(simulatorVisible.value).toBe(false)
-    openSimulator('b', url)
+    openSimulator('app', 'b', url)
     clearSimulatorSessions()
     expect(simulatorViewer.value).toBeUndefined()
+  })
+
+  it.each(['timer', 'reopen'])('removes expired sessions without the session card on %s', async (trigger) => {
+    vi.useFakeTimers()
+    getSession.mockResolvedValue({ data: { session: { access_token: 'fixture' } } })
+    const lookup = vi.fn()
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(Response.json({ data: { status: 'stopped' } }))
+    vi.stubGlobal('fetch', lookup)
+    rememberSimulator('app', { id: 'expired', url })
+    openNativeSimulator('app', 'expired', url)
+    toggleSimulatorViewer()
+    const app = createApp(defineComponent({
+      setup() {
+        useSimulatorViewerStatus()
+        return () => null
+      },
+    }))
+    app.mount(document.createElement('div'))
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(lookup).toHaveBeenCalledWith('https://api.example.com/private/simulator/expired?app_id=app', expect.any(Object))
+      expect(simulatorViewer.value?.id).toBe('expired')
+      if (trigger === 'reopen')
+        toggleSimulatorViewer()
+      await vi.advanceTimersByTimeAsync(trigger === 'timer' ? 30_000 : 0)
+      expect(simulatorViewer.value).toBeUndefined()
+      expect(runningSimulators('app')).toHaveLength(0)
+    }
+    finally {
+      app.unmount()
+    }
   })
 
   it('keeps web launches explicit', () => {
     vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false)
     const external = vi.spyOn(window, 'open').mockReturnValue(null)
-    expect(openNativeSimulator('a', url)).toBe(false)
+    expect(openNativeSimulator('app', 'a', url)).toBe(false)
     expect(external).not.toHaveBeenCalled()
-    openSimulator('a', url)
+    openSimulator('app', 'a', url)
     expect(external).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer')
   })
 })
