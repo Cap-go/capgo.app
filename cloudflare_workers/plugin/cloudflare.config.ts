@@ -157,8 +157,8 @@ export const modes = {
     },
   },
   // Self-hosted workerd only (selfhost/capgo-workers), never deployed to Cloudflare.
-  // ENV_NAME carries the EU region: plugin reads need a replica binding of that region,
-  // which the generated config provides (HYPERDRIVE_CAPGO_READ_EU as {connectionString}).
+  // Plugin reads need a replica binding, which the generated config provides
+  // (HYPERDRIVE_CAPGO_READ_EU as {connectionString}).
   // The KV ids match the API worker's selfhost mode: both Workers share these namespaces.
   // selfhost.ts registers the Postgres stats writers (no Analytics Engine on self-host).
   selfhost: {

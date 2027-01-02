@@ -82,14 +82,8 @@ describe('retired regional read replicas', () => {
     }
   })
 
-  it.each(['af-south-1', 'me-central-1', 'ap-south-1', 'ca-central-1', 'sa-east-1'])('reads the EU replica in %s, never the primary', async (region) => {
-    vi.stubEnv('SB_REGION', region)
-    try {
-      await route({
-        HYPERDRIVE_CAPGO_READ_EU: { connectionString: 'postgresql://eu-replica' },
-        HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgresql://primary' },
-      }, c => expect(getDatabaseURL(c, true)).toBe('postgresql://eu-replica'))
-    }
-    finally { vi.unstubAllEnvs() }
-  })
+  it('reads the EU replica, never the primary', async () => route({
+    HYPERDRIVE_CAPGO_READ_EU: { connectionString: 'postgresql://eu-replica' },
+    HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgresql://primary' },
+  }, c => expect(getDatabaseURL(c, true)).toBe('postgresql://eu-replica')))
 })

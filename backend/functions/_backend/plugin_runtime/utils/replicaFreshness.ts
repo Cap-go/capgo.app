@@ -122,9 +122,8 @@ export function resetReplicationLagMemory() {
 }
 
 /**
- * Lag past which a regional replica stops serving its region: reads go to the
- * EU replica (the subscriber every regional replica streams from) until a
- * probe measures it back under this. Never to the primary.
+ * Lag past which a restricted serving policy stops reading the EU replica and
+ * fails closed, until a probe measures it back under this. Never the primary.
  */
 export const READ_REPLICA_FALLBACK_LAG_SECONDS = 600
 

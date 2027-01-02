@@ -118,8 +118,7 @@ describe('replica freshness', () => {
     }
   })
 
-  it('reads the EU replica from every region, whatever its lag, and ignores a retired regional binding', () => {
-    vi.stubEnv('SB_REGION', 'sa-east-1')
+  it('reads the EU replica whatever its lag, and ignores a retired regional binding', () => {
     const c = {
       ...contextFrom(undefined),
       env: {
@@ -145,7 +144,6 @@ describe('replica freshness', () => {
     stubCaches()
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-10-28T12:00:00Z'))
-    vi.stubEnv('SB_REGION', 'sa-east-1')
     let databaseSource: string | undefined
     const c = {
       ...contextFrom(undefined),
@@ -177,10 +175,8 @@ describe('replica freshness', () => {
   it('never falls back from the EU replica, nor to a retired regional binding without it', () => {
     setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU', { status: 'lagging', max_lag_seconds: 6000 })
     try {
-      vi.stubEnv('SB_REGION', 'eu-west-3')
       expect(getDatabaseURL({ ...contextFrom(undefined), set: vi.fn(), env: { HYPERDRIVE_CAPGO_READ_EU: { connectionString: 'postgresql://eu' } } }, true)).toBe('postgresql://eu')
 
-      vi.stubEnv('SB_REGION', 'hk-east-1')
       expect(() => getDatabaseURL({ ...contextFrom(undefined), set: vi.fn(), env: {
         HYPERDRIVE_CAPGO_READ_HK: { connectionString: 'postgresql://retired-hk' },
         HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgresql://primary' },

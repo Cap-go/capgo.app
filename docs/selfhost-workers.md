@@ -56,8 +56,7 @@ docker run -d --name workers --network <stack network> -v capgo-workers:/data \
     `HYPERDRIVE_CAPGO_READ_EU` to `{connectionString}` from `DATABASE_READ_URL`, else
     `DATABASE_URL` (a Hyperdrive binding has the same shape).
 - **Environment names.** `capgo_api-prod`, `capgo_plugin-eu-prod` and `capgo_files-prod`. The
-  plugin reads its replica region (`eu`) from the name, and the API queue handler accepts
-  only the `capgo-*-prod` queues of a `-prod` name.
+  API queue handler accepts only the `capgo-*-prod` queues of a `-prod` name.
 - **Stats.** There is no Analytics Engine, so the plugin Worker's self-host entry
   (`cloudflare_workers/plugin/selfhost.ts`) writes device, version, bandwidth and log stats
   to Postgres, as the Supabase runtime does.

@@ -279,18 +279,17 @@ async function lookupAttachmentVersionDeleted(c: Context, fileId: string): Promi
   const useReplica = usesReplicaDeletionEvidence(c)
   if (useReplica) {
     c.set('requireReadReplica', true)
-    // Files workers have no regional identity. Prefer EU only when it is allowed;
-    // the existing selector still fences subsets to their allowed healthy bindings.
+    // Restricted policies fail closed on a missing or lagging EU replica.
     // Route/configuration failures are not transient lookup errors. Validate
     // outside the fail-open catch, before any DB client or cached bytes.
     try {
-      getDatabaseURL(c, true, 'EU')
+      getDatabaseURL(c, true)
     }
     catch {
       throw quickError(503, 'serving_region_unavailable', 'File deletion evidence temporarily unavailable')
     }
   }
-  const clientPromise = useReplica ? getPgClient(c, true, 'EU') : getPgClient(c, false)
+  const clientPromise = useReplica ? getPgClient(c, true) : getPgClient(c, false)
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await raceWithDeadline(deadlineMs, clientPromise)

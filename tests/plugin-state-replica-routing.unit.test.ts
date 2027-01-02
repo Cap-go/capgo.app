@@ -3,10 +3,9 @@ import { mockPgClient } from './support/reylo-mock-client.ts'
 import { getAppStatus, setAppStatus } from '../backend/functions/_backend/plugin_runtime/utils/appStatus.ts'
 import { withFreshReads } from '../backend/functions/_backend/plugin_runtime/utils/hyperdriveFreshRead.ts'
 import { getDatabaseURL, getPgClient, getReadReplicaBinding, missingAppReadSource, queryAppOwnerPostgres, recordMissingAppRead } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
-import { markPluginStateCohort, readsUseEUReplica } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../backend/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
 
-/** A plugin worker request in the SA region (SB_REGION outside workerd) with the EU replica bound, plus the SA binding of an older deploy (retired: never read). */
+/** A plugin worker request with the EU replica bound, plus the SA binding of an older deploy (retired: never read). */
 function saContext(env: Record<string, unknown> = {}) {
   return {
     env: {
@@ -44,75 +43,21 @@ describe('plugin state requests read the EU replica', () => {
     vi.unstubAllGlobals()
   })
 
-  it('reads EU for every request once the region serves all devices from KV', () => {
-    vi.stubEnv('SB_REGION', 'sa-east-1')
-    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+  it.each(['on', '50%', 'off'])('reads EU with PLUGIN_STATE_KV=%s, whatever its lag', (share) => {
+    vi.stubEnv('PLUGIN_STATE_KV', share)
     const c = saContext()
     expect(getDatabaseURL(c, true)).toBe('postgresql://eu')
     expect(c.set).toHaveBeenLastCalledWith('databaseSource', 'HYPERDRIVE_CAPGO_READ_EU')
     // Answers filled from it carry the EU replica's lag cap.
     expect(getReadReplicaBinding(c)).toBe('HYPERDRIVE_CAPGO_READ_EU')
-  })
-
-  it('reads EU for both cohorts of a partial rollout', () => {
-    vi.stubEnv('SB_REGION', 'sa-east-1')
-    vi.stubEnv('PLUGIN_STATE_KV', '50%')
-    const databaseCohort = saContext()
-    expect(readsUseEUReplica(databaseCohort)).toBe(false)
-    expect(getDatabaseURL(databaseCohort, true)).toBe('postgresql://eu')
-
-    const kvCohort = saContext()
-    markPluginStateCohort(kvCohort)
-    expect(getDatabaseURL(kvCohort, true)).toBe('postgresql://eu')
-    expect(getReadReplicaBinding(kvCohort)).toBe('HYPERDRIVE_CAPGO_READ_EU')
-  })
-
-  it('does not depend on the regional replica lag once it reads EU', () => {
-    vi.stubEnv('SB_REGION', 'sa-east-1')
-    vi.stubEnv('PLUGIN_STATE_KV', 'on')
     setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU', { status: 'lagging', max_lag_seconds: 6000 })
-    expect(getDatabaseURL(saContext(), true)).toBe('postgresql://eu')
-  })
-
-  it('reads EU without the KV binding, and never the retired regional binding without EU', () => {
-    vi.stubEnv('SB_REGION', 'sa-east-1')
-    vi.stubEnv('PLUGIN_STATE_KV', 'on')
-    expect(getDatabaseURL(saContext({ PLUGIN_STATE: undefined }), true)).toBe('postgresql://eu')
-    expect(() => getDatabaseURL(saContext({ HYPERDRIVE_CAPGO_READ_EU: undefined }), true)).toThrow('Read replica is required')
-  })
-
-  it('keeps reading EU once the regional binding is removed from a region at on', () => {
-    vi.stubEnv('SB_REGION', 'sa-east-1')
-    vi.stubEnv('PLUGIN_STATE_KV', 'on')
-    const c = saContext({ HYPERDRIVE_CAPGO_READ_SA: undefined })
     expect(getDatabaseURL(c, true)).toBe('postgresql://eu')
-    expect(getReadReplicaBinding(c)).toBe('HYPERDRIVE_CAPGO_READ_EU')
   })
 
-  it('reads EU in every region, even off KV', () => {
-    vi.stubEnv('PLUGIN_STATE_KV', 'off')
-    for (const region of ['af-south-1', 'me-central-1', 'ap-south-1', 'ca-central-1', 'sa-east-1', 'eu-west-3']) {
-      vi.stubEnv('SB_REGION', region)
-      const c = saContext()
-      expect(readsUseEUReplica(c)).toBe(false)
-      expect(getDatabaseURL(c, true), region).toBe('postgresql://eu')
-      expect(c.set).toHaveBeenLastCalledWith('databaseSource', 'HYPERDRIVE_CAPGO_READ_EU')
-      expect(getReadReplicaBinding(c), region).toBe('HYPERDRIVE_CAPGO_READ_EU')
-    }
-  })
-
-  it('fails closed in a region without a replica when EU is not bound either', () => {
-    vi.stubEnv('SB_REGION', 'af-south-1')
-    vi.stubEnv('PLUGIN_STATE_KV', 'off')
+  it('fails closed without EU, never reading a retired regional binding or the primary', () => {
     const c = saContext({ HYPERDRIVE_CAPGO_READ_EU: undefined, HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgresql://primary' } })
     expect(() => getDatabaseURL(c, true)).toThrow('Read replica is required')
     expect(getReadReplicaBinding(c)).toBeNull()
-  })
-
-  it('leaves the EU region on its own replica', () => {
-    vi.stubEnv('SB_REGION', 'eu-west-3')
-    vi.stubEnv('PLUGIN_STATE_KV', 'on')
-    expect(getDatabaseURL(saContext(), true)).toBe('postgresql://eu')
   })
 })
 
@@ -191,7 +136,6 @@ describe('unknown app status cache', () => {
   it('judges the replica of the client that ran the owner query, as measured at that moment', async () => {
     const cache = stubCaches()
     purgeable()
-    vi.stubEnv('SB_REGION', 'sa-east-1')
     vi.stubEnv('PLUGIN_STATE_KV', 'on')
     // The request label still names AF; the owner query ran on an EU client.
     const c = readFrom('HYPERDRIVE_CAPGO_READ_SA')

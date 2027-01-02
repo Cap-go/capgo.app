@@ -15,7 +15,6 @@ import { CacheHelper } from './cache.ts'
 import { getChannelSelfOverride, isChannelSelfStoreEnabled } from './channelSelfStore.ts'
 import { getDoRequestScope } from './do_request_scope.ts'
 import { CapgoPgQueryLogger } from './pg_query_logger.ts'
-import { getClientDbRegionSB } from './geolocation.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { isFreshPgClientRetryError, readPgErrorCauseMessage, readPgErrorCode } from './pg_errors.ts'
 import { getAppOwner } from './queries.generated.ts'
@@ -272,7 +271,6 @@ type ReplicationStatus = 'ok' | 'lagging' | 'unknown'
 interface ChannelLookupResult { id: number, name: string, allow_device_self_set: boolean, public: boolean, owner_org: string }
 // Bandwidth is unlimited on every plan: it is never a plan action.
 export { buildPlanValidationExpression, type PlanAction } from '../plugin_runtime/utils/plan_sql.ts'
-type ReadReplicaHyperdriveBinding = 'HYPERDRIVE_CAPGO_READ_EU'
 
 interface ReplicationLagStatus {
   status: ReplicationStatus
@@ -296,12 +294,6 @@ function getReplicationLagInflight(c: Context) {
   }
   return inflight
 }
-
-// Only the EU replica is left: every other region reads it (their own
-// replicas were retired once the KV plugin state served them).
-const READ_REPLICA_ROUTES: { region: string, binding: ReadReplicaHyperdriveBinding }[] = [
-  { region: 'EU', binding: 'HYPERDRIVE_CAPGO_READ_EU' },
-]
 
 export function selectOne(pgClient: PgClient) {
   // which doesn't work with Supabase pooler in transaction mode
@@ -471,17 +463,16 @@ function setDatabaseSource(c: Context, source: string): void {
   safeSetResponseHeader(c, 'X-Database-Source', source)
 }
 
-function getReadOnlyDatabaseURL(c: Context, dbRegion: string | undefined): string | null {
-  // A region without a replica of its own (every region but EU) reads the
-  // EU one rather than the primary.
-  const selectedRoute = READ_REPLICA_ROUTES.find(route => route.region === dbRegion && c.env[route.binding])
-    ?? (dbRegion ? READ_REPLICA_ROUTES.find(route => route.region === 'EU' && c.env[route.binding]) : undefined)
-  if (!selectedRoute)
+// Only the EU replica is left: every other region reads it (their own
+// replicas were retired once the KV plugin state served them).
+function getReadOnlyDatabaseURL(c: Context): string | null {
+  const replica = c.env?.HYPERDRIVE_CAPGO_READ_EU
+  if (!replica)
     return null
 
-  setDatabaseSource(c, selectedRoute.binding)
-  cloudlog({ requestId: c.get('requestId'), message: `Using ${selectedRoute.binding} for read-only` })
-  return c.env[selectedRoute.binding].connectionString
+  setDatabaseSource(c, 'HYPERDRIVE_CAPGO_READ_EU')
+  cloudlog({ requestId: c.get('requestId'), message: 'Using HYPERDRIVE_CAPGO_READ_EU for read-only' })
+  return replica.connectionString
 }
 
 function isLocalWorkerEnv(c: Context): boolean {
@@ -498,11 +489,8 @@ function getLocalReadOnlyDatabaseURL(c: Context): string | null {
 }
 
 export function getDatabaseURL(c: Context, readOnly = false): string {
-  const dbRegion = getClientDbRegionSB(c)
-
-  // For read-only queries, use region to avoid Network latency
   if (readOnly) {
-    const readOnlyDatabaseURL = getReadOnlyDatabaseURL(c, dbRegion)
+    const readOnlyDatabaseURL = getReadOnlyDatabaseURL(c)
     if (readOnlyDatabaseURL)
       return readOnlyDatabaseURL
 

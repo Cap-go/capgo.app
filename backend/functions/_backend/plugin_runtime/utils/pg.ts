@@ -32,21 +32,19 @@ import { isRestrictedServingPolicy } from './servingRegions.ts'
 import { requestServingPolicy } from './servingPolicyAdmission.ts'
 import { quickError } from './hono.ts'
 import type { Context } from 'hono'
-import type { ServingRegion } from './servingRegions.ts'
 import { getRuntimeKey } from 'hono/adapter'
 import { Client } from './pg_client.ts'
 import type { Pool } from './pg_driver.ts'
 import { backgroundTask, existInEnv, getEnv } from '../utils/utils.ts'
 import { CacheHelper } from './cache.ts'
 import { getChannelSelfOverride, isChannelSelfStoreEnabled, shouldReadChannelSelfOverrideForPluginVersion } from './channelSelfStore.ts'
-import { getClientDbRegionSB } from './geolocation.ts'
 import { freshQueryArgs, inFreshReads } from './hyperdriveFreshRead.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { isDatabaseOriginError, isReadOnlyPgConnectionRetryError } from './pg_errors.ts'
 import { inheritPgAccessMode, readOnlyStartupOptions, setPgAccessMode } from './pg_transaction_mode.ts'
 import { serializePostgresError, serializePostgresLogValue } from './postgres_error.ts'
 import { isPluginStateMiss, PluginStateMiss, pluginStateQueriesFor } from './pluginStateRegistry.ts'
-import { isPluginStateServed, isPluginStateStrict, readsUseEUReplica } from './pluginStateSwitch.ts'
+import { isPluginStateServed, isPluginStateStrict } from './pluginStateSwitch.ts'
 import { resolveRolloutDecision } from './rollout.ts'
 import type { ReplicationLagStatus, ReplicationStatus } from './replicaFreshness.ts'
 import { getFreshReplicationLagMemoryEntry, getReplicationLagCacheKey, isReplicaMeasuredCurrent, isReplicaTooFarBehind, replicationLagSecondsFromQueryRow, REPLICATION_LAG_CACHE_TTL_SECONDS, replicationLagCacheRequest, setReplicationLagMemoryEntry } from './replicaFreshness.ts'
@@ -145,7 +143,6 @@ const REPLICATION_LAG_THRESHOLD_SECONDS = 180
 export interface ChannelLookupResult { id: number, name: string, allow_device_self_set: boolean, public: boolean, owner_org: string }
 // Bandwidth is unlimited on every plan: it is never a plan action.
 export { buildPlanValidationExpression, type PlanAction } from './plan_sql.ts'
-type ReadReplicaHyperdriveBinding = 'HYPERDRIVE_CAPGO_READ_EU'
 
 // Scoped per request: awaiting a lag probe started by another request can
 // hang once that request's I/O context ends.
@@ -162,9 +159,7 @@ function getReplicationLagInflight(c: Context) {
 
 // Only the EU replica is left: every other region reads it (their own
 // replicas were retired once the KV plugin state served them).
-const READ_REPLICA_ROUTES: { region: ServingRegion, binding: ReadReplicaHyperdriveBinding }[] = [
-  { region: 'EU', binding: 'HYPERDRIVE_CAPGO_READ_EU' },
-]
+const EU_READ_REPLICA = 'HYPERDRIVE_CAPGO_READ_EU'
 
 export function selectOne(pgClient: PluginPgClient) {
   // which doesn't work with Supabase pooler in transaction mode
@@ -350,100 +345,36 @@ function setDatabaseSource(c: Context, source: string): void {
   safeSetResponseHeader(c, 'X-Database-Source', source)
 }
 
-const EU_READ_REPLICA_ROUTE = READ_REPLICA_ROUTES.find(route => route.region === 'EU')!
-
-function findRegionalReadReplicaRoute(c: Context, dbRegion: string | undefined) {
-  return READ_REPLICA_ROUTES.find(route => route.region === dbRegion && c.env[route.binding])
-}
-
-/** False for every region but EU: their replicas are retired and they read through the EU one. */
-function hasOwnReplica(region: string | undefined) {
-  return READ_REPLICA_ROUTES.some(route => route.region === region)
-}
-
 /**
- * A replica a restricted policy may read: an allowed region's own, or the
- * EU one as the replica of an allowed region without one of its own. Never
- * the replica of an excluded region that has its own, nor the primary.
- */
-function isPolicyReplicaRoute(regions: readonly string[], route: typeof READ_REPLICA_ROUTES[number]) {
-  return regions.includes(route.region)
-    || (route === EU_READ_REPLICA_ROUTE && regions.some(region => !hasOwnReplica(region)))
-}
-
-/**
- * Replica a request reads when it is not behind: the EU replica for requests
- * on the KV plugin state path (readsUseEUReplica), so their misses and
- * fallbacks leave the regional replica alone; otherwise the region's own.
- * A region without a replica of its own (every region but EU) reads the
- * EU one, never the primary.
- */
-function findHomeReadReplicaRoute(c: Context, dbRegion: string | undefined) {
-  // Before the regional lookup: a region at `on` keeps working once its own binding is removed.
-  if (c.env[EU_READ_REPLICA_ROUTE.binding] && readsUseEUReplica(c))
-    return EU_READ_REPLICA_ROUTE
-  const regional = findRegionalReadReplicaRoute(c, dbRegion)
-  if (regional || !dbRegion || !c.env[EU_READ_REPLICA_ROUTE.binding])
-    return regional
-  return EU_READ_REPLICA_ROUTE
-}
-
-/**
- * Home replica of this request (findHomeReadReplicaRoute), or the EU replica
- * while the regional one is measured more than READ_REPLICA_FALLBACK_LAG_SECONDS
- * behind it.
- */
-function findReadReplicaRoute(c: Context, dbRegion: string | undefined) {
-  const policy = requestServingPolicy(c)
-  if (policy && isRestrictedServingPolicy(policy)) {
-    const candidates = READ_REPLICA_ROUTES.filter(route => isPolicyReplicaRoute(policy.regions, route) && c.env[route.binding])
-    // The request region's replica: its own, or EU for an allowed region without one.
-    const homeRegion = policy.regions.some(region => region === dbRegion) ? (hasOwnReplica(dbRegion) ? dbRegion : EU_READ_REPLICA_ROUTE.region) : undefined
-    const regional = candidates.find(route => route.region === homeRegion)
-    const selected = regional && !isReplicaTooFarBehind(regional.binding)
-      ? regional
-      : candidates.find(route => !isReplicaTooFarBehind(route.binding))
-    if (!selected)
-      throw quickError(503, 'serving_region_unavailable', 'No allowed regional backend is available')
-    return selected
-  }
-  const route = findHomeReadReplicaRoute(c, dbRegion)
-  if (!route || route === EU_READ_REPLICA_ROUTE || !c.env[EU_READ_REPLICA_ROUTE.binding] || !isReplicaTooFarBehind(route.binding))
-    return route
-  return EU_READ_REPLICA_ROUTE
-}
-
-/**
- * This request's home read replica (findHomeReadReplicaRoute), without
- * selecting or connecting it. Labels answers filled from it (read cache
- * entries): it ignores the lag fallback to EU, so their edge cache TTL keeps
- * the home replica's lag cap.
+ * Read replica of this request, without selecting or connecting it. Labels
+ * answers filled from it (read cache entries) so their edge cache TTL keeps
+ * the replica's lag cap.
  */
 export function getReadReplicaBinding(c: Context): string | null {
   const policy = requestServingPolicy(c)
-  if (policy && isRestrictedServingPolicy(policy)) {
-    const source = c.get('databaseSource')
-    return READ_REPLICA_ROUTES.find(route => route.binding === source && isPolicyReplicaRoute(policy.regions, route))?.binding ?? null
-  }
-  const route = findHomeReadReplicaRoute(c, getClientDbRegionSB(c))
-  if (route)
-    return route.binding
+  if (policy && isRestrictedServingPolicy(policy))
+    return policy.regions.length > 0 && c.get('databaseSource') === EU_READ_REPLICA ? EU_READ_REPLICA : null
+  if (c.env?.[EU_READ_REPLICA])
+    return EU_READ_REPLICA
   return isLocalWorkerEnv(c) && existInEnv(c, 'LOCAL_READ_REPLICA_SUPABASE_DB_URL')
     ? 'local_read_replica'
     : null
 }
 
-function getReadOnlyDatabaseURL(c: Context, dbRegion: string | undefined): string | null {
-  const selectedRoute = findReadReplicaRoute(c, dbRegion)
-  if (!selectedRoute)
+function getReadOnlyDatabaseURL(c: Context): string | null {
+  const replica = c.env?.[EU_READ_REPLICA]
+  const policy = requestServingPolicy(c)
+  // A restricted policy reads the EU replica for any allowed region, and fails
+  // closed while it is missing or measured too far behind. Never the primary.
+  if (policy && isRestrictedServingPolicy(policy)
+    && (policy.regions.length === 0 || !replica || isReplicaTooFarBehind(EU_READ_REPLICA))) {
+    throw quickError(503, 'serving_region_unavailable', 'No allowed regional backend is available')
+  }
+  if (!replica)
     return null
 
-  // KV plugin state requests and regions without a replica read EU by design
-  // (findHomeReadReplicaRoute): not worth a log line each.
-  if (selectedRoute.region !== dbRegion && READ_REPLICA_ROUTES.some(route => route.region === dbRegion) && !(selectedRoute === EU_READ_REPLICA_ROUTE && readsUseEUReplica(c)))
-    cloudlog({ requestId: c.get('requestId'), message: 'Reading from an alternate regional replica', dbRegion, selectedRegion: selectedRoute.region })
-  setDatabaseSource(c, selectedRoute.binding)
-  return c.env[selectedRoute.binding].connectionString
+  setDatabaseSource(c, EU_READ_REPLICA)
+  return replica.connectionString
 }
 
 function isLocalWorkerEnv(c: Context): boolean {
@@ -458,15 +389,13 @@ function getLocalReadOnlyDatabaseURL(c: Context): string | null {
   return fixSupabaseHost(getEnv(c, 'LOCAL_READ_REPLICA_SUPABASE_DB_URL'))
 }
 
-export function getDatabaseURL(c: Context, readOnly = false, preferredReadRegion?: ServingRegion): string {
+export function getDatabaseURL(c: Context, readOnly = false): string {
   const policy = requestServingPolicy(c)
   if (!readOnly && policy && isRestrictedServingPolicy(policy))
     throw quickError(503, 'serving_region_unavailable', 'Legacy server storage is unavailable with regional serving restrictions')
-  const dbRegion = readOnly ? preferredReadRegion ?? getClientDbRegionSB(c) : getClientDbRegionSB(c)
 
-  // For read-only queries, use region to avoid Network latency
   if (readOnly) {
-    const readOnlyDatabaseURL = getReadOnlyDatabaseURL(c, dbRegion)
+    const readOnlyDatabaseURL = getReadOnlyDatabaseURL(c)
     if (readOnlyDatabaseURL)
       return readOnlyDatabaseURL
 
@@ -525,7 +454,7 @@ function isHyperdriveConnectionString(c: Context, dbUrl: string): boolean {
  *
  * Non-Hyperdrive (local/direct/pooler): lazy-connect `Client` + explicit `closeClient`/`end()`.
  */
-export async function getPgClient(c: Context, readOnly = false, preferredReadRegion?: ServingRegion): Promise<PluginPgClient> {
+export async function getPgClient(c: Context, readOnly = false): Promise<PluginPgClient> {
   if (isPluginStateServed(c)) {
     // A request answered from the KV plugin state reached Postgres: a query
     // the state does not cover. Strict mode (tests) fails it.
@@ -533,7 +462,7 @@ export async function getPgClient(c: Context, readOnly = false, preferredReadReg
       throw new PluginStateMiss('strict mode: database connection requested by a request served from KV')
     cloudlog({ requestId: c.get('requestId'), message: 'plugin state request opened a database connection', path: c.req.path })
   }
-  const dbUrl = getDatabaseURL(c, readOnly, preferredReadRegion)
+  const dbUrl = getDatabaseURL(c, readOnly)
   const requestId = c.get('requestId')
   const appName = c.res.headers.get('X-Worker-Source') ?? 'unknown source'
   const dbName = String(c.get('databaseSource') ?? c.res.headers.get('X-Database-Source') ?? 'unknown source')

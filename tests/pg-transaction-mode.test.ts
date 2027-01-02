@@ -24,7 +24,6 @@ function context() {
     env: {
       HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString },
       CAPGO_PREVENT_BACKGROUND_FUNCTIONS: 'true',
-      SB_REGION: 'eu-west-3',
     },
     get: (key: string) => variables.get(key),
     set: (key: string, value: unknown) => variables.set(key, value),
