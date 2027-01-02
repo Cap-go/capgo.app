@@ -114,7 +114,7 @@ services:
   # `setup-db` creates both before it starts; `setup` runs the other migrations after it.
   auth:
     <<: *restart
-    image: supabase/gotrue:v2.200.0
+    image: supabase/gotrue:v2.201.0
     depends_on:
       setup-db:
         condition: service_completed_successfully

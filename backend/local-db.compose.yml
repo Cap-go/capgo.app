@@ -33,7 +33,7 @@ services:
   # (scripts/local-stack-env.ts) are HS256 JWTs signed with the secret.
   auth:
     profiles: [auth]
-    image: supabase/gotrue:v2.200.0
+    image: supabase/gotrue:v2.201.0
     depends_on:
       db:
         condition: service_healthy
