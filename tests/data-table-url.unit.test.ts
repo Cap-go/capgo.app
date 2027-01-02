@@ -4,13 +4,14 @@ import { createApp, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import DataTable from '../src/components/DataTable.vue'
 
-function createTable(columns = reactive([{ key: 'last_upload_at', label: 'Updated', sortable: 'desc' }])) {
+function createTable(columns = reactive([{ key: 'last_upload_at', label: 'Updated', sortable: 'desc' }]), options = {}) {
   const app = createApp(DataTable, {
     columns,
     total: 0,
     currentPage: 1,
     elementList: [],
     autoReload: false,
+    ...options,
   })
   app.use(createI18n({ legacy: false, locale: 'en', missingWarn: false }))
   return app
@@ -81,6 +82,29 @@ it.each([false, true])('preserves unrelated edits between writes and restores on
     expect(window.history.state).toEqual({ position: 6 })
   }
   finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps a local table search independent of the page query', async () => {
+  vi.useFakeTimers()
+  const search = vi.fn()
+  const app = createTable(undefined, { syncUrl: false, 'onUpdate:search': search })
+  const container = document.createElement('div')
+  try {
+    window.history.replaceState({}, '', '/groups?search=john')
+    app.mount(container)
+    await vi.advanceTimersByTimeAsync(1100)
+    const input = container.querySelector('input')!
+    expect(input.value).toBe('')
+    input.value = 'reader'
+    input.dispatchEvent(new Event('input'))
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(search).toHaveBeenLastCalledWith('reader')
+    expect(window.location.search).toBe('?search=john')
+  }
+  finally {
+    app.unmount()
     vi.useRealTimers()
   }
 })
