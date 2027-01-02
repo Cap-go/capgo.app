@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { billingPeriodStatsTestUtils } from '../backend/functions/_backend/triggers/cron_email.ts'
 
-// The SQL cycle helper itself (billing_period_completed_cycle) is covered by
-// backend/tests/63_test_billing_period_stats_email.sql; here we only test the
+// Here we only test the
 // TypeScript mapping from a half-open cycle to the inclusive metrics range.
 const { toDateOnlyUtc, addDaysToDateOnly, billingPeriodMetricsRange } = billingPeriodStatsTestUtils
 const DAY_MS = 24 * 60 * 60 * 1000

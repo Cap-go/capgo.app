@@ -17,6 +17,7 @@ Legend: R = reads user records only (no direct auth/public users writes detected
 | tests/hashed-apikey-rls.test.ts | USER_ID, USER_ID_RLS | R | Shared |
 | tests/organization-api.test.ts | USER_ID, USER_EMAIL, USER_ADMIN_EMAIL | R | Shared |
 | tests/password-policy.test.ts | USER_ID, USER_ID_2, USER_EMAIL, USER_PASSWORD, USER_PASSWORD_HASH | W | Shared |
+| tests/private-error-cases.test.ts | USER_ID | R | Shared |
 | tests/rbac-permissions.test.ts | USER_ID | R | Shared |
 | tests/webhook-signature.test.ts | USER_ID | R | Shared |
 | tests/webhooks.test.ts | USER_ID | R | Shared |

@@ -91,7 +91,7 @@ export function fullCaptureReason(file: string): string | undefined {
   }
   if (file === '.github/workflows/visual-diff.yml'
     || /^scripts\/(?:visual-diff[^/]*|console-route-patterns|serve-backend-playwright|serve-stripe-emulator|playwright-stripe|supabase-worktree[^/]*|gotrue_password_sign_in)\.ts$/.test(file)
-    || (file.startsWith('playwright/') && file !== 'playwright/visual-diff.config.ts' && !file.startsWith('playwright/e2e/') && file !== 'playwright/spec-durations.json')) {
+    || (file.startsWith('playwright/') && file !== 'playwright/visual-diff.config.ts' && !file.startsWith('playwright/e2e/'))) {
     return 'the screenshot harness changed'
   }
   return undefined

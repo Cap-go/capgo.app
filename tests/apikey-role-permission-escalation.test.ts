@@ -694,6 +694,37 @@ describe('API key PUT replaces bindings without re-granting unchanged access', (
       await deleteApiKeyBestEffort(key.id, orgAdminHeaders)
     }
   })
+
+  it('org_admin still cannot add org_billing_admin to a key that did not hold it', async () => {
+    const key = await createDirectApiKeyWithBindings({
+      userId: orgAdminUserId,
+      key: randomUUID(),
+      name: `new-binding-${TEST_ID}`,
+      orgId: ORG_ID,
+      roleName: 'org_member',
+      expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString(),
+    })
+    if (!key || typeof key.id !== 'number')
+      throw new Error('Failed to seed API key')
+    try {
+      const before = await keyExpiresAt(key.id)
+      const response = await putKey(key.id, {
+        expires_at: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
+        bindings: [{ role_name: 'org_billing_admin', scope_type: 'org', org_id: ORG_ID }],
+      })
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toMatchObject({
+        error: 'binding_failed',
+        message: 'Cannot assign a role whose permissions exceed your own',
+      })
+      // The whole replacement rolled back: role and expiry are unchanged.
+      expect(await keyBindingRole(key.id)).toBe('org_member')
+      expect(await keyExpiresAt(key.id)).toBe(before)
+    }
+    finally {
+      await deleteApiKeyBestEffort(key.id, orgAdminHeaders)
+    }
+  })
 })
 
 describe('direct PostgREST writes on role_bindings', () => {
