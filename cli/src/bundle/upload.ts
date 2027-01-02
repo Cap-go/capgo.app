@@ -437,20 +437,21 @@ async function verifyCompatibility(
   }
 }
 
-async function checkVersionExists(
+export async function checkVersionExists(
   apikey: string,
   appid: string,
   bundle: string,
-  versionExistsOk = false,
-  interactive = false,
-  httpOptions?: { apiHost?: string },
+  { versionExistsOk, interactive, apiHost, pinned }: { versionExistsOk?: boolean, interactive: boolean, apiHost?: string, pinned: boolean },
 ): Promise<boolean | string> {
   const existingVersion = await fetchBundleVersionRow(apikey, appid, bundle, {
-    ...httpOptions,
+    apiHost,
     includeDeleted: true,
   }).catch(error => uploadFail(formatError(error)))
 
   if (existingVersion) {
+    // The summary lookup cannot prove completion or which key signed a bundle.
+    if (versionExistsOk && pinned)
+      uploadFail(`Version ${bundle} already exists. Pinned uploads require a new version because --version-exists-ok cannot confirm the stored signature.`)
     if (versionExistsOk) {
       log.warn(`Version ${bundle} already exists - exiting gracefully due to --version-exists-ok option`)
       getUploadReporter().outro('Bundle version already exists - exiting gracefully 🎉')
@@ -1822,7 +1823,12 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     log.info(`[Verbose] Checking if version ${bundle} already exists...`)
 
   // Enable interactive mode only when TTY is available
-  const versionExistsResult = await checkVersionExists(apikey, appid, bundle, options.versionExistsOk, interactive, options)
+  const versionExistsResult = await checkVersionExists(apikey, appid, bundle, {
+    versionExistsOk: options.versionExistsOk,
+    interactive,
+    apiHost: options.apiHost,
+    pinned: !!manifestKey,
+  })
 
   if (options.verbose)
     log.info(`[Verbose] Version exists check: ${versionExistsResult ? (typeof versionExistsResult === 'string' ? `retry with ${versionExistsResult}` : 'yes (skipping)') : 'no (continuing)'}`)
