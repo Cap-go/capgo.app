@@ -44,7 +44,7 @@ import { maybePromptBuilderCta, shouldBlockIncompatibleUpload } from './builder-
 import { checkIndexPosition, searchInDirectory } from './check'
 import { summarizeUploadCompatibility } from './compatibility'
 import { isManifestUploadAutoEnabled, MANIFEST_UPLOAD_PROTOCOL_VERSION, manifestUploadFileHashFormat, requestManifestUpload } from './manifest-upload'
-import { manifestChecksum } from './manifest-checksum'
+import { manifestChecksum, manifestSigningKey } from './manifest-checksum'
 import { ManifestPayloadCache } from './manifest-payload-cache'
 import { generateDeltaManifest, PartialUploadValidationError, prepareManifestUploadEntries, uploadPartial } from './partial'
 import { clackUploadReporter, getUploadReporter, runWithUploadReporter } from './reporter'
@@ -1640,6 +1640,12 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
   // cannot tell an auto-enabled delta from an explicit `--delta`.
   options.userRequestedDelta ??= !!(options.partial || options.delta || options.partialOnly || options.deltaOnly)
 
+  const manifestPin = extConfig.config?.plugins?.CapacitorUpdater?.manifestPublicKey
+  if (manifestPin) {
+    options.userRequestedDelta = true
+    options.delta = true
+  }
+
   // Check if instant updates are enabled and auto-enable delta updates.
   const instantUpdateEnabled = usesAlwaysDirectUpdate(extConfig?.config?.plugins?.CapacitorUpdater)
   const interactive = canPromptInteractively({ silent })
@@ -1683,6 +1689,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
   }
 
   const { appid, path } = await getAppIdAndPath(preAppid, options, extConfig.config, interactive)
+  const manifestKey = manifestSigningKey(manifestPin, process.env.CAPGO_ML_DSA_KEY_FILE, path)
   if (options.verbose)
     log.info(`[Verbose] App ID: ${appid}, Build path: ${path}`)
 
@@ -2053,6 +2060,8 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
         ...(checksumSignatureFormat === 'v4' && { checksumV4PrivateKey: finalKeyData }),
       }
     : undefined
+  if (manifestKey && (!options.delta || s3UploadConfig || options.dryUpload))
+    uploadFail('ML-DSA-65 requires a Capgo delta upload')
   const shouldRequestManifestUpload = !!(options.delta && !options.dryUpload && !s3UploadConfig)
   const manifestUploadAutoEnabled = isManifestUploadAutoEnabled(!!options.userRequestedDelta, shouldUploadFullZip(options))
   if (shouldRequestManifestUpload && manifest.length === 0) {
@@ -2309,12 +2318,14 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     }
     uploadTelemetry.uploadTotalSeconds = Number(((performance.now() - uploadStartedAt) / 1000).toFixed(2))
 
+    if (manifestKey && !finalManifest?.length)
+      uploadFail('Cannot publish an empty ML-DSA-65 manifest')
     if (finalManifest?.length) {
       if (options.verbose)
         log.info(`[Verbose] Writing ${finalManifest.length} manifest rows via set_manifest...`)
 
       try {
-        await setVersionManifest(apikey, appid, bundle, finalManifest, options, manifestChecksum(bundle, finalManifest, finalKeyData))
+        await setVersionManifest(apikey, appid, bundle, finalManifest, options, manifestChecksum(bundle, finalManifest, finalKeyData, manifestKey))
       }
       catch (error) {
         try {

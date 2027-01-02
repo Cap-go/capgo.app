@@ -76,7 +76,7 @@ describe('[POST] /private/set_manifest', () => {
     const body = {
       app_id: APP_ID,
       name: BUNDLE_NAME,
-      manifest_checksum: 'a'.repeat(64),
+      manifest_checksum: `mldsa65:${'a'.repeat(64)}:${'A'.repeat(4412)}`,
       manifest: manifestEntries(version.owner_org),
     }
 
@@ -132,7 +132,7 @@ describe('[POST] /private/set_manifest', () => {
 
     expect(appVersion?.manifest).toBeNull()
     expect(appVersion?.manifest_count).toBe(2)
-    expect(appVersion?.manifest_checksum).toBe('a'.repeat(64))
+    expect(appVersion?.manifest_checksum).toBe(body.manifest_checksum)
 
     // Idempotent retry
     const retry = await fetchTestRequest(getEndpointUrl('/private/set_manifest'), {

@@ -5,7 +5,7 @@ import { Hono } from 'hono/tiny'
 import { BRES, parseBody, quickError, simpleError } from '../utils/hono.ts'
 import { middlewareKey } from '../utils/hono_middleware.ts'
 import { cloudlog } from '../utils/logging.ts'
-import { MAX_FILE_HASH_LENGTH, MAX_FILE_NAME_LENGTH, MAX_MANIFEST_ENTRIES, MAX_S3_PATH_LENGTH } from '../utils/manifest_limits.ts'
+import { MAX_FILE_HASH_LENGTH, MAX_FILE_NAME_LENGTH, MAX_MANIFEST_ENTRIES, MAX_S3_PATH_LENGTH, validManifestChecksum } from '../utils/manifest_limits.ts'
 import { persistVersionManifestEntries } from '../utils/manifest_persist.ts'
 import { getManifestReceiptBucket, verifyManifestSizeReceiptFacts } from '../utils/manifest_size_receipt.ts'
 import { checkPermission } from '../utils/rbac.ts'
@@ -104,8 +104,7 @@ app.post('/', middlewareKey(), billingGate, async (c) => {
     })
   }
 
-  if (body.manifest_checksum !== undefined && (typeof body.manifest_checksum !== 'string'
-    || body.manifest_checksum.length > 2048 || !/^(?:[a-f0-9]{64}|[A-Za-z0-9+/]{128,}={0,2})$/.test(body.manifest_checksum)))
+  if (body.manifest_checksum !== undefined && !validManifestChecksum(body.manifest_checksum))
     return quickError(400, 'error_manifest_checksum_invalid', 'Invalid manifest checksum')
 
   const receiptMode = body.manifest.some(entry => entry.file_size_receipt != null)
