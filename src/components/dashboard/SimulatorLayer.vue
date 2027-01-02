@@ -69,7 +69,7 @@ function activate(event: MouseEvent) {
     <div
       class="flex shrink-0 items-center bg-slate-950/85 text-white shadow-lg"
       :class="[
-        simulatorVisible && simulatorCompact ? 'justify-center' : 'simulator-handle fixed z-[101] -translate-y-1/2 flex-col rounded-full border border-white/15',
+        simulatorVisible && simulatorCompact ? 'justify-center' : 'simulator-handle fixed z-40 -translate-y-1/2 flex-col rounded-full border border-white/15',
         left ? 'left-[calc(var(--safe-area-left)+0.5rem)]' : 'right-[calc(var(--safe-area-right)+0.5rem)]',
       ]"
       :style="{ '--handle-y': `${height}vh` }"
