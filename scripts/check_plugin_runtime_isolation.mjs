@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
 const runtimeRoot = resolve(root, 'backend/functions/_backend/plugin_runtime')
-const pluginEntries = ['index.ts', 'near.ts', 'nearAnswer.ts'].map(file => resolve(root, 'cloudflare_workers/plugin', file))
+const pluginEntry = resolve(root, 'cloudflare_workers/plugin/index.ts')
 const backendRoot = resolve(root, 'backend/functions/_backend')
 
 const errors = []
@@ -64,15 +64,13 @@ for (const file of runtimeFiles) {
   }
 }
 
-for (const pluginEntry of pluginEntries) {
-  for (const spec of collectImports(pluginEntry)) {
-    scannedImports++
-    const resolved = resolveImport(pluginEntry, spec)
-    if (!resolved)
-      continue
-    if (resolved.startsWith(`${backendRoot}/`) && !resolved.startsWith(`${runtimeRoot}/`)) {
-      errors.push(`${relative(root, pluginEntry)} imports ${relative(root, resolved)} (must use plugin_runtime only)`)
-    }
+for (const spec of collectImports(pluginEntry)) {
+  scannedImports++
+  const resolved = resolveImport(pluginEntry, spec)
+  if (!resolved)
+    continue
+  if (resolved.startsWith(`${backendRoot}/`) && !resolved.startsWith(`${runtimeRoot}/`)) {
+    errors.push(`cloudflare_workers/plugin/index.ts imports ${relative(root, resolved)} (must use plugin_runtime only)`)
   }
 }
 

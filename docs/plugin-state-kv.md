@@ -101,9 +101,6 @@ namespace took about 35,000 KV writes, 33,000 deletes and 11,000 reads a day,
 and the pointer bucket about 41,000 Class A and 480,000 Class B operations a
 day.
 
-The optional [near worker](plugin-near-worker.md) reads the same documents in the
-data center each device reaches, under the same tags and lifetime.
-
 ## Snippet edge answers per cohort
 
 KV answers teach the snippet too, so the canary skips the Worker like the

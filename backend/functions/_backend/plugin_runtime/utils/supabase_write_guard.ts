@@ -34,14 +34,6 @@ export function shouldSkipSupabaseStatsFallback(c: Context): boolean {
   return getBooleanContextFlag(c, 'skipSupabaseStatsFallback')
 }
 
-/**
- * This run only builds the response: the EU plugin worker handles the same
- * request and records its stats, device and notifications (cloudflare_workers/plugin/near.ts).
- */
-export function isAnswerOnly(c: Context): boolean {
-  return getBooleanContextFlag(c, 'answerOnly')
-}
-
 export function shouldSkipSupabaseNotificationWrites(c: Context): boolean {
   return getBooleanContextFlag(c, 'skipSupabaseNotificationWrites')
 }
