@@ -572,7 +572,7 @@ describe('snippet serving policy from its edge entries', () => {
   it.each([
     ['on-prem', { error: 'on_premise_app' }, 'app-onprem-v2:'],
     ['plan-upgrade', { error: 'need_plan_upgrade' }, 'app-plan-v2:'],
-  ])('lets a policy publication evict a cached %s answer at the policy edge key', async (_, answer, ownTag) => {
+  ])('lets an app tag purge evict a cached %s answer at the policy edge key', async (_, answer, ownTag) => {
     for (const epoch of [null, 'staging-test-epoch']) {
       rollout.epoch = epoch
       const cache = memoryCache()
@@ -581,7 +581,7 @@ describe('snippet serving policy from its edge entries', () => {
       expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'CDG'))).status).toBe(429)
       const tags = (cache.store.get(edgeKey)?.headers.get('Cache-Tag') ?? '').split(',')
       expect(tags).toContain(ownTag + appId)
-      expect(tags.includes(updatesAppCacheTag(appId))).toBe(epoch !== null)
+      expect(tags).toContain(updatesAppCacheTag(appId))
     }
   })
 

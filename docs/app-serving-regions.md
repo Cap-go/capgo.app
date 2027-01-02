@@ -276,7 +276,7 @@ subrequest, and no receipt is signed per request.
   removes. Before activation, the purge gate (rollout step 2) must show that
   an app-tag purge actually evicts entries on every deployed host and zone.
   Restricted apps never get learned answers (as before), so the policy entry
-  overwrites nothing. In enforcing builds, cached on-prem and plan-upgrade
+  overwrites nothing. Cached on-prem and plan-upgrade
   answers at the same key also carry the app's main tag, so a publication
   evicts them before a deselected region could be served one. A worker 503 carrying `X-Serving-Policy: unavailable` is
   returned as is. Until a data

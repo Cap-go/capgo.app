@@ -560,7 +560,9 @@ function cacheTagFor(tag, appId, responseHeaders) {
     : tag
   // On-prem / plan answers sit at the policy's edge key and are served before
   // any region check: a policy publication (app main tag) must evict them too.
-  return (typeof __CAPGO_SNIPPET_SERVING_EPOCH__ !== 'undefined' ? __CAPGO_SNIPPET_SERVING_EPOCH__ : servingRegionReaderEpoch) ? `${tags},${updatesAppCacheTag(appId)}` : tags
+  // The same tag's re-purges (+3s to +180s) evict a stale answer stored after
+  // a plan change, which the one-shot on-prem / plan purge misses.
+  return `${tags},${updatesAppCacheTag(appId)}`
 }
 
 async function setEdgeRateLimitCache(budget, edgeKey, config, { appId, endpoint, method, responseBody, status, responseHeaders }) {
