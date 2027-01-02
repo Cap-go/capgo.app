@@ -580,10 +580,6 @@ export class CloudflareAnalyticsHttpError extends Error {
   }
 }
 
-export function analyticsEngineErrorPreview(error: CloudflareAnalyticsHttpError): string {
-  return error.message.replace(/^runQueryToCFA HTTP \d+: /, '').slice(0, 200)
-}
-
 export function serializeCloudflareAnalyticsCause(cause: unknown): Record<string, unknown> | undefined {
   if (cause === undefined)
     return undefined

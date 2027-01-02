@@ -1343,12 +1343,7 @@ describe('runQueryToCFA rate-limit retries', () => {
     const error = await readDevices(ctx, { app_id: 'com.example.app', deviceIds: ['device-1'], limit: 1 }, false).catch(err => err)
     expect(error?.status).toBe(429)
     expect(error?.cause?.error).toBe('cannot_load_devices')
-    expect(error?.cause?.moreInfo).toEqual(expect.objectContaining({
-      app_id: 'com.example.app',
-      retryAfterSeconds: 30,
-      upstreamStatus: 429,
-      upstreamErrorName: 'CloudflareAnalyticsHttpError',
-    }))
+    expect(error?.cause?.moreInfo).toEqual({ app_id: 'com.example.app', retryAfterSeconds: 30 })
   })
 
   it('falls back to retryAfterSeconds=1 on 429 when Analytics Engine 429 omits Retry-After', async () => {
@@ -1372,41 +1367,13 @@ describe('runQueryToCFA rate-limit retries', () => {
     const error = await caught
     expect(error?.status).toBe(429)
     expect(error?.cause?.error).toBe('cannot_load_devices')
-    expect(error?.cause?.moreInfo).toEqual(expect.objectContaining({
-      app_id: 'com.example.app',
-      retryAfterSeconds: 1,
-      upstreamStatus: 429,
-    }))
+    expect(error?.cause?.moreInfo).toEqual({ app_id: 'com.example.app', retryAfterSeconds: 1 })
     expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 
-  it('maps Analytics Engine 400 failures to invalid_devices_query', async () => {
+  it.each([400, 403, 422])('keeps Analytics Engine %i failures on the 503 path without exposing upstream details', async (status) => {
     pgMocks.runtimeKey = 'workerd'
-    const fetchMock = vi.fn(async () => new Response('bad query syntax', { status: 400 }))
-    vi.stubGlobal('fetch', fetchMock)
-
-    const ctx = {
-      ...createContextMock(),
-      env: {
-        ...createContextMock().env,
-        DEVICE_INFO: {},
-      },
-    } as unknown as Context
-
-    const error = await readDevices(ctx, { app_id: 'com.example.app', deviceIds: ['device-1'], limit: 1 }, false).catch(err => err)
-    expect(error?.status).toBe(400)
-    expect(error?.cause?.error).toBe('invalid_devices_query')
-    expect(error?.cause?.moreInfo).toEqual(expect.objectContaining({
-      app_id: 'com.example.app',
-      upstreamStatus: 400,
-      upstreamError: 'bad query syntax',
-    }))
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-  })
-
-  it.each([401, 403])('keeps Analytics Engine %i credential failures on the 503 server error path', async (status) => {
-    pgMocks.runtimeKey = 'workerd'
-    const fetchMock = vi.fn(async () => new Response('invalid token', { status }))
+    const fetchMock = vi.fn(async () => new Response('upstream failure', { status }))
     vi.stubGlobal('fetch', fetchMock)
 
     const ctx = {
@@ -1420,7 +1387,9 @@ describe('runQueryToCFA rate-limit retries', () => {
     const error = await readDevices(ctx, { app_id: 'com.example.app', deviceIds: ['device-1'], limit: 1 }, false).catch(err => err)
     expect(error?.status).toBe(503)
     expect(error?.cause?.error).toBe('cannot_load_devices')
-    expect(error?.cause?.moreInfo).toEqual(expect.objectContaining({ app_id: 'com.example.app', upstreamStatus: status }))
+    expect(error?.cause?.moreInfo).toEqual({ app_id: 'com.example.app' })
+    expect(error?.cause?.originalCause).toMatchObject({ status })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('does not expose raw Postgres fallback error messages in device responses', async () => {
