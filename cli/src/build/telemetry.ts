@@ -20,6 +20,10 @@ export interface TrackBuilderUploadInput {
   phase: BuilderUploadPhase
   durationSeconds?: number
   error?: unknown
+  /** How the archive was sent; `tus_fallback` after a failed parallel upload. */
+  method?: 'parallel' | 'tus' | 'tus_fallback'
+  /** Why the parallel upload was not used or gave up (a short code). */
+  fallbackReason?: string
 }
 
 interface MaybeTusResponse {
@@ -63,6 +67,11 @@ export async function trackBuilderUpload(input: TrackBuilderUploadInput): Promis
 
   if (typeof input.durationSeconds === 'number' && Number.isFinite(input.durationSeconds))
     tags.upload_duration_seconds = String(Math.round(input.durationSeconds))
+
+  if (input.method)
+    tags.upload_method = input.method
+  if (input.fallbackReason)
+    tags.upload_fallback_reason = input.fallbackReason
 
   if (input.phase === 'failed' && input.error !== undefined)
     tags.failure_category = mapBuilderUploadError(input.error)
