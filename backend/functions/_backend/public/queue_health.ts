@@ -172,11 +172,16 @@ export function buildQueueIntervalMap(
 export function resolveNeverReadStaleSeconds(
   expectedIntervalSeconds: number | null,
   thresholds: Pick<QueueHealthThresholds, 'default_never_read_stale_seconds' | 'min_never_read_stale_seconds' | 'never_read_interval_multiplier'>,
+  queueName?: string,
 ): number {
   if (expectedIntervalSeconds == null || expectedIntervalSeconds <= 0)
     return thresholds.default_never_read_stale_seconds
 
+  // At four jobs per ten seconds, a 500-job deploy batch takes ~21 minutes.
+  // Allow the standard hour (1,440 slots) for overlapping weekly sends and retries.
+  const drainSeconds = queueName === 'cron_email' ? thresholds.default_never_read_stale_seconds : 0
   return Math.max(
+    drainSeconds,
     expectedIntervalSeconds * thresholds.never_read_interval_multiplier,
     thresholds.min_never_read_stale_seconds,
   )
@@ -459,7 +464,7 @@ export async function fetchAllQueueMetrics(
     if (!isSafeQueueName(queue.queue_name))
       throw new Error(`Invalid queue name: ${queue.queue_name}`)
     const expectedIntervalSeconds = intervalMap.get(queue.queue_name) ?? null
-    const neverReadStaleSeconds = resolveNeverReadStaleSeconds(expectedIntervalSeconds, thresholds)
+    const neverReadStaleSeconds = resolveNeverReadStaleSeconds(expectedIntervalSeconds, thresholds, queue.queue_name)
     return {
       ...queue,
       expectedIntervalSeconds,
@@ -551,7 +556,7 @@ export async function fetchQueueMetrics(
   if (!isSafeQueueName(queueName))
     throw new Error(`Invalid queue name: ${queueName}`)
 
-  const neverReadStaleSeconds = resolveNeverReadStaleSeconds(expectedIntervalSeconds, thresholds)
+  const neverReadStaleSeconds = resolveNeverReadStaleSeconds(expectedIntervalSeconds, thresholds, queueName)
 
   const existence = await checkPgmqTablesExist.run(client, {
     queueTable: `pgmq.q_${queueName}`,
