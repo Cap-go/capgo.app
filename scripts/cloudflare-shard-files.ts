@@ -23,25 +23,28 @@ const EXCLUDED_FILES = new Set([
 
 // Heavy files measured from CI run logs (seconds); unlisted files default to 2s.
 const WEIGHT_SECONDS: Record<string, number> = {
-  'tests/apikeys.test.ts': 22,
-  'tests/sso.test.ts': 22,
-  'tests/bundle-upload-session.test.ts': 13,
+  'tests/sso.test.ts': 24,
+  'tests/bundle-upload-session.test.ts': 14,
+  'tests/apikeys.test.ts': 11,
   'tests/apikey-role-permission-escalation.test.ts': 9,
   'tests/organization-api.test.ts': 8,
-  'tests/webhooks.test.ts': 8,
-  'tests/preview-version-ownership.test.ts': 6,
-  'tests/build-credentials.test.ts': 6,
-  'tests/mcp-remote.test.ts': 6,
-  'tests/app-transfer-acl-writes.test.ts': 5,
-  'tests/set-manifest.test.ts': 5,
-  'tests/ota-key-vault.test.ts': 5,
+  'tests/app-transfer-acl-writes.test.ts': 8,
+  'tests/webhooks.test.ts': 6,
+  'tests/mcp-remote.test.ts': 5,
+  'tests/channel.test.ts': 5,
+  'tests/tus-upload.test.ts': 4,
+  'tests/set-manifest.test.ts': 4,
+  'tests/private-error-cases.test.ts': 4,
+  'tests/preview-version-ownership.test.ts': 4,
+  'tests/build-credentials.test.ts': 4,
+  'tests/apikeys-expiration.test.ts': 4,
 }
 
 export function assignFilesToShards(files: string[], total: number): string[][] {
   const shards = Array.from({ length: total }, () => ({ seconds: 0, files: [] as string[] }))
   // Shard 1 also runs the published CLI contract and the CLI integration tests.
   if (total > 1)
-    shards[0].seconds = 10
+    shards[0].seconds = 40
   const ordered = [...files].sort((a, b) => {
     const delta = (WEIGHT_SECONDS[b] ?? 2) - (WEIGHT_SECONDS[a] ?? 2)
     return delta !== 0 ? delta : a.localeCompare(b)

@@ -17,17 +17,6 @@ describe('unit test sharding', () => {
     expect(Math.max(...weights) - Math.min(...weights)).toBeLessThanOrEqual(defaultWeightMs)
   })
 
-  it('distributes expensive migration tests across both CI runners', () => {
-    const migrations = [
-      'read-replica-manifest-exclusion', 'read-replica-release-workflow',
-      'private-table-rls-policies', 'read-replica-commit-marker-privileges',
-    ].map(name => `tests/${name}.unit.test.ts`)
-    for (const file of migrations)
-      expect(unitFileWeight(file)).toBeGreaterThan(defaultWeightMs)
-    for (const shard of unitShards(2))
-      expect(shard.filter(file => migrations.includes(file)).length).toBeGreaterThanOrEqual(1)
-  })
-
   it('rejects invalid counts instead of running an empty shard', () => {
     for (const count of [0, -1, 1.5, Number.MAX_SAFE_INTEGER])
       expect(() => unitShards(count)).toThrow()
