@@ -8,9 +8,6 @@ import { dismissSimulatorViewer, simulatorViewer, simulatorVisible } from '~/ser
 // The dashboard viewer can outlive the session list or launch from a saved build without it.
 export function useSimulatorViewerStatus() {
   const visibility = useDocumentVisibility()
-  // Session creation writes to the primary. A replica can initially return
-  // not_found or the reservation made before the device started.
-  const allowMissingUntil = Date.now() + 60_000
   let pending: AbortController | undefined
 
   async function check() {
@@ -34,9 +31,11 @@ export function useSimulatorViewerStatus() {
         dismissSimulatorViewer(viewer.id)
         return
       }
+      // Session creation writes to the primary. A replica can initially return
+      // not_found or the reservation made before the device started.
       const missing = status === 400 || status === 404
       const state = data?.data?.status
-      if (state === 'stopped' || state === 'errored' || (missing && Date.now() >= allowMissingUntil))
+      if (state === 'stopped' || state === 'errored' || (missing && Date.now() >= viewer.allowMissingUntil))
         forgetSimulator(viewer.appId, viewer.id)
     }
     catch {

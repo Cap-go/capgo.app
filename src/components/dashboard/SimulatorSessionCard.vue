@@ -5,7 +5,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Spinner from '~/components/Spinner.vue'
 import IconPlay from '~/icons/play.svg?component'
-import { openNativeSimulator } from '~/services/simulatorViewer'
+import { openNativeSimulator, simulatorViewer } from '~/services/simulatorViewer'
 import { getConsoleApiHost, useConsole } from '../../services/console'
 import { applySimulatorList, forgetSimulator, noteSimulatorStartError, rememberSimulator, runningSimulators, sessionRemainsAfterLookup, simulatorConfigured, simulatorEpoch } from '../../services/simulatorSessions'
 import SimulatorSessionTable from './SimulatorSessionTable.vue'
@@ -136,7 +136,9 @@ function armDeadline(read: SessionRead, delay: number) {
 // Sessions this tab started that the list does not include: ask for each one.
 async function refreshSessions(read: SessionRead, listed: boolean) {
   const { appId, current, get } = read
-  const known = runningSimulators(appId).filter(session => !listed || !recent.value.some(item => item.id === session.id))
+  // The viewer already polls its own session and tolerates replica lag after launch.
+  const known = runningSimulators(appId).filter(session =>
+    session.id !== simulatorViewer.value?.id && (!listed || !recent.value.some(item => item.id === session.id)))
   if (!known.length)
     return
   // The list may have used its entire grace period. Give details their own.
@@ -150,7 +152,8 @@ async function refreshSessions(read: SessionRead, listed: boolean) {
       const payload = await response.json() as { data?: { status?: string } }
       return { httpStatus: response.status, sessionStatus: payload.data?.status }
     })
-    if (!remains && current())
+    // The viewer may have opened while this request was pending.
+    if (!remains && current() && session.id !== simulatorViewer.value?.id)
       forgetSimulator(appId, session.id)
   }))
 }

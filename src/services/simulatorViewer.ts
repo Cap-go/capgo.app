@@ -5,6 +5,7 @@ interface Viewer {
   appId: string
   id: string
   url: string
+  allowMissingUntil: number
 }
 
 export const simulatorViewer = shallowRef<Viewer>()
@@ -35,7 +36,10 @@ export function openNativeSimulator(appId: string, id: string, url: string) {
   catch {
     return false
   }
-  simulatorViewer.value = { appId, id, url }
+  // Keep the replica grace deadline across dashboard remounts and repeated opens.
+  const current = simulatorViewer.value
+  const allowMissingUntil = current?.id === id ? current.allowMissingUntil : Date.now() + 60_000
+  simulatorViewer.value = { appId, id, url, allowMissingUntil }
   expanded.value = true
   return true
 }

@@ -1,9 +1,13 @@
 // @vitest-environment happy-dom
+import { Capacitor } from '@capacitor/core'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h } from 'vue'
+import SimulatorLayer from '../src/components/dashboard/SimulatorLayer.vue'
 import SimulatorSessionCard from '../src/components/dashboard/SimulatorSessionCard.vue'
 import { clearSimulatorSessions, rememberSimulator, runningSimulators, simulatorConfigured } from '../src/services/simulatorSessions'
+import { openNativeSimulator, simulatorVisible } from '../src/services/simulatorViewer'
 
+vi.mock('~/services/consoleApiHost', () => ({ getConsoleApiHost: () => 'https://api.example.test' }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('~/icons/play.svg?component', () => ({ default: { name: 'IconPlay', setup: () => () => null } }))
 vi.mock('~/services/date', () => ({ formatLocalDateTime: (value: string | null) => value ?? '' }))
@@ -47,6 +51,34 @@ describe('simulator card refresh', () => {
     simulatorConfigured.value = null
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  it('lets the mounted viewer reconcile a new session omitted by the replica', async () => {
+    vi.useFakeTimers()
+    const native = vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+    const url = 'https://ios-emulator.capgo.app/s/fresh/'
+    const detail = vi.fn()
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ data: { status: 'starting' } }))
+      .mockResolvedValueOnce(Response.json({ data: { status: 'stopped' } }))
+    vi.stubGlobal('fetch', vi.fn(async (path: string) => path.includes(gone) ? detail() : Response.json({ data: [] })))
+    rememberSimulator(appId, { id: gone, url })
+    openNativeSimulator(appId, gone, url)
+    const app = createApp({ render: () => [h(SimulatorSessionCard, { appId }), h(SimulatorLayer, { url })] })
+    app.mount(document.createElement('div'))
+    try {
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(detail).toHaveBeenCalledTimes(2)
+      expect(simulatorVisible.value).toBe(true)
+      expect(runningSimulators(appId)).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(simulatorVisible.value).toBe(false)
+      expect(runningSimulators(appId)).toHaveLength(0)
+    }
+    finally {
+      app.unmount()
+      native.mockRestore()
+    }
   })
 
   it('removes a missing or stopped session and keeps one whose lookup fails', async () => {
