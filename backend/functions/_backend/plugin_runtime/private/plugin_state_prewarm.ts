@@ -7,7 +7,7 @@ import type { PluginStatePrewarmResult } from '../utils/pluginStatePrewarm.ts'
 import { Hono } from 'hono/tiny'
 import { timingSafeEqual } from 'hono/utils/buffer'
 import { BRES, quickError } from '../utils/hono.ts'
-import { applyPushedPluginStateApp, executionColo, mapWithConcurrency, prewarmOperations, prewarmPluginStateApp } from '../utils/pluginStatePrewarm.ts'
+import { applyPushedPluginStateApp, mapWithConcurrency, prewarmOperations, prewarmPluginStateApp } from '../utils/pluginStatePrewarm.ts'
 import { PREWARM_CALL_BUDGET_MS, PREWARM_CLEANUP_RESERVE_MS, PREWARM_MAX_APPS } from '../utils/pluginStatePrewarmLimits.ts'
 import { parsePushedPluginStatePayload, PayloadTooLargeError, readPrewarmRequestBody, UnsupportedEncodingError } from '../utils/pluginStatePushPrewarm.ts'
 import { getEnv, isValidAppId } from '../utils/utils.ts'
@@ -47,8 +47,6 @@ app.post('/', async (c) => {
     runItem: (item: T, budgetEndsAt: number, ops: ReturnType<typeof prewarmOperations>) => Promise<PluginStatePrewarmResult>,
   ) {
     const budgetEndsAt = Date.now() + PREWARM_CALL_BUDGET_MS
-    // Where this call runs, which is the cache it warms (read alongside the prewarm).
-    const ranIn = executionColo()
     // One operation budget for the whole call: every app and retry draws from it.
     const ops = prewarmOperations()
     const results = await mapWithConcurrency(items, PREWARM_CONCURRENCY, async (item): Promise<PluginStatePrewarmResult> => {
@@ -57,9 +55,7 @@ app.post('/', async (c) => {
         return { app_id: appIdOf(item), revision: null, cached: 0, skipped: 'budget' }
       return runItem(item, budgetEndsAt, ops)
     })
-    // colo: where the call entered Cloudflare. ran_in: where it ran. The caller
-    // compares them when Cloudflare sends no cf-placement on the response.
-    return c.json({ ...BRES, colo: c.req.raw.cf?.colo ?? null, ran_in: await ranIn, results })
+    return c.json({ ...BRES, results })
   }
 
   if (record.push !== undefined) {
