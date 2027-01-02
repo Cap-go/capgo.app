@@ -2,7 +2,7 @@ import { useDocumentVisibility, useIntervalFn } from '@vueuse/core'
 import { onBeforeUnmount, watch } from 'vue'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { forgetSimulator, sessionRemainsAfterLookup } from '~/services/simulatorSessions'
-import { simulatorViewer, simulatorVisible } from '~/services/simulatorViewer'
+import { dismissSimulatorViewer, simulatorViewer, simulatorVisible } from '~/services/simulatorViewer'
 
 // The dashboard viewer can outlive the session list or launch from a saved build without it.
 export function useSimulatorViewerStatus() {
@@ -27,6 +27,9 @@ export function useSimulatorViewerStatus() {
           headers: { authorization: `Bearer ${token}` },
           signal: controller.signal,
         })
+        // Billing can block detail reads while the session is still running and stoppable.
+        if (response.status === 402 && !controller.signal.aborted && simulatorViewer.value === viewer)
+          dismissSimulatorViewer(viewer.id)
         if (!response.ok)
           return { httpStatus: response.status }
         const payload = await response.json() as { data?: { status?: string } }

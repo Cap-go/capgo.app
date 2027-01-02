@@ -85,12 +85,16 @@ describe('simulator viewer', () => {
     expect(simulatorViewer.value).toBeUndefined()
   })
 
-  it.each(['timer', 'reopen'])('removes expired sessions without the session card on %s', async (trigger) => {
+  it.each([
+    { trigger: 'timer', status: 200, tracked: false },
+    { trigger: 'reopen', status: 200, tracked: false },
+    { trigger: 'reopen', status: 402, tracked: true },
+  ])('dismisses the viewer on $trigger with HTTP $status and preserves stoppable sessions', async ({ trigger, status, tracked }) => {
     vi.useFakeTimers()
     getSession.mockResolvedValue({ data: { session: { access_token: 'fixture' } } })
     const lookup = vi.fn()
       .mockRejectedValueOnce(new TypeError('offline'))
-      .mockResolvedValueOnce(Response.json({ data: { status: 'stopped' } }))
+      .mockResolvedValueOnce(Response.json(status === 402 ? { error: 'payment_required' } : { data: { status: 'stopped' } }, { status }))
     vi.stubGlobal('fetch', lookup)
     rememberSimulator('app', { id: 'expired', url })
     openNativeSimulator('app', 'expired', url)
@@ -110,7 +114,7 @@ describe('simulator viewer', () => {
         toggleSimulatorViewer()
       await vi.advanceTimersByTimeAsync(trigger === 'timer' ? 30_000 : 0)
       expect(simulatorViewer.value).toBeUndefined()
-      expect(runningSimulators('app')).toHaveLength(0)
+      expect(runningSimulators('app')).toEqual(tracked ? [{ id: 'expired', url }] : [])
     }
     finally {
       app.unmount()
