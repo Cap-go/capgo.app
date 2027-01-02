@@ -382,7 +382,7 @@
     "jose": "^6.3.1",
     "knip": "^6.56.2",
     "libpg-query": "18.3.0",
-    "liquidjs": "10.31.1",
+    "liquidjs": "10.31.2",
     "miniflare": "^5.20261210.1",
     "oxlint": "^1.98.0",
     "oxlint-plugin-vize": "0.915.0",
