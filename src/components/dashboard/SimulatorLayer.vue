@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { createReusableTemplate } from '@vueuse/core'
-import { ref } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BillingModal from '~/components/billing/BillingModal.vue'
 import Spinner from '~/components/Spinner.vue'
@@ -9,17 +9,28 @@ import IconResize from '~/icons/arrow-up-right.svg?component'
 import IconMinus from '~/icons/minus.svg?component'
 import IconPhone from '~/icons/smartphone.svg?component'
 import IconClose from '~/icons/x.svg?component'
-import { dismissSimulatorViewer, simulatorCompact, simulatorVisible, toggleSimulatorViewer } from '~/services/simulatorViewer'
+import { dismissSimulatorViewer, simulatorCompact, simulatorViewer, simulatorVisible, toggleSimulatorViewer } from '~/services/simulatorViewer'
 
 defineProps<{ url: string }>()
 useSimulatorViewerStatus()
 const { t } = useI18n()
 const [DefineHandle, SimulatorHandle] = createReusableTemplate()
+const launcher = ref<HTMLElement>()
 const loading = ref(true)
 const left = ref(false)
 const height = ref(65)
 let pointer: { id: number, x: number, y: number } | undefined
 let moved = false
+
+watch(simulatorVisible, async (visible) => {
+  if (visible)
+    return
+  // Let the modal restore a valid opener first. Browsers can drop focus when
+  // the launcher or compact panel becomes display:none.
+  await nextTick()
+  if (!simulatorVisible.value && simulatorViewer.value && (!document.activeElement || document.activeElement === document.body || document.activeElement.closest('#simulator-layer')))
+    launcher.value?.querySelector('button')?.focus({ preventScroll: true })
+})
 
 function start(event: PointerEvent) {
   if (!event.isPrimary || event.button !== 0)
@@ -90,7 +101,7 @@ function activate(event: MouseEvent) {
       </button>
     </div>
   </DefineHandle>
-  <div v-show="!simulatorVisible">
+  <div v-show="!simulatorVisible" ref="launcher">
     <SimulatorHandle />
   </div>
   <BillingModal :open="simulatorVisible" :floating="simulatorCompact" :title="t('simulator')" fullscreen @close="toggleSimulatorViewer">

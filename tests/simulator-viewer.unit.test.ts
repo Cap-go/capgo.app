@@ -73,6 +73,17 @@ describe('simulator viewer', () => {
       expect(document.activeElement).toBe(toggle)
       toggle.click()
       await nextTick()
+      dialog.querySelector<HTMLButtonElement>('[aria-label="simulator-shrink"]')!.click()
+      await nextTick()
+      toggle.blur()
+      const hide = dialog.querySelector<HTMLButtonElement>('[aria-label="simulator-hide"]')!
+      hide.focus()
+      hide.click()
+      await nextTick()
+      await nextTick()
+      expect(document.activeElement).toBe(toggle)
+      toggle.click()
+      await nextTick()
       dialog.querySelector<HTMLButtonElement>('[aria-label="simulator-dismiss"]')!.click()
       expect(simulatorViewer.value).toBeUndefined()
     }
