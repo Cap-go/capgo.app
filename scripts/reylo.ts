@@ -5,7 +5,7 @@ import type { Node } from 'typescript'
 import { buildSync } from 'esbuild'
 import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { mapWithConcurrency } from '../backend/functions/_backend/utils/concurrency.ts'
@@ -810,6 +810,8 @@ function verifiedChecks(key: string | undefined) {
       if (!key)
         return
       mkdirSync(dirname(path), { recursive: true })
+      for (const file of readdirSync(dirname(path)).filter(file => file.startsWith('verified-')))
+        rmSync(join(dirname(path), file), { force: true })
       writeFileSync(path, JSON.stringify([...current]))
     },
   }

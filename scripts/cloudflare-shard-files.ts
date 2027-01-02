@@ -30,6 +30,7 @@ const WEIGHT_SECONDS: Record<string, number> = {
   'tests/organization-api.test.ts': 8,
   'tests/app-transfer-acl-writes.test.ts': 8,
   'tests/webhooks.test.ts': 6,
+  'tests/agent-identity.test.ts': 6,
   'tests/mcp-remote.test.ts': 5,
   'tests/channel.test.ts': 5,
   'tests/tus-upload.test.ts': 4,

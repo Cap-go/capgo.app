@@ -188,6 +188,7 @@ jobs:
               - 'sql/**'
               - 'scripts/local-db.ts'
               - 'scripts/reylo*.ts'
+              - '.github/scripts/reylo-cache-key.sh'
               - 'scripts/test-local-db-sql.sh'
               - 'tests/local-db-sql-tests.txt'
               - 'tests/local-db-sql-serial-tests.txt'
@@ -577,19 +578,22 @@ jobs:
         run: bun run db:provision
       - name: Provision again (must be a no-op)
         run: bun run db:provision
+      - id: reylo
+        name: Compute Reylo cache key
+        run: bash .github/scripts/reylo-cache-key.sh
       - name: Cache Reylo query analyses
         # Reylo keys cache entries by statement, engine and live schema fingerprint, so a restored
         # cache re-analyzes changed queries against the live database checked upfront in scripts/reylo.ts.
         uses: actions/cache@v5
         with:
           path: reylo/.cache
-          key: reylo-v2-${{ hashFiles('backend/**', '!backend/functions/**', '!backend/tests/**', '!backend/templates/**', '.reylo.yaml', 'package.json', 'bun.lock', 'patches/**', 'scripts/local-db.ts', 'scripts/reylo*.ts') }}-${{ hashFiles('backend/functions/**', 'cloudflare_workers/**') }}
+          key: ${{ steps.reylo.outputs.key }}
           restore-keys: |
-            reylo-v2-${{ hashFiles('backend/**', '!backend/functions/**', '!backend/tests/**', '!backend/templates/**', '.reylo.yaml', 'package.json', 'bun.lock', 'patches/**', 'scripts/local-db.ts', 'scripts/reylo*.ts') }}-
+            reylo-v2-${{ steps.reylo.outputs.schema }}-
             reylo-v2-
       - name: Check raw PostgreSQL queries with Reylo
         env:
-          REYLO_VERIFIED_KEY: ${{ hashFiles('backend/**', '!backend/functions/**', '!backend/tests/**', '!backend/templates/**', '.reylo.yaml', 'package.json', 'bun.lock', 'patches/**', 'scripts/local-db.ts', 'scripts/reylo*.ts') }}
+          REYLO_VERIFIED_KEY: ${{ steps.reylo.outputs.schema }}
         run: bun run db:check-queries
       - name: Run pgTAP tests (backend/tests)
         run: bun run db:test
