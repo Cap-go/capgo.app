@@ -9,6 +9,7 @@ import { useEdgeSwipeBack } from '~/composables/useEdgeSwipeBack'
 import { isNativeChromeEnabled, useNativeChrome } from '~/composables/useNativeChrome'
 import { useRealtimeCLIFeed } from '~/composables/useRealtimeCLIFeed'
 import { useConsole } from '~/services/console'
+import { simulatorViewer, simulatorVisible } from '~/services/simulatorViewer'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
@@ -17,6 +18,7 @@ import Navbar from '../components/Navbar.vue'
 import Sidebar from '../components/Sidebar.vue'
 
 // Overlays and prompts that wait on their own data load after the page instead of blocking it.
+const SimulatorLayer = defineAsyncComponent(() => import('~/components/dashboard/SimulatorLayer.vue'))
 const AssistantChat = defineAsyncComponent(() => import('~/components/assistant/AssistantChat.vue'))
 const OnboardingExploreBanner = defineAsyncComponent(() => import('~/components/dashboard/OnboardingExploreBanner.vue'))
 const OnboardingExploreReminder = defineAsyncComponent(() => import('~/components/dashboard/OnboardingExploreReminder.vue'))
@@ -151,12 +153,13 @@ useEdgeSwipeBack(contentShell, {
     class="native-chrome-shell flex flex-col h-full overflow-hidden bg-slate-100 dark:bg-slate-900"
   >
     <Navbar
+      :inert="simulatorVisible"
       native-shell
       :show-mobile-menu="false"
       :show-back-button="showBack"
       @back="goBack"
     />
-    <div ref="contentShell" class="native-chrome-content flex flex-col flex-1 min-h-0 overflow-hidden bg-slate-100 dark:bg-slate-900">
+    <div ref="contentShell" :inert="simulatorVisible" class="native-chrome-content flex flex-col flex-1 min-h-0 overflow-hidden bg-slate-100 dark:bg-slate-900">
       <PastDueBanner />
       <OnboardingExploreBanner v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
       <OnboardingExploreReminder v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
@@ -164,6 +167,7 @@ useEdgeSwipeBack(contentShell, {
         <RouterView class="native-route-scroll h-full overflow-y-auto grow" />
       </main>
     </div>
+    <SimulatorLayer v-if="simulatorViewer" :key="simulatorViewer.id" :url="simulatorViewer.url" />
     <LogAsDialogField />
     <TrialCardPrompt />
     <LegacyChannelSelfModal />

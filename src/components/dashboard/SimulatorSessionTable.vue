@@ -8,6 +8,7 @@ import IconOpen from '~/icons/external-link.svg?component'
 import IconStop from '~/icons/stop-circle.svg?component'
 import { formatLocalDateTime } from '~/services/date'
 import { formatSimulatorDuration } from '~/services/simulatorSessions'
+import { openSimulator } from '~/services/simulatorViewer'
 
 // One simulator session as the table shows it: `running` is true while this
 // console still treats it as live (Open and Stop apply only then).
@@ -109,7 +110,7 @@ const columns = ref<TableColumn<SimulatorRow>[]>([
         title: t('simulator-open'),
         testId: 'simulator-open',
         visible: row => row.running && !!row.url,
-        onClick: row => window.open(row.url ?? '', '_blank', 'noopener,noreferrer'),
+        onClick: row => openSimulator(row.id, row.url),
       },
       {
         icon: IconStop,

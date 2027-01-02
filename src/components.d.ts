@@ -183,6 +183,7 @@ declare module 'vue' {
     SecurityAdvisorySeverityBadge: typeof import('./components/security/SecurityAdvisorySeverityBadge.vue')['default']
     SecurityUpdatesFeedPanel: typeof import('./components/security/SecurityUpdatesFeedPanel.vue')['default']
     Sidebar: typeof import('./components/Sidebar.vue')['default']
+    SimulatorLayer: typeof import('./components/dashboard/SimulatorLayer.vue')['default']
     SimulatorSessionCard: typeof import('./components/dashboard/SimulatorSessionCard.vue')['default']
     SimulatorSessionTable: typeof import('./components/dashboard/SimulatorSessionTable.vue')['default']
     Spinner: typeof import('./components/Spinner.vue')['default']

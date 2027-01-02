@@ -7,6 +7,7 @@ import Spinner from '~/components/Spinner.vue'
 import IconPlay from '~/icons/play.svg?component'
 import { getConsoleApiHost, useConsole } from '../../services/console'
 import { applySimulatorList, forgetSimulator, noteSimulatorStartError, rememberSimulator, runningSimulators, sessionRemainsAfterLookup, simulatorConfigured, simulatorEpoch } from '../../services/simulatorSessions'
+import { openNativeSimulator } from '~/services/simulatorViewer'
 import SimulatorSessionTable from './SimulatorSessionTable.vue'
 
 const props = defineProps<{ appId: string }>()
@@ -276,8 +277,11 @@ async function start(platform: 'ios' | 'android') {
     const id = payload?.data?.id
     if (id)
       rememberSimulator(appId, { id, url: payload.data?.url || '' }, epoch)
-    if (!unmounted && appId === props.appId)
+    if (!unmounted && appId === props.appId) {
+      if (id && payload?.data?.url)
+        openNativeSimulator(id, payload.data.url)
       refresh(true)
+    }
   }
   catch (cause) {
     if (!unmounted && appId === props.appId && epoch === simulatorEpoch())

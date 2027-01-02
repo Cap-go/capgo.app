@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, defineComponent, nextTick, reactive, ref } from 'vue'
 
 const mocks = vi.hoisted(() => ({
+  android: false,
   isMobileViewport: false,
   isDark: false,
   route: { path: '/apps' },
@@ -31,8 +32,8 @@ const darkRef = ref(false)
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
-    isNativePlatform: () => false,
-    getPlatform: () => 'web',
+    isNativePlatform: () => mocks.android,
+    getPlatform: () => mocks.android ? 'android' : 'web',
   },
 }))
 
@@ -67,7 +68,10 @@ vi.mock('@capgo/capacitor-navigation-bar', () => ({
 
 vi.mock('@capacitor/app', () => ({
   App: {
-    addListener: vi.fn(async () => ({ remove: vi.fn() })),
+    addListener: vi.fn(async (name: string, handler: () => void) => {
+      mocks.listeners.set(name, handler)
+      return { remove: vi.fn() }
+    }),
     minimizeApp: vi.fn(),
   },
 }))
@@ -312,4 +316,35 @@ describe('useNativeChrome web tabbar integration', () => {
     expect(mocks.configure).not.toHaveBeenCalled()
     expect(mocks.setTabbar).not.toHaveBeenCalled()
   })
+})
+
+it('hides the native tabs while viewing and handles Android back before dashboard navigation', async () => {
+  vi.resetModules()
+  mocks.android = true
+  const { useNativeChrome } = await import(/* @vite-ignore */ nativeChromeModule) as NativeChromeApi
+  const { openNativeSimulator, simulatorVisible, dismissSimulatorViewer } = await import('../src/services/simulatorViewer')
+  const app = createApp(defineComponent({
+    setup() {
+      useNativeChrome({ navbar: false })
+      return () => null
+    },
+  }))
+  try {
+    app.mount(document.createElement('div'))
+    await vi.waitFor(() => expect(mocks.listeners.has('backButton')).toBe(true))
+    await flushPromises()
+    openNativeSimulator('a', 'https://viewer.example.com/s/a/')
+    await nextTick()
+    expect(mocks.setTabbar).toHaveBeenLastCalledWith({ hidden: true })
+    mocks.listeners.get('backButton')?.({})
+    await nextTick()
+    expect(simulatorVisible.value).toBe(false)
+    expect(mocks.setTabbar).toHaveBeenLastCalledWith(expect.objectContaining({ tabs: expect.any(Array) }))
+  }
+  finally {
+    dismissSimulatorViewer()
+    app.unmount()
+    mocks.android = false
+    vi.resetModules()
+  }
 })
