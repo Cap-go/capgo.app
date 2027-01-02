@@ -13,7 +13,6 @@ const {
   checkPermissionsBatch,
   checkPermissionsWithStatus,
   invalidatePermissionCache,
-  MAX_CONCURRENT_FALLBACK_SINGLE_RPCS,
   MAX_CONCURRENT_PERMISSION_RPCS,
   MAX_PERMISSION_CHECKS_PER_RPC,
   userHasPermission,
@@ -39,6 +38,14 @@ function grantBatch(isAllowed: (entry: BatchEntry) => boolean) {
       error: null,
     }
   })
+}
+
+// Denies one permission and leaves every other entry unresolved.
+function denyOneInBatch(permission: string) {
+  mocks.rpc.mockImplementation(async (_name: string, args: { p_checks: BatchEntry[] }) => ({
+    data: args.p_checks.map((entry, idx) => ({ idx, key: entry.key, allowed: entry.permission_key === permission ? false : null })),
+    error: null,
+  }))
 }
 
 function batchCalls() {
@@ -218,8 +225,6 @@ describe('console permission batching', () => {
             error: null,
           }
         }
-        if (name === 'rbac_check_permission')
-          throw new Error('network drop')
         throw new Error(`unexpected rpc ${name}`)
       })
 
@@ -317,8 +322,6 @@ describe('console permission batching', () => {
             error: null,
           }
         }
-        if (name === 'rbac_check_permission')
-          return { data: null, error: { message: 'stale single failed' } }
         throw new Error(`unexpected rpc ${name}`)
       })
 
@@ -353,117 +356,49 @@ describe('console permission batching', () => {
     }
   })
 
-  it('falls back to single checks when the batch RPC fails, without caching errors', async () => {
-    mocks.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
-      if (name === 'rbac_check_permissions')
-        return { data: null, error: { message: 'not allowed' } }
-      if (name === 'rbac_check_permission')
-        return args.p_app_id === 'b' ? { data: null, error: { message: 'boom' } } : { data: true, error: null }
-      throw new Error(`unexpected rpc ${name}`)
-    })
-
-    expect(await checkPermissionsBatch([
-      { permissions: 'app.read', scope: { appId: 'a' } },
-      { permissions: 'app.read', scope: { appId: 'b' } },
-    ])).toEqual([true, false])
-    expect(mocks.rpc).toHaveBeenCalledWith('rbac_check_permission', {
-      p_permission_key: 'app.read',
-      p_org_id: undefined,
-      p_app_id: 'a',
-      p_channel_id: undefined,
-    })
-
-    mocks.rpc.mockClear()
-    await checkPermissionsBatch([
-      { permissions: 'app.read', scope: { appId: 'a' } },
-      { permissions: 'app.read', scope: { appId: 'b' } },
-    ])
-    // The successful result is cached; the errored one is retried.
-    expect(batchCalls()).toHaveLength(1)
-    expect(batchCalls()[0][1].p_checks).toHaveLength(1)
-    expect(batchCalls()[0][1].p_checks[0]).toMatchObject({ app_id: 'b' })
-    await expect(checkPermissions('app.read', { appId: 'b' }, { throwOnError: true })).rejects.toThrow('Permission lookup failed')
-  })
-
-  it('distinguishes confirmed denial from transient failure in checkPermissionsWithStatus', async () => {
+  it('denies every check without single-check retries when the batch RPC fails, and does not cache errors', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
-      // Both batch and single RPC fail -> 'error', and transient errors are not cached.
-      mocks.rpc.mockImplementation(async (name: string) => {
-        if (name === 'rbac_check_permissions' || name === 'rbac_check_permission')
-          return { data: null, error: { message: 'boom' } }
-        throw new Error(`unexpected rpc ${name}`)
-      })
-      expect(await checkPermissionsWithStatus(['org.update_user_roles', 'org.manage_apikeys'], { orgId: 'org-1' })).toBe('error')
+      mocks.rpc.mockImplementation(async (name: string) => name === 'rbac_check_permissions'
+        ? { data: null, error: { message: 'boom' } }
+        : { data: true, error: null })
+      const requests = [
+        { permissions: 'app.read' as const, scope: { appId: 'a' } },
+        { permissions: 'app.read' as const, scope: { appId: 'b' } },
+      ]
 
-      // Partial failure + confirmed denial in 'all' mode -> 'denied'.
-      mocks.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
-        if (name === 'rbac_check_permissions')
-          return { data: null, error: { message: 'batch down' } }
-        if (name === 'rbac_check_permission')
-          return args.p_permission_key === 'org.manage_apikeys' ? { data: false, error: null } : { data: null, error: { message: 'boom' } }
-        throw new Error(`unexpected rpc ${name}`)
-      })
-      expect(await checkPermissionsWithStatus(['org.update_user_roles', 'org.manage_apikeys'], { orgId: 'org-1' })).toBe('denied')
+      expect(await checkPermissionsBatch(requests)).toEqual([false, false])
+      expect(await userHasPermission('org.read', 'member-1', { orgId: 'org-1' })).toBe(false)
+      await expect(checkPermissions('app.read', { appId: 'b' }, { throwOnError: true })).rejects.toThrow('Permission lookup failed')
+      expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(Array.from({ length: 3 }, () => 'rbac_check_permissions'))
 
-      // Any mode: allowed dominates error, otherwise error dominates denial.
-      invalidatePermissionCache()
-      mocks.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
-        if (name === 'rbac_check_permissions')
-          return { data: null, error: { message: 'batch down' } }
-        if (name === 'rbac_check_permission')
-          return args.p_permission_key === 'app.read' ? { data: false, error: null } : { data: null, error: { message: 'boom' } }
-        throw new Error(`unexpected rpc ${name}`)
-      })
-      expect(await checkPermissionsWithStatus(['app.read', 'app.delete'], { appId: 'a' }, { mode: 'any' })).toBe('error')
-
-      // Recovery on retry -> 'allowed'.
       grantBatch(() => true)
-      expect(await checkPermissionsWithStatus(['org.update_user_roles', 'org.manage_apikeys'], { orgId: 'org-1' })).toBe('allowed')
+      expect(await checkPermissionsBatch(requests)).toEqual([true, true])
     }
     finally {
       errorSpy.mockRestore()
     }
   })
 
-  it('bounds single-check fallback concurrency across concurrent failed chunks', async () => {
+  it('distinguishes confirmed denial from transient failure in checkPermissionsWithStatus', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
-      let inFlightSingles = 0
-      let maxInFlightSingles = 0
+      // A failed batch RPC -> 'error', and transient errors are not cached.
+      mocks.rpc.mockResolvedValue({ data: null, error: { message: 'boom' } })
+      expect(await checkPermissionsWithStatus(['org.update_user_roles', 'org.manage_apikeys'], { orgId: 'org-1' })).toBe('error')
 
-      mocks.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
-        if (name === 'rbac_check_permissions')
-          return { data: null, error: { message: 'batch rpc down' } }
-        if (name === 'rbac_check_permission') {
-          inFlightSingles += 1
-          maxInFlightSingles = Math.max(maxInFlightSingles, inFlightSingles)
-          await new Promise(resolve => setTimeout(resolve, 2))
-          inFlightSingles -= 1
-          const channelId = Number(args.p_channel_id ?? 0)
-          return { data: channelId % 2 === 0, error: null }
-        }
-        throw new Error(`unexpected rpc ${name}`)
-      })
+      // Partial failure + confirmed denial in 'all' mode -> 'denied'.
+      denyOneInBatch('org.manage_apikeys')
+      expect(await checkPermissionsWithStatus(['org.update_user_roles', 'org.manage_apikeys'], { orgId: 'org-1' })).toBe('denied')
 
-      // 3 chunks (420 checks) + an overlapping flush all fail batch RPC concurrently.
-      const total = MAX_PERMISSION_CHECKS_PER_RPC * 2 + 20
-      const batchPromise = checkPermissionsBatch(Array.from({ length: total }, (_, channelId) => ({
-        permissions: 'channel.read' as const,
-        scope: { channelId },
-      })))
-      await new Promise(resolve => setTimeout(resolve, 1))
-      const overlappingPromise = checkPermissionsBatch(Array.from({ length: 30 }, (_, idx) => ({
-        permissions: 'channel.read' as const,
-        scope: { channelId: total + idx },
-      })))
-      const [results, overlappingResults] = await Promise.all([batchPromise, overlappingPromise])
+      // Any mode: allowed dominates error, otherwise error dominates denial.
+      invalidatePermissionCache()
+      denyOneInBatch('app.read')
+      expect(await checkPermissionsWithStatus(['app.read', 'app.delete'], { appId: 'a' }, { mode: 'any' })).toBe('error')
 
-      expect(batchCalls()).toHaveLength(4)
-      expect(maxInFlightSingles).toBe(MAX_CONCURRENT_FALLBACK_SINGLE_RPCS)
-      expect(results).toHaveLength(total)
-      expect(results.every((allowed, idx) => allowed === (idx % 2 === 0))).toBe(true)
-      expect(overlappingResults.every((allowed, idx) => allowed === ((total + idx) % 2 === 0))).toBe(true)
+      // Recovery on retry -> 'allowed'.
+      grantBatch(() => true)
+      expect(await checkPermissionsWithStatus(['org.update_user_roles', 'org.manage_apikeys'], { orgId: 'org-1' })).toBe('allowed')
     }
     finally {
       errorSpy.mockRestore()

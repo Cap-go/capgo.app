@@ -7,6 +7,9 @@ import { CONSOLE_RPCS, CONSOLE_TABLES } from '../backend/functions/_backend/util
 
 const root = join(import.meta.dirname, '..')
 
+// RPCs the current console no longer calls but older console bundles still do.
+const LEGACY_CONSOLE_RPCS = new Set(['rbac_check_permission_direct'])
+
 function walk(dir: string, out: string[]) {
   for (const entry of readdirSync(dir)) {
     const path = join(dir, entry)
@@ -53,9 +56,13 @@ describe('console query allowlist', () => {
     expect([...used.buckets]).toEqual(['images'])
   })
 
+  it('keeps RPCs that older console bundles call', () => {
+    expect([...LEGACY_CONSOLE_RPCS].filter(rpc => !CONSOLE_RPCS.has(rpc))).toEqual([])
+  })
+
   it('does not allow more than the console uses', () => {
     const unusedTables = [...CONSOLE_TABLES].filter(table => !used.tables.has(table)).sort()
-    const unusedRpcs = [...CONSOLE_RPCS].filter(rpc => !used.rpcs.has(rpc)).sort()
+    const unusedRpcs = [...CONSOLE_RPCS].filter(rpc => !used.rpcs.has(rpc) && !LEGACY_CONSOLE_RPCS.has(rpc)).sort()
     expect({ unusedTables, unusedRpcs }).toEqual({ unusedTables: [], unusedRpcs: [] })
   })
 })

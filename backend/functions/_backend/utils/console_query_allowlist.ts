@@ -66,6 +66,7 @@ export const CONSOLE_RPCS = new Set([
   'is_platform_admin',
   'mark_onboarding_feature_started',
   'rbac_check_permission',
+  // Still called by console bundles released before rbac_check_permissions.
   'rbac_check_permission_direct',
   'rbac_check_permissions',
   'record_app_cicd_setup',

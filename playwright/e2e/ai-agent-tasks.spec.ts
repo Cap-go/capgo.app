@@ -15,9 +15,8 @@ function isAgentChannelCount(response: Response) {
 
 // Whether a console permission response (batched or single) evaluated `permission`.
 function checksPermission(response: Response, permission: string) {
-  const args = consoleQueryFromResponse(response)?.args[0] as { p_permission_key?: string, p_checks?: Array<{ permission_key?: string }> } | undefined
-  return args?.p_permission_key === permission
-    || (args?.p_checks ?? []).some(check => check.permission_key === permission)
+  const args = consoleQueryFromResponse(response)?.args[0] as { p_checks?: Array<{ permission_key?: string }> } | undefined
+  return (args?.p_checks ?? []).some(check => check.permission_key === permission)
 }
 
 // Copying waits for the API key first, so poll until the prompt lands.
@@ -139,13 +138,6 @@ test.describe('AI agent alternatives to manual actions', () => {
         const key = checks[row.idx]?.permission_key
         return key && deniedPermissions.has(key) ? { ...row, allowed: false } : row
       })
-    })
-    // Single-check fallback path (used only if the batch RPC fails).
-    await routeConsoleQuery(page, 'rbac_check_permission', (route, query) => {
-      const key = (query.args[0] as { p_permission_key?: string } | undefined)?.p_permission_key
-      return key && deniedPermissions.has(key)
-        ? route.fulfill(consoleQueryJson(false))
-        : route.fallback()
     })
     await routeConsoleQuery(page, 'apikeys', (route, query) => consoleQueryMethod(query) === 'GET'
       ? route.fulfill(consoleQueryJson([]))

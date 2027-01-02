@@ -19,7 +19,6 @@
  *   const canPromote = await checkPermissions('channel.promote_bundle', { channelId: 123 })
  */
 
-import type { Database } from '~/types/database.types'
 import { ref } from 'vue'
 import { useConsole } from '~/services/console'
 import { useMainStore } from '~/stores/main'
@@ -106,14 +105,6 @@ export const MAX_PERMISSION_CHECKS_PER_RPC = 200
 export const MAX_CONCURRENT_PERMISSION_RPCS = 6
 
 /**
- * Maximum number of fallback single-check RPCs kept in flight across all
- * failing batch chunks. Prevents multi-chunk fallback bursts (6 * 200 = 1,200)
- * while remaining fast enough that single-chunk fallback is not throttled down
- * to the batch-RPC cap.
- */
-export const MAX_CONCURRENT_FALLBACK_SINGLE_RPCS = 50
-
-/**
  * How long a resolved permission stays cached. Org switches, role changes and
  * sign-out clear the cache explicitly (invalidatePermissionCache); the TTL only
  * bounds staleness for changes made outside this tab.
@@ -143,28 +134,6 @@ export const permissionCacheVersion = ref(0)
 let cacheOwnerId: string | null = null
 let pendingChecks = new Map<string, PendingCheck>()
 let flushScheduled = false
-let activeFallbackSingleRpcs = 0
-const fallbackSingleRpcWaiters: Array<() => void> = []
-
-async function withFallbackSingleRpcSlot<T>(task: () => Promise<T>): Promise<T> {
-  if (activeFallbackSingleRpcs >= MAX_CONCURRENT_FALLBACK_SINGLE_RPCS) {
-    // Wait until a finishing task hands its slot directly to us (count stays reserved).
-    await new Promise<void>(resolve => fallbackSingleRpcWaiters.push(resolve))
-  }
-  else {
-    activeFallbackSingleRpcs += 1
-  }
-  try {
-    return await task()
-  }
-  finally {
-    const next = fallbackSingleRpcWaiters.shift()
-    if (next)
-      next()
-    else
-      activeFallbackSingleRpcs -= 1
-  }
-}
 
 function atomicCheckKey(check: AtomicCheck) {
   return [
@@ -192,41 +161,6 @@ function syncCacheOwner(ownerId: string) {
   }
 }
 
-/**
- * Single-check fallback, used only when the batch RPC fails (for example while
- * the console is deployed ahead of the API that serves rbac_check_permissions).
- */
-async function runSinglePermissionCheck({ permission, scope, userId }: AtomicCheck): Promise<boolean | null> {
-  const capgo = useConsole()
-  try {
-    const { data, error } = userId
-      // p_app_id / p_channel_id are nullable in SQL for org-scoped checks, but the
-      // generated types mark them required; pass null explicitly for an org-only check.
-      ? await capgo.rpc('rbac_check_permission_direct', {
-          p_permission_key: permission,
-          p_user_id: userId,
-          p_org_id: scope.orgId,
-          p_app_id: scope.appId ?? null,
-          p_channel_id: scope.channelId ?? null,
-        } as unknown as Database['public']['Functions']['rbac_check_permission_direct']['Args'])
-      : await capgo.rpc('rbac_check_permission', {
-          p_permission_key: permission,
-          p_org_id: scope.orgId ?? undefined,
-          p_app_id: scope.appId ?? undefined,
-          p_channel_id: scope.channelId ?? undefined,
-        })
-    if (error) {
-      console.error('[checkPermissions] single RPC error:', error)
-      return null
-    }
-    return typeof data === 'boolean' ? data : null
-  }
-  catch (err) {
-    console.error('[checkPermissions] single RPC exception:', err)
-    return null
-  }
-}
-
 /** Resolves one entry per check: true / false, or null when the check errored. */
 async function runPermissionChecks(checks: PendingCheck[]): Promise<Array<boolean | null>> {
   const capgo = useConsole()
@@ -250,8 +184,8 @@ async function runPermissionChecks(checks: PendingCheck[]): Promise<Array<boolea
     return checks.map((_check, idx) => allowedByIdx.get(idx) ?? null)
   }
   catch (err) {
-    console.error('[checkPermissions] batch RPC error, falling back to single checks:', err)
-    return Promise.all(checks.map(({ check }) => withFallbackSingleRpcSlot(() => runSinglePermissionCheck(check))))
+    console.error('[checkPermissions] batch RPC error:', err)
+    return checks.map(() => null)
   }
 }
 
