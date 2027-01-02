@@ -11,6 +11,20 @@
     "automergeType": "branch",
     "platformAutomerge": true
   },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "GoTrue references that no built-in manager reads.",
+      "managerFilePatterns": [
+        "cloudflare_workers/gotrue/cloudflare.config.ts",
+        "backend/local-db.compose.yml"
+      ],
+      "matchStrings": [
+        "(?<depName>supabase/gotrue):(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
   "packageRules": [
     {
       "matchUpdateTypes": [
@@ -61,13 +75,18 @@
       "enabled": false
     },
     {
-      "description": "GoTrue is upgraded by .github/workflows/upgrade_gotrue.yml, which validates upstream releases, keeps cloudflare.config.ts and both compose files in sync, and gates auto-merge on full CI and migration checks.",
+      "description": "GoTrue: bump every pinned reference in one PR. Only .github/workflows/merge_gotrue_update.yml merges the renovate/gotrue branch, once CI passes.",
       "matchPackageNames": [
-        "supabase/gotrue",
-        "docker.io/supabase/gotrue",
-        "public.ecr.aws/supabase/gotrue"
+        "supabase/gotrue"
       ],
-      "enabled": false
+      "groupName": "gotrue",
+      "schedule": [
+        "at any time"
+      ],
+      "prPriority": 10,
+      "allowedVersions": "/^v\\d+\\.\\d+\\.\\d+$/",
+      "rebaseWhen": "conflicted",
+      "automerge": false
     }
   ]
 }

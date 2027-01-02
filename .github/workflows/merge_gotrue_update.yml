@@ -1,0 +1,82 @@
+name: Merge GoTrue update
+
+# The main branch ruleset requires an approval and no status checks, so Renovate cannot merge
+# its GoTrue update by itself. This merges it once CI passes. Major updates use another branch.
+
+on:
+  workflow_run:
+    workflows:
+      - Run tests
+      - Self-host end-to-end
+      - Self-host images
+      - DeepSec
+    branches:
+      - renovate/gotrue
+    types:
+      - completed
+  # Re-checks the open update after a hold is lifted or another workflow is re-run.
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: merge-gotrue-update
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    name: Merge after CI
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Merge a same-major GoTrue update
+        env:
+          # GITHUB_TOKEN merges would not start the release workflow.
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          skip() { echo "Not merging: $1"; exit 0; }
+
+          find_pr() {
+            gh pr list -R "$REPO" --base main --head renovate/gotrue \
+              --json number,author,headRefOid,isDraft,isCrossRepository,labels,reviewDecision \
+              | jq -r '.[] | select(.author.login == "app/renovate" and (.isDraft or .isCrossRepository | not)
+                and (.labels | length) == 0 and .reviewDecision != "CHANGES_REQUESTED") | "\(.number) \(.headRefOid)"'
+          }
+          found=$(find_pr)
+          [ -n "$found" ] || skip "no mergeable Renovate PR"
+          read -r pr sha <<<"$found"
+
+          # Latest run of each workflow for this PR and commit. DeepSec runs on
+          # pull_request_target; a startup_failure there means it scanned nothing.
+          gh api "repos/$REPO/actions/runs?head_sha=$sha&per_page=100" | jq -e --argjson pr "$pr" '
+            [.workflow_runs
+              | map(select((.event | IN("pull_request", "pull_request_target"))
+                and any(.pull_requests[]; .number == $pr and .base.ref == "main")))
+              | group_by(.path)[] | max_by(.id) | {key: (.path | ltrimstr(".github/workflows/")), value: .conclusion}] | from_entries
+            | all(.["tests.yml", "selfhost_e2e.yml", "selfhost_images.yml"]; . == "success")
+            and (.["deepsec.yml"] | IN("success", "skipped", "startup_failure"))
+            and all(.[]; IN("failure", "timed_out") | not)
+          ' >/dev/null || skip "CI has not passed yet"
+
+          gh api "repos/$REPO/compare/main...$sha" --jq '.files' | jq -e '
+            def line($sign): [.patch | split("\n")[] | select(startswith($sign)) | .[1:]] | if length == 1 then .[0] else error("diff") end;
+            def version: capture("supabase/gotrue:v(?<v>[0-9]+\\.[0-9]+\\.[0-9]+)") | .v | split(".") | map(tonumber);
+            def shape: sub("gotrue:v[0-9.]+"; "gotrue:");
+            (map(.filename) | sort) == ["backend/local-db.compose.yml", "cloudflare_workers/gotrue/cloudflare.config.ts", "selfhost/compose.yml"]
+            and (map({old: line("-"), new: line("+")})
+              | all(.[]; (.old | shape) == (.new | shape))
+              and ([.[] | [(.old | version), (.new | version)]] | unique
+                | length == 1 and (.[0] | .[0][0] == .[1][0] and .[1] > .[0])))
+          ' >/dev/null || skip "not one same-major GoTrue upgrade of all three files"
+
+          [ "$(find_pr)" = "$found" ] || skip "the PR changed during the checks"
+
+          gh api -X PUT "repos/$REPO/pulls/$pr/merge" -f merge_method=squash -f sha="$sha" >/dev/null
+          echo "Merged #$pr"
