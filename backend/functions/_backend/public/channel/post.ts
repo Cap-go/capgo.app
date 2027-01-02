@@ -537,7 +537,12 @@ async function upsertChannel(
     || !!body.promoteToStable
     || !!body.advanceRollout
     || (disablesRollout && existingRolloutVersion != null)
-  if (changesRolloutTarget) {
+  // On an existing channel, the rollout share and switch decide which devices get the rollout bundle.
+  // Sending them counts as a change even when the value is the same, like version and rolloutVersion:
+  // the channel lookup can be up to 60s old, so comparing with it could miss a real change.
+  const changesRolloutDelivery = existingChannelId !== null
+    && (rolloutPercentageBps != null || body.rolloutEnabled != null)
+  if (changesRolloutTarget || changesRolloutDelivery) {
     if (existingChannelId === null) {
       throw simpleError('cannot_find_channel', 'Cannot find channel', { app_id: body.app_id, channel: body.channel })
     }
