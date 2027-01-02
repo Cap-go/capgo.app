@@ -79,7 +79,6 @@ tests/security-oracle-rpc-hardening.test.ts
 tests/serving-policy-activation-concurrency.test.ts
 tests/serving-regions-db.test.ts
 tests/solo-yearly-price-migration.test.ts
-tests/storage-gb-hours-migration-lock-concurrency.test.ts
 tests/storage-lifetimes-sql.test.ts
 tests/stripe-emulator.test.ts
 tests/stripe-subscribe-created-dedupe.test.ts

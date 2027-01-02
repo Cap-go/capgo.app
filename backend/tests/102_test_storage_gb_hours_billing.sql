@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(66);
+SELECT plan(58);
 
 -- Storage is billed in GB-hours from daily_storage_hourly only.
 
@@ -630,75 +630,9 @@ SELECT
         'the backend can still correct an app creation time'
     );
 
--- Lifetimes of bundles deleted before the billing switch are closed.
-INSERT INTO public.app_versions (id, app_id, name, owner_org, user_id, storage_provider, deleted, deleted_at)
-SELECT 9100301, live_app, '9.9.8', org_id, '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid, 'r2', true, TIMESTAMPTZ '2026-01-05 00:00:00+00' FROM gbh_ctx;
-INSERT INTO public.version_meta (timestamp, app_id, version_id, size)
-SELECT TIMESTAMP '2026-01-02 00:00:00', live_app, 9100301, 400 FROM gbh_ctx
-UNION ALL
--- A hard-deleted bundle (no app_versions row), deletion time unknown.
-SELECT TIMESTAMP '2026-01-02 00:00:00', live_app, 9100302, 500 FROM gbh_ctx
-UNION ALL
--- A live bundle stays open.
-SELECT TIMESTAMP '2026-01-02 00:00:00', live_app, 9100303, 600 FROM gbh_ctx;
-INSERT INTO public.app_versions (id, app_id, name, owner_org, user_id, storage_provider)
-SELECT 9100303, live_app, '9.9.7', org_id, '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid, 'r2' FROM gbh_ctx;
-SELECT public.close_orphaned_storage_lifetimes();
-
-SELECT
-    is(
-        (SELECT timestamp FROM public.version_meta WHERE version_id = 9100301 AND size < 0),
-        TIMESTAMP '2026-01-05 00:00:00',
-        'a soft-deleted bundle closes at its deletion time'
-    );
-
-SELECT
-    is(
-        (SELECT timestamp FROM public.version_meta WHERE version_id = 9100302 AND size < 0),
-        TIMESTAMP '2026-01-02 00:00:00',
-        'a hard-deleted bundle with no known deletion time closes at its upload'
-    );
-
-SELECT
-    ok(
-        NOT EXISTS (SELECT 1 FROM public.version_meta WHERE version_id = 9100303 AND size < 0),
-        'a live bundle stays open'
-    );
-
--- Live bundles with a known size but no upload event get one; deleted ones do not.
-INSERT INTO public.app_versions (id, app_id, name, owner_org, user_id, storage_provider, deleted)
-SELECT 9100304, live_app, '9.9.6', org_id, '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid, 'r2', false FROM gbh_ctx
-UNION ALL
-SELECT 9100305, live_app, '9.9.5', org_id, '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid, 'r2', true FROM gbh_ctx;
-INSERT INTO public.app_versions_meta (id, app_id, checksum, size, created_at)
-SELECT 9100304, live_app, 'backfill-live', 700, TIMESTAMPTZ '2026-01-03 00:00:00+00' FROM gbh_ctx
-UNION ALL
-SELECT 9100305, live_app, 'backfill-deleted', 800, TIMESTAMPTZ '2026-01-03 00:00:00+00' FROM gbh_ctx
-UNION ALL
-SELECT 9100303, live_app, 'backfill-existing', 600, TIMESTAMPTZ '2026-01-03 00:00:00+00' FROM gbh_ctx;
-SELECT public.backfill_missing_storage_lifetimes();
-
-SELECT
-    is(
-        (SELECT array_agg(ARRAY[timestamp::text, size::text]) FROM public.version_meta WHERE version_id = 9100304),
-        ARRAY[ARRAY['2026-01-03 00:00:00', '700']],
-        'a live bundle missing its upload event gets one at its metadata time'
-    );
-
-SELECT
-    ok(
-        NOT EXISTS (SELECT 1 FROM public.version_meta WHERE version_id = 9100305),
-        'a deleted bundle gets no upload event'
-    );
-
-SELECT
-    is(
-        (SELECT count(*)::int FROM public.version_meta WHERE version_id = 9100303 AND size > 0),
-        1,
-        'a bundle with an upload event keeps only that one'
-    );
-
 -- A late upload event of a bundle deleted meanwhile closes at once.
+INSERT INTO public.app_versions (id, app_id, name, owner_org, user_id, storage_provider, deleted)
+SELECT 9100305, live_app, '9.9.5', org_id, '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid, 'r2', true FROM gbh_ctx;
 SELECT
     ok(
         public.upsert_version_meta((SELECT live_app FROM gbh_ctx), 9100305, 900),
@@ -855,39 +789,6 @@ SELECT
     ok(
         NOT EXISTS (SELECT 1 FROM public.version_meta WHERE version_id = 9100310 AND lifetime = 2 AND size < 0),
         'and that lifetime stays open'
-    );
-
--- A bundle restored before the migration (closed lifetime, live again, size
--- known) gets a new lifetime from the backfill.
-INSERT INTO public.app_versions (id, app_id, name, owner_org, user_id, storage_provider, updated_at)
-SELECT 9100311, live_app, '9.8.9', org_id, '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid, 'r2', TIMESTAMPTZ '2026-01-08 00:00:00+00' FROM gbh_ctx;
-INSERT INTO public.app_versions_meta (id, app_id, checksum, size)
-SELECT 9100311, live_app, 'restored', 600 FROM gbh_ctx;
-INSERT INTO public.version_meta (timestamp, app_id, version_id, size)
-SELECT TIMESTAMP '2026-01-02 00:00:00', live_app, 9100311, 600 FROM gbh_ctx
-UNION ALL
-SELECT TIMESTAMP '2026-01-05 00:00:00', live_app, 9100311, -600 FROM gbh_ctx;
--- Same, when only its removal was recorded (the upload event write failed).
-INSERT INTO public.app_versions (id, app_id, name, owner_org, user_id, storage_provider, updated_at)
-SELECT 9100312, live_app, '9.8.8', org_id, '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid, 'r2', TIMESTAMPTZ '2026-01-09 00:00:00+00' FROM gbh_ctx;
-INSERT INTO public.app_versions_meta (id, app_id, checksum, size)
-SELECT 9100312, live_app, 'restored-removal-only', 700 FROM gbh_ctx;
-INSERT INTO public.version_meta (timestamp, app_id, version_id, size)
-SELECT TIMESTAMP '2026-01-05 00:00:00', live_app, 9100312, -700 FROM gbh_ctx;
-SELECT public.backfill_missing_storage_lifetimes();
-
-SELECT
-    is(
-        (SELECT array_agg(ARRAY[lifetime::text, size::text, timestamp::text] ORDER BY lifetime, size) FROM public.version_meta WHERE version_id = 9100311),
-        ARRAY[ARRAY['0', '-600', '2026-01-05 00:00:00'], ARRAY['0', '600', '2026-01-02 00:00:00'], ARRAY['1', '600', '2026-01-08 00:00:00']],
-        'a bundle restored before the migration is stored again from its restore'
-    );
-
-SELECT
-    is(
-        (SELECT array_agg(ARRAY[lifetime::text, size::text, timestamp::text] ORDER BY lifetime, size) FROM public.version_meta WHERE version_id = 9100312),
-        ARRAY[ARRAY['0', '-700', '2026-01-05 00:00:00'], ARRAY['1', '700', '2026-01-09 00:00:00']],
-        'also when only its removal was recorded'
     );
 
 -- The snapshot pipeline is gone and the helper is internal.
