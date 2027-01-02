@@ -22,25 +22,44 @@ describe('simulator viewer', () => {
     openSimulator('test', url)
     expect(external).not.toHaveBeenCalled()
     const host = document.createElement('div')
+    host.id = 'app'
+    const opener = document.createElement('button')
+    document.body.append(opener, host)
+    opener.focus()
     const app = createApp(SimulatorLayer, { url })
     app.mount(host)
     try {
-      const frame = host.querySelector('iframe')
+      await nextTick()
+      const dialog = document.querySelector('dialog')!
+      expect(host.inert).toBe(true)
+      expect(dialog.contains(document.activeElement)).toBe(true)
+      const frame = dialog.querySelector('iframe')
       expect(frame?.src).toBe(url)
-      const toggle = host.querySelector('button')!
-      toggle.click()
+      expect(simulatorViewer.value?.url).toBe(url)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
       await nextTick()
       expect(simulatorVisible.value).toBe(false)
-      expect(host.querySelector('section')?.style.display).toBe('none')
+      expect(dialog.open).toBe(false)
+      expect(host.inert).toBe(false)
+      expect(document.activeElement).toBe(opener)
+      const toggle = host.querySelector('button')!
+      toggle.focus()
       toggle.click()
       await nextTick()
       expect(simulatorVisible.value).toBe(true)
-      expect(host.querySelector('iframe')).toBe(frame)
-      host.querySelector<HTMLButtonElement>('[aria-label="simulator-dismiss"]')!.click()
+      expect(dialog.querySelector('iframe')).toBe(frame)
+      dialog.querySelector<HTMLButtonElement>('[aria-label="simulator-hide"]')!.click()
+      await nextTick()
+      expect(document.activeElement).toBe(toggle)
+      toggle.click()
+      await nextTick()
+      dialog.querySelector<HTMLButtonElement>('[aria-label="simulator-dismiss"]')!.click()
       expect(simulatorViewer.value).toBeUndefined()
     }
     finally {
       app.unmount()
+      host.remove()
+      opener.remove()
     }
   })
 

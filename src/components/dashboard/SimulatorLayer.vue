@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { createReusableTemplate } from '@vueuse/core'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import BillingModal from '~/components/billing/BillingModal.vue'
 import Spinner from '~/components/Spinner.vue'
 import IconMinus from '~/icons/minus.svg?component'
 import IconPhone from '~/icons/smartphone.svg?component'
@@ -9,6 +11,7 @@ import { dismissSimulatorViewer, simulatorVisible, toggleSimulatorViewer } from 
 
 defineProps<{ url: string }>()
 const { t } = useI18n()
+const [DefineHandle, SimulatorHandle] = createReusableTemplate()
 const loading = ref(true)
 const left = ref(false)
 const height = ref(65)
@@ -41,52 +44,54 @@ function activate(event: MouseEvent) {
 </script>
 
 <template>
-  <!-- Keep the same browsing context and stream through hides and route changes. -->
-  <section
-    v-show="simulatorVisible"
-    id="simulator-layer"
-    class="fixed inset-0 z-[100] bg-black safe-areas pt-safe"
-    :aria-label="t('simulator')"
-  >
-    <Spinner v-if="loading" class="absolute top-1/2 left-1/2 -translate-1/2" />
-    <iframe
-      class="relative h-full w-full border-0"
-      :src="url"
-      :title="t('simulator')"
-      referrerpolicy="no-referrer"
-      sandbox="allow-scripts allow-same-origin allow-forms"
-      @load="loading = false"
-    />
-  </section>
-  <div
-    class="simulator-handle fixed z-[101] flex -translate-y-1/2 flex-col items-center gap-2"
-    :class="left ? 'left-[calc(var(--safe-area-left)+0.5rem)]' : 'right-[calc(var(--safe-area-right)+0.5rem)]'"
-    :style="{ '--handle-y': `${height}vh` }"
-  >
-    <button
-      type="button"
-      class="d-btn d-btn-circle size-12 touch-none select-none border-white/30 bg-slate-900/80 text-white shadow-lg"
-      :aria-label="simulatorVisible ? t('simulator-hide') : t('simulator-open')"
-      aria-controls="simulator-layer"
-      :aria-expanded="simulatorVisible"
-      @pointerdown="start"
-      @pointermove="drag"
-      @lostpointercapture="pointer = undefined"
-      @click="activate"
+  <DefineHandle>
+    <div
+      class="simulator-handle fixed z-[101] flex -translate-y-1/2 flex-col items-center gap-2"
+      :class="left ? 'left-[calc(var(--safe-area-left)+0.5rem)]' : 'right-[calc(var(--safe-area-right)+0.5rem)]'"
+      :style="{ '--handle-y': `${height}vh` }"
     >
-      <IconMinus v-if="simulatorVisible" class="size-6" />
-      <IconPhone v-else class="size-6" />
-    </button>
-    <button
-      v-if="simulatorVisible"
-      type="button"
-      class="d-btn d-btn-circle size-11 border-white/30 bg-slate-900/80 text-white shadow-lg"
-      :aria-label="t('simulator-dismiss')"
-      @click="dismissSimulatorViewer()"
-    >
-      <IconClose class="size-5" />
-    </button>
+      <button
+        type="button"
+        class="d-btn d-btn-circle size-12 touch-none select-none border-white/30 bg-slate-900/80 text-white shadow-lg"
+        :aria-label="simulatorVisible ? t('simulator-hide') : t('simulator-open')"
+        aria-controls="simulator-layer"
+        :aria-expanded="simulatorVisible"
+        @pointerdown="start"
+        @pointermove="drag"
+        @lostpointercapture="pointer = undefined"
+        @click="activate"
+      >
+        <IconMinus v-if="simulatorVisible" class="size-6" />
+        <IconPhone v-else class="size-6" />
+      </button>
+      <button
+        v-if="simulatorVisible"
+        type="button"
+        class="d-btn d-btn-circle size-11 border-white/30 bg-slate-900/80 text-white shadow-lg"
+        :aria-label="t('simulator-dismiss')"
+        @click="dismissSimulatorViewer()"
+      >
+        <IconClose class="size-5" />
+      </button>
+    </div>
+  </DefineHandle>
+  <div v-show="!simulatorVisible">
+    <SimulatorHandle />
   </div>
+  <BillingModal :open="simulatorVisible" :title="t('simulator')" fullscreen @close="toggleSimulatorViewer">
+    <div id="simulator-layer" class="h-full bg-black safe-areas pt-safe">
+      <Spinner v-if="loading" class="absolute top-1/2 left-1/2 -translate-1/2" />
+      <iframe
+        class="relative h-full w-full border-0"
+        :src="url"
+        :title="t('simulator')"
+        referrerpolicy="no-referrer"
+        sandbox="allow-scripts allow-same-origin allow-forms"
+        @load="loading = false"
+      />
+      <SimulatorHandle />
+    </div>
+  </BillingModal>
 </template>
 
 <style scoped>

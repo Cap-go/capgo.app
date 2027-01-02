@@ -9,7 +9,7 @@ import { useEdgeSwipeBack } from '~/composables/useEdgeSwipeBack'
 import { isNativeChromeEnabled, useNativeChrome } from '~/composables/useNativeChrome'
 import { useRealtimeCLIFeed } from '~/composables/useRealtimeCLIFeed'
 import { useConsole } from '~/services/console'
-import { simulatorViewer, simulatorVisible } from '~/services/simulatorViewer'
+import { simulatorViewer } from '~/services/simulatorViewer'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
@@ -153,13 +153,12 @@ useEdgeSwipeBack(contentShell, {
     class="native-chrome-shell flex flex-col h-full overflow-hidden bg-slate-100 dark:bg-slate-900"
   >
     <Navbar
-      :inert="simulatorVisible"
       native-shell
       :show-mobile-menu="false"
       :show-back-button="showBack"
       @back="goBack"
     />
-    <div ref="contentShell" :inert="simulatorVisible" class="native-chrome-content flex flex-col flex-1 min-h-0 overflow-hidden bg-slate-100 dark:bg-slate-900">
+    <div ref="contentShell" class="native-chrome-content flex flex-col flex-1 min-h-0 overflow-hidden bg-slate-100 dark:bg-slate-900">
       <PastDueBanner />
       <OnboardingExploreBanner v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
       <OnboardingExploreReminder v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
