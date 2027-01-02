@@ -204,7 +204,7 @@
         "jose": "^6.3.1",
         "knip": "^6.56.2",
         "libpg-query": "18.3.0",
-        "liquidjs": "10.31.1",
+        "liquidjs": "10.31.2",
         "miniflare": "^5.20261210.1",
         "oxlint": "^1.98.0",
         "oxlint-plugin-vize": "0.915.0",
@@ -235,7 +235,7 @@
     },
     "cli": {
       "name": "@capgo/cli",
-      "version": "8.132.7",
+      "version": "8.132.10",
       "bin": {
         "capgo": "dist/index.js",
       },
@@ -300,7 +300,7 @@
     },
     "packages/capacitor-notifications": {
       "name": "@capgo/capacitor-notifications",
-      "version": "9.2.4",
+      "version": "9.2.5",
       "devDependencies": {
         "@capacitor/android": "^9.1.1",
         "@capacitor/ios": "^9.1.1",
@@ -2312,7 +2312,7 @@
 
     "linkify-it": ["linkify-it@6.1.2", "", { "dependencies": { "uc.micro": "^3.0.0" } }, "sha512-cSnsAHdN6l53Dnq8OWZhivjOtShE/c39QDt891RYmA8KLN9Wt8szHE63V8Z7b2tTADnFnp5/i/Y07DHRzEUnTQ=="],
 
-    "liquidjs": ["liquidjs@10.31.1", "", { "dependencies": { "commander": "^10.0.0" }, "bin": { "liquid": "bin/liquid.js", "liquidjs": "bin/liquid.js" } }, "sha512-JALKucOUATIZIkG17NVL/bVwuzpuWP99JJpjUAwJuzJJJ32oOOV6+VXCDbamdkzWX432ajXnPo3aXl9fAS6Zwg=="],
+    "liquidjs": ["liquidjs@10.31.2", "", { "dependencies": { "commander": "^10.0.0" }, "bin": { "liquid": "bin/liquid.js", "liquidjs": "bin/liquid.js" } }, "sha512-lF2lYLO7N3VwYmaPiKnrsK05KRuBjOt+LnUC/Old5E6vLFXyMzTq2sNUQjfGa15r82wq7DtmmZgxMhBBsGrZnw=="],
 
     "local-pkg": ["local-pkg@1.2.1", "", { "dependencies": { "mlly": "^1.7.4", "pkg-types": "^2.3.0", "quansync": "^0.2.11" } }, "sha512-++gUqRDEvcnN6Zhqrr+y/CkVEHhlrR96vZn3nZZPYzMcBUyBtTKzB9NadClFIsIVSsu+3i9tfk/erqy9kAmt7Q=="],
 
