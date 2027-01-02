@@ -1,0 +1,71 @@
+name: Merge GoTrue update
+
+# The main branch ruleset requires an approval and no status checks, so Renovate cannot merge
+# its GoTrue update by itself. This merges it once CI passes. Major updates use another branch.
+
+on:
+  workflow_run:
+    workflows:
+      - Run tests
+      - Self-host end-to-end
+      - Self-host images
+    branches:
+      - renovate/gotrue
+    types:
+      - completed
+
+permissions: {}
+
+concurrency:
+  group: merge-gotrue-update
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    name: Merge after CI
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Merge a same-major GoTrue update
+        env:
+          # GITHUB_TOKEN merges would not start the release workflow.
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          skip() { echo "Not merging: $1"; exit 0; }
+
+          # Latest run of each pull request workflow for this commit.
+          runs=$(gh api "repos/$REPO/actions/runs?event=pull_request&head_sha=$SHA&per_page=100" \
+            --jq '[.workflow_runs | group_by(.path)[] | max_by(.id)]')
+          jq -e '
+            ([.[] | select(.conclusion == "success") | .path]) as $passed
+            | all("tests", "selfhost_e2e", "selfhost_images"; ".github/workflows/\(.).yml" | IN($passed[]))
+            and all(.[]; .conclusion != "failure" and .conclusion != "timed_out")
+          ' <<<"$runs" >/dev/null || skip "CI has not passed yet"
+
+          gh api "repos/$REPO/compare/main...$SHA" --jq '.files' | jq -e '
+            def line($sign): [.patch | split("\n")[] | select(startswith($sign)) | .[1:]] | if length == 1 then .[0] else error("diff") end;
+            def version: capture("supabase/gotrue:v(?<v>[0-9]+\\.[0-9]+\\.[0-9]+)") | .v;
+            def shape: sub("gotrue:v[0-9.]+"; "gotrue:");
+            (map(.filename) | sort) == ["backend/local-db.compose.yml", "cloudflare_workers/gotrue/cloudflare.config.ts", "selfhost/compose.yml"]
+            and (map({old: line("-"), new: line("+")})
+              | all(.[]; (.old | shape) == (.new | shape))
+              and ([.[] | .old, .new | version | split(".")[0]] | unique | length) == 1
+              and ([.[].new | version] | unique | length) == 1)
+          ' >/dev/null || skip "not a same-major GoTrue update of all three files"
+
+          pr=$(gh pr list -R "$REPO" --base main --head renovate/gotrue \
+            --json number,author,headRefOid,isDraft,isCrossRepository,labels,reviewDecision \
+            | jq -r --arg sha "$SHA" '.[] | select(.author.login == "app/renovate" and .headRefOid == $sha
+              and (.isDraft or .isCrossRepository | not) and (.labels | length) == 0
+              and .reviewDecision != "CHANGES_REQUESTED") | .number')
+          [ -n "$pr" ] || skip "no mergeable Renovate PR for this commit"
+
+          gh api -X PUT "repos/$REPO/pulls/$pr/merge" -f merge_method=squash -f sha="$SHA" >/dev/null
+          echo "Merged #$pr"

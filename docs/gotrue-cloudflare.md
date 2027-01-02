@@ -32,29 +32,17 @@ To bump GoTrue manually, update the pinned tag in all three files:
 `backend/local-db.compose.yml`. `selfhost/capgo-setup/test/two-phase.sh` reads its default
 `GOTRUE_IMAGE` directly from `cloudflare_workers/gotrue/cloudflare.config.ts`.
 
-Automated upgrades run via `.github/workflows/upgrade_gotrue.yml` every hour: it checks
-`supabase/auth` releases, verifies the Docker Hub `linux/amd64` manifest is published, and
-opens or updates `chore/upgrade-gotrue`. Its `automerge` job (sharing one concurrency group
-with `upgrade`) runs from `main` when required workflows complete for `chore/upgrade-gotrue`
-and squash-merges same-major upgrades automatically once the mandatory workflows (`Run tests`
-including Cloudflare Workers and Playwright E2E, `Self-host end-to-end`, `Self-host images`,
-and `DeepSec` when configured) and all other reported checks and commit statuses succeed
-(aside from narrow documented exceptions such as `CodeQL` `neutral`, `Supabase Preview`
-`skipped`, `retry_transient_ci.yml` `skipped`, and zero-job `deepsec.yml` `startup_failure`).
-The hourly `upgrade` run also refreshes PRs whose branch is behind `main` and checks any open `chore/upgrade-gotrue`
-PR even while a newer release is still waiting for its image. Major upgrades require manual
-review; same-major upgrades with upstream SQL migrations (or an unavailable/truncated upstream compare)
-are labeled `manual-review` so `auth_cf` schema changes are reviewed before auto-merge (remove
-that label to allow auto-merge). Adding the `DO NOT MERGE`, `do-not-merge`, `hold`, or `manual-review` label
-(or requesting reviewers / converting to draft) is re-checked along with full CI readiness,
-exact ancestry with the live base branch (`behind_by === 0`), immutable run `head_sha` attribution, `base.ref`, and `base.sha` right before merge; because GitHub's merge API enforces only
-`head.sha` atomically, apply a hold while CI is running rather than racing merge submission.
-`scripts/upgrade-gotrue.ts` also stamps every PR body with a version-bound marker
-(`gotrue-auto-upgrade-verified` or `gotrue-manual-review-required`) that `automerge` requires
-to match the actual three-file image-tag diff across `cloudflare_workers/gotrue/cloudflare.config.ts`,
-`selfhost/compose.yml`, and `backend/local-db.compose.yml`, and `automerge` intentionally allows
-GitHub's `mergeable_state: blocked` (caused by `Protect main branch` ruleset `18424248` requiring
-1 human approval) because `PERSONAL_ACCESS_TOKEN` bypasses only that approval once every automated gate passes.
+Renovate (`renovate.json`, group `gotrue`) bumps the three tags together in one PR on
+`renovate/gotrue`. A custom regex manager reads `cloudflare.config.ts` and
+`backend/local-db.compose.yml`, which Renovate's built-in managers do not scan. The change
+starts `Run tests` (including the backend and Playwright E2E suites), `Self-host end-to-end`
+and `Self-host images`.
+
+The `main` ruleset requires one approval and no status checks, so Renovate cannot merge by
+itself. `.github/workflows/merge_gotrue_update.yml` squash-merges a same-major update once
+those three workflows pass and no other pull request workflow has failed. It only merges a
+diff that changes nothing but the three tags. To hold an update, convert the PR to draft or
+add any label. Major updates arrive on `renovate/major-gotrue` and wait for a manual merge.
 
 ## Secrets: `internal/cloudflare_gotrue_auth/.env.prod`
 
