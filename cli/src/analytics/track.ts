@@ -17,7 +17,7 @@ import type { ApiCallInfo } from './api-perf'
 // Global analytics props + invocation source live in ./global-props so the
 // shared sendEvent() path (cli/src/utils.ts) can inject them on every event
 // without a circular import. Re-exported here for existing import sites.
-export { getGlobalAnalyticsProps, getInvocationSource, setInvocationSource } from './global-props'
+export { getInvocationSource, setInvocationSource } from './global-props'
 
 export function isTelemetryDisabled(): boolean {
   return isTruthyEnvValue(env.CAPGO_DISABLE_TELEMETRY) || isTruthyEnvValue(env.CAPGO_DISABLE_POSTHOG)

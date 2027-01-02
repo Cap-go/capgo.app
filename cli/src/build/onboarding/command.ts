@@ -24,9 +24,7 @@ import { BuilderProjectDiscoveryApp } from './ui/project-discovery.js'
 import type { BuilderProjectDecision } from './ui/project-discovery.js'
 import { checkForCliUpdate, manualUpdateHint, runUpdateAndReexec } from './self-update.js'
 import { resolveCapgoReplayUrl, startInitReplay } from '../../init/replay.js'
-import { discoverCapacitorProjects, hasCapacitorConfig } from './project-discovery.js'
-import { selectCapacitorProject } from './project-selection.js'
-import type { BuilderProjectPrompts } from './project-selection.js'
+import { hasCapacitorConfig } from './project-discovery.js'
 import type { AndroidOnboardingStep } from './android/types.js'
 import type { OnboardingResult, OnboardingStep } from './types.js'
 import type { AppSelectionEvent } from './ui/app-selection-gate.js'
@@ -84,26 +82,6 @@ export function builderProjectTimeoutMessage(): string {
 }
 
 type BuilderProjectResolution = 'ready' | 'cancelled' | 'not-found'
-
-export async function discoverBuilderProjectFromInvocationRoot(
-  options: OnboardingBuilderOptions,
-  prompts: BuilderProjectPrompts,
-): Promise<BuilderProjectResolution> {
-  if (!shouldDiscoverBuilderProject(options) || hasCapacitorConfig(process.cwd()))
-    return 'ready'
-
-  const discovery = await discoverCapacitorProjects(process.cwd())
-  if (discovery.candidates.length === 0)
-    return 'not-found'
-
-  const selectedProject = await selectCapacitorProject(discovery.candidates, prompts)
-
-  if (!selectedProject)
-    return 'cancelled'
-
-  process.chdir(selectedProject.dir)
-  return 'ready'
-}
 
 interface BuilderProjectInkResolution {
   resolution: BuilderProjectResolution

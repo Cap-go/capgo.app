@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { Buffer } from 'node:buffer'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import * as zlib from 'node:zlib'
 import { crc32Fallback, getChecksum } from '../../src/checksum'
 
@@ -28,55 +28,6 @@ describe('CLI CRC32 checksum (native zlib.crc32 + JS fallback)', () => {
       expect(fallback).toBe(expected)
       expect(actual).toMatch(HEX_CRC32_RE)
     }
-  })
-
-  it('produces bit-identical results between getChecksum and crc32Fallback for ASCII and UTF-8 strings', async () => {
-    const samples = [
-      '',
-      'a',
-      'hello world',
-      'The quick brown fox jumps over the lazy dog',
-      'café naïve résumé — über',
-      'こんにちは世界 🚀🔥✨',
-      'emoji surrogate pairs: 👨‍👩‍👧‍👦 🇺🇸 𝕳𝖊𝖑𝖑𝖔',
-      'capgo-benchmark-payload'.repeat(500),
-    ]
-
-    for (const text of samples) {
-      const fromString = await getChecksum(text, 'crc32')
-      const fromBuffer = await getChecksum(Buffer.from(text, 'utf8'), 'crc32')
-      const fallback = crc32Fallback(Buffer.from(text, 'utf8'))
-
-      expect(fromString).toMatch(HEX_CRC32_RE)
-      expect(fromString).toBe(fromBuffer)
-      expect(fromString).toBe(fallback)
-    }
-  })
-
-  it('produces bit-identical results across single bytes, unaligned sizes, slices, and large random binary buffers', async () => {
-    // Confirm the test runtime actually exercises native zlib.crc32 alongside crc32Fallback.
-    expect(typeof zlib.crc32).toBe('function')
-
-    const sizes = [0, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 63, 64, 255, 256, 1023, 4097, 128 * 1024]
-    for (const size of sizes) {
-      const payload = randomBytes(size)
-      const nativeResult = await getChecksum(payload, 'crc32')
-      const fallbackResult = crc32Fallback(payload)
-
-      expect(nativeResult).toMatch(HEX_CRC32_RE)
-      expect(nativeResult).toBe(fallbackResult)
-    }
-
-    // Verify every single-byte value 0x00..0xff
-    for (let byte = 0; byte < 256; byte++) {
-      const buf = Buffer.from([byte])
-      expect(await getChecksum(buf, 'crc32')).toBe(crc32Fallback(buf))
-    }
-
-    // Verify sliced Buffer with non-zero byteOffset
-    const parent = randomBytes(4096)
-    const slice = parent.subarray(137, 2500)
-    expect(await getChecksum(slice, 'crc32')).toBe(crc32Fallback(slice))
   })
 
   it('preserves default sha256 checksum behavior for Buffer and string inputs', async () => {

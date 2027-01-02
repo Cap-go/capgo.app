@@ -63,11 +63,6 @@ let supportFlowInFlight = false
 // re-uploads.
 let cachedUpload: { id: string, url: string } | null = null
 
-// Test-only: reset the per-process upload cache so cases don't leak into each other.
-export function resetSupportUploadCacheForTests(): void {
-  cachedUpload = null
-}
-
 export async function contactSupport(deps: ContactSupportDeps): Promise<ContactSupportResult> {
   if (supportFlowInFlight)
     return 'cancelled'

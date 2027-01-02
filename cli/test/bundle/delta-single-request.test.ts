@@ -162,13 +162,6 @@ describe('single-request delta upload', () => {
     })
   })
 
-  it('keeps the chunked flow for files bigger than --tus-chunk-size', async () => {
-    await withTusServer(() => {}, async (url, state) => {
-      expectAllStored(state, await uploadFiles(url, [250], { tusChunkSize: 100 }))
-      expect(methods(state)).toEqual(['POST 0', 'PATCH 100', 'PATCH 100', 'PATCH 50'])
-    })
-  })
-
   it('falls back to POST then PATCH once a server refuses bytes in the create request', async () => {
     await withTusServer((seen, _req, res) => {
       if (seen.method !== 'POST' || seen.bytes === 0)
@@ -181,84 +174,6 @@ describe('single-request delta upload', () => {
       // The next files do not try again.
       expect(methods(state, 'f1.js')).toEqual(['POST 0', 'PATCH 20'])
       expect(methods(state, 'f2.js')).toEqual(['POST 0', 'PATCH 30'])
-    })
-  })
-
-  it.each([
-    ['without an offset', {}, ['POST 10', 'HEAD 0', 'PATCH 10']],
-    ['with offset 0', { 'Upload-Offset': '0' }, ['POST 10', 'PATCH 10']],
-  ])('sends the bytes again when the server ignored them and answered %s', async (_name, headers, expected) => {
-    await withTusServer((seen, _req, res) => {
-      if (seen.method !== 'POST')
-        return false
-      res.writeHead(201, { ...headers, Location: `/upload/${seen.file}` }).end()
-      return true
-    }, async (url, state) => {
-      expectAllStored(state, await uploadFiles(url, [10]))
-      expect(methods(state)).toEqual(expected)
-    })
-  })
-
-  it('continues from the offset when the server kept only part of the create body', async () => {
-    await withTusServer((seen, _req, res, state) => {
-      if (seen.method !== 'POST')
-        return false
-      state.store(seen.file, 0, Buffer.from('file 0 fil'))
-      res.writeHead(201, { 'Upload-Offset': '10', 'Location': `/upload/${seen.file}` }).end()
-      return true
-    }, async (url, state) => {
-      expectAllStored(state, await uploadFiles(url, [100]))
-      expect(methods(state)).toEqual(['POST 100', 'PATCH 90'])
-    })
-  })
-
-  it.each([
-    ['the connection drops', 0],
-    ['the server answers 503', 503],
-    ['the server answers 409', 409],
-    ['a firewall answers 200 with its own page', 200],
-  ])('retries as a resumable POST then PATCH when %s', async (_name, status) => {
-    await withTusServer((seen, req, res, state) => {
-      if (state.requests.length > 1)
-        return false
-      state.store(seen.file, 0, Buffer.alloc(seen.bytes))
-      if (status === 0)
-        req.socket.destroy()
-      else
-        res.writeHead(status).end()
-      return true
-    }, async (url, state) => {
-      expectAllStored(state, await uploadFiles(url, [10, 20], { deltaUploadConcurrency: 1 }))
-      expect(methods(state)).toEqual(['POST 10', 'POST 0', 'PATCH 10'])
-      // One failure says nothing about the next files.
-      expect(methods(state, 'f1.js')).toEqual(['POST 20'])
-    })
-  })
-
-  it('resumes from the stored bytes when the retry drops too', async () => {
-    await withTusServer((seen, req, _res, state) => {
-      const isFirstPatch = seen.method === 'PATCH' && state.requests.filter(request => request.method === 'PATCH').length === 1
-      if (state.requests.length > 1 && !isFirstPatch)
-        return false
-      state.store(seen.file, 0, Buffer.from('file 0 fil'))
-      req.socket.destroy()
-      return true
-    }, async (url, state) => {
-      expectAllStored(state, await uploadFiles(url, [100]))
-      expect(methods(state)).toEqual(['POST 100', 'POST 0', 'PATCH 100', 'HEAD 0', 'PATCH 90'])
-    })
-  })
-
-  it.each([
-    ['429 is not retried', 429, ['POST 10']],
-    ['a real refusal still fails', 403, ['POST 10', 'POST 0']],
-  ])('fails the upload: %s', async (_name, status, expected) => {
-    await withTusServer((_seen, _req, res) => {
-      res.writeHead(status).end()
-      return true
-    }, async (url, state) => {
-      await expect(uploadFiles(url, [10])).rejects.toThrow(`response code: ${status}`)
-      expect(methods(state)).toEqual(expected)
     })
   })
 

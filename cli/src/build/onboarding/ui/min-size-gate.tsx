@@ -1,4 +1,4 @@
-import type { FC, ReactNode } from 'react'
+import type { FC } from 'react'
 // src/build/onboarding/ui/min-size-gate.tsx
 //
 // Onboarding's full (comfortable) step forms need a minimum terminal size (see
@@ -6,7 +6,6 @@ import type { FC, ReactNode } from 'react'
 // resize prompt instead of the wizard; at/above it the wizard renders. This is
 // the ONE place onboarding shows "terminal too small".
 //
-// Two consumers:
 //   • TerminalTooSmallPrompt — the prompt body. The platform apps render it
 //     DIRECTLY at the top of their own render when the terminal is too small, so
 //     the app component STAYS MOUNTED (only its returned JSX swaps). That avoids
@@ -14,21 +13,13 @@ import type { FC, ReactNode } from 'react'
 //     in-progress step state and (via Ink teardown effects) could exit the whole
 //     wizard. Keeping it mounted means a shrink shows the prompt and a re-grow
 //     shows the exact same step, with no lost state and no exit.
-//   • MinSizeGate — a convenience wrapper (fits ? children : prompt), gated on the
-//     full onboarding floor (terminalFitsOnboarding), for callers with no precious
-//     state to preserve where unmounting children on resize is harmless. NOTE: the
-//     shell does NOT use this for the platform picker — the picker has its own,
-//     much smaller floor and is gated directly with terminalFitsPicker +
-//     TerminalTooSmallPrompt(PICKER_MIN_*) in shell.tsx. MinSizeGate is currently
-//     unused by the picker path; it remains for any caller wanting the full-floor
-//     wrapper.
 //
-// Both are resize-reactive: callers pass cols/rows from useTerminalSize, which
+// It is resize-reactive: callers pass cols/rows from useTerminalSize, which
 // re-renders on every resize event.
 import process from 'node:process'
 import { Box, Text, useInput } from 'ink'
 import React from 'react'
-import { MIN_COLS, MIN_ROWS, terminalFitsOnboarding } from '../min-terminal-size.js'
+import { MIN_COLS, MIN_ROWS } from '../min-terminal-size.js'
 
 export interface TerminalTooSmallPromptProps {
   cols: number
@@ -78,19 +69,4 @@ export const TerminalTooSmallPrompt: FC<TerminalTooSmallPromptProps> = ({ cols, 
       </Box>
     </Box>
   )
-}
-
-export interface MinSizeGateProps {
-  cols: number
-  rows: number
-  children: ReactNode
-}
-
-// fits ? children : prompt. Use only where unmounting `children` on resize is
-// harmless (no in-progress state). For the stateful wizard apps, render
-// TerminalTooSmallPrompt directly instead (see above).
-export const MinSizeGate: FC<MinSizeGateProps> = ({ cols, rows, children }) => {
-  if (terminalFitsOnboarding(cols, rows))
-    return <>{children}</>
-  return <TerminalTooSmallPrompt cols={cols} rows={rows} />
 }

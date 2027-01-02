@@ -244,18 +244,3 @@ export async function printAgentUploadTrialNote(result: CliPreflightResult | nul
   if (result?.trialDaysLeft && isAgentInvocation())
     printAgentText(formatAgentUploadTrialNote(result.trialDaysLeft, await plansUrl()))
 }
-
-/** Fail unless the org's 2FA policy lets this key act on it. */
-export async function check2FAAccessForOrg(client: CapgoClient, orgId: string, silent = false): Promise<void> {
-  await runCliPreflight(client, { orgId }, { silent, telemetryFunctionName: 'check2FAAccessForOrg' })
-}
-
-/** Fail unless the org plan allows usage (all metered actions); warns on unpaid trials. */
-export async function checkPlanValid(client: CapgoClient, orgId: string, appId?: string, warning = true): Promise<void> {
-  await runCliPreflight(client, { orgId, appId, plan: 'all', check2fa: false }, { warnTrial: warning })
-}
-
-/** Fail unless the org plan allows storage; warns on unpaid trials. */
-export async function checkPlanValidUpload(client: CapgoClient, orgId: string, appId?: string, warning = true): Promise<void> {
-  await runCliPreflight(client, { orgId, appId, plan: 'upload', check2fa: false }, { warnTrial: warning })
-}

@@ -36,14 +36,13 @@ To reduce CI failures, run the relevant local checks after finishing a task.
   - `bun install --frozen-lockfile`
   - `bun run lint`
   - `bun run build`
-  - `./test/fixtures/setup-test-projects.sh`
   - `bun run test`
   - `node dist/index.js --help`
   - `node dist/index.js --version`
 
 - Notes:
   - `bun run lint` uses `eslint --fix`, so review any file changes it makes.
-  - `bun run test` already includes `test:mcp`, `test:bundle`, `test:esm-sdk`, version detection, platform path, payload split, and other CLI-specific validation scripts.
+  - `bun run test` builds the CLI and runs every `test/**/*.test.*` file in parallel, including `test:mcp` and `test:bundle`. Use `bun run test:run` to skip the build. Add new tests as `*.test.ts` files and keep them focused on core behavior and security boundaries.
   - Remote CI also runs extra environment-specific checks such as the Node.js version matrix, typo checks, ZIP/POSIX path checks across operating systems, and backend-integrated CLI E2E from the Capgo repo.
   - Do not treat backend E2E as a blocker to add in this repo unless the task specifically requires coordinating with the Capgo repo.
 

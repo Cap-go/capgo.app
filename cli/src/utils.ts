@@ -132,8 +132,6 @@ export const PACKNAME = 'package.json'
 
 /** Stable PostHog fingerprint for incomplete Capgo server config before the API client is created. */
 
-export type ArrayElement<ArrayType extends readonly unknown[]>
-  = ArrayType extends readonly (infer ElementType)[] ? ElementType : never
 export type { Organization }
 
 export const regexSemver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-z-][0-9a-z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-z-][0-9a-z-]*))*))?(?:\+([0-9a-z-]+(?:\.[0-9a-z-]+)*))?$/i
@@ -396,12 +394,6 @@ interface TrackOptions {
    * Event timestamp
    */
   timestamp?: number | Date
-}
-
-export function wait(ms: number) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms)
-  })
 }
 
 interface PromptInteractivityOptions {
@@ -756,10 +748,6 @@ export async function getMatchingPackagesDependencies(f: string, file: string | 
     }
   }
   return dependencies
-}
-
-export async function getDeclaredPackageVersionMap(f: string = findProjectRoot(), file: string | undefined = undefined) {
-  return readPackageVersionMap(f, file, 'declared')
 }
 
 async function readPackageVersionMap(f: string, file: string | undefined, mode: 'declared' | 'framework') {
@@ -2467,18 +2455,6 @@ export async function assertCliPermission(
     permissionKey,
     ...scope,
   })
-}
-
-export async function assertOrgPermission(
-  client: CapgoClient,
-  apikey: string,
-  permissionKey: string,
-  orgId: string,
-  message: string,
-  silent: boolean,
-): Promise<void> {
-  await resolveUserIdFromApiKey(client, apikey, silent)
-  await assertCliPermission(client, apikey, permissionKey, { orgId }, { message, silent })
 }
 
 export async function getOrganizationId(

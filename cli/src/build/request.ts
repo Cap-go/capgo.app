@@ -362,7 +362,7 @@ async function fetchWithRetry(
 }
 
 export type { BuildCredentials, BuildRequestOptions, BuildRequestResult } from '../schemas/build'
-export { detectIosDependencyManager, shouldIncludeFile, zipDirectory } from './archive'
+export { zipDirectory } from './archive'
 
 export interface BuildJobCachePayloadInput {
   cache?: boolean

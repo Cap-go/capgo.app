@@ -163,10 +163,6 @@ function hasNotifyAppReadyMethod(content: string, identifier: string): boolean {
   return false
 }
 
-export function hasCallableCapacitorUpdaterBinding(content: string): boolean {
-  return resolveCapacitorUpdaterIdentifier(content) !== undefined
-}
-
 function hasNotifyAppReadyInvocation(content: string): boolean {
   const identifier = resolveCapacitorUpdaterIdentifier(content)
   if (identifier)

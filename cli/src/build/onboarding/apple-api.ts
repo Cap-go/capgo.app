@@ -534,14 +534,6 @@ export function createProfileIndexCache(
   }
 }
 
-export async function listProfilesForCert(
-  token: string,
-  certificateId: string,
-): Promise<AscProfileSummary[]> {
-  const byCertId = await listAllProfilesWithCertIds(token)
-  return byCertId.get(certificateId) ?? []
-}
-
 /**
  * Revoke (delete) a certificate by ID.
  */

@@ -73,15 +73,6 @@ export function autoBumpVersion(currentVersion: string): string {
 }
 
 /**
- * Auto-bump a semver version by incrementing the minor number
- * @param currentVersion - The current version string (e.g., "1.0.0")
- * @returns The bumped version or a fallback version if parsing fails
- */
-export function autoBumpMinorVersion(currentVersion: string): string {
-  return autoBumpVersionBy(currentVersion, 'minor')
-}
-
-/**
  * Interactively ask the user how to handle version bumping
  * @param currentVersion - The current version
  * @param context - Optional context string (e.g., "upload", "onboarding")

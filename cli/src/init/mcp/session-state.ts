@@ -53,7 +53,3 @@ export function mergeSession(appId: string, partial: Partial<LiveUpdateSessionSt
 export function clearSession(appId: string): void {
   registry.delete(sessionKey(appId))
 }
-
-export function clearAllSessions(): void {
-  registry.clear()
-}

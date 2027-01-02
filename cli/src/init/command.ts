@@ -4130,10 +4130,6 @@ function getSpawnOutputText(output: string | Buffer | null | undefined): string 
   return typeof output === 'string' ? output.trim() : output.toString('utf8').trim()
 }
 
-export function parseCapacitorRunTargetList(output: string): CapacitorRunTarget[] {
-  return parseCapacitorRunTargetListResult(output).targets
-}
-
 function extractCapacitorRunTargetJson(output: string): string {
   const trimmed = output.trim()
   if (!trimmed || trimmed.startsWith('['))

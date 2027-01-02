@@ -113,35 +113,6 @@ export function hasNamespaceXmlns(raw: string): NamespaceFlags {
   }
 }
 
-export interface ApplicationBlock {
-  openTag: string
-  body: string
-  start: number
-  end: number
-}
-
-/**
- * Slice the `<application ...>` ... `</application>` block (the XML analogue of
- * extractBraceBlock). Returns null when there is no application element.
- */
-export function applicationBlock(raw: string): ApplicationBlock | null {
-  const openMatch = raw.match(/<application\b[^>]*>/)
-  if (openMatch?.index === undefined)
-    return null
-  const openTag = openMatch[0]
-  const start = openMatch.index
-  const bodyStart = start + openTag.length
-  const closeIdx = raw.indexOf('</application>', bodyStart)
-  const bodyEnd = closeIdx === -1 ? raw.length : closeIdx
-  const end = closeIdx === -1 ? raw.length : closeIdx + '</application>'.length
-  return {
-    openTag,
-    body: raw.slice(bodyStart, bodyEnd),
-    start,
-    end,
-  }
-}
-
 /**
  * The 32 Android Lint valid manifest tags. A tag NOT in this set (and not
  * namespaced/custom) within edit distance 1..3 of one of these is a typo.

@@ -1,15 +1,13 @@
 import { log } from '@clack/prompts'
 import { capturePosthogException, shouldCapturePosthogException } from '../posthog'
 import { isTransientNetworkError } from './network-error'
-import { CAPGO_API_RETRY_MAX_ATTEMPTS, invokeCapgoCliApiResultWithRetry } from './retryable-capgo-api-error'
+import { invokeCapgoCliApiResultWithRetry } from './retryable-capgo-api-error'
 
 export const TWO_FACTOR_COMPLIANCE_NETWORK_MESSAGE
   = 'Cannot reach Capgo to verify 2FA compliance. Check your network connection and try again.'
 
 export const TWO_FACTOR_PREFLIGHT_NETWORK_WARNING
   = 'Could not verify 2FA compliance due to a network error. Continuing — Capgo will still enforce 2FA on this action if required.'
-
-export const TWO_FACTOR_PREFLIGHT_MAX_ATTEMPTS = CAPGO_API_RETRY_MAX_ATTEMPTS
 
 /**
  * User-facing 2FA compliance connectivity failure. Unlike CliUserError, this
