@@ -203,22 +203,10 @@ References: [R2 consistency](https://developers.cloudflare.com/r2/reference/cons
 
 A regional plugin worker with an active placement hint runs in one data
 center. Check the `cf-placement` response header to confirm it, for example
-`remote-CMH` for `plugin.na.capgo.app`. Cloudflare does not always send it:
-`capgo_plugin-jp-prod` answered without it on 2026-11-22 and 2026-11-26
-(requests entering at MRS), while Workers analytics showed all its invocations
-in NRT, and answered `remote-NRT` on 2026-11-27 (entering at MAD). Cloudflare
-also documents the header as one it may remove. So the regional prewarm route
-measures its own placement: it returns `colo`, where the call entered
-Cloudflare (`request.cf.colo`), and `ran_in`, where it ran. A worker cannot see
-its own `cf-placement`, and `request.cf.colo` is the entry data center even
-for a placed worker, so `ran_in` comes from a subrequest to
-`https://cloudflare.com/cdn-cgi/trace`: a subrequest leaves from the data
-center the worker runs in, and the trace names it (verified on 2026-11-27 with
-a worker placed at `gcp:asia-northeast1`: trace `NRT`, `request.cf.colo` `MAD`).
+`remote-MXP` for `plugin.eu.capgo.app`.
 
-The prewarm reports each region's `cf-placement` value or, without one,
-`remote-<ran_in>` when `ran_in` differs from `colo` and `local-<ran_in>` when
-they match. Only `remote-XXX` shows the call ran in the worker's placement data
+The prewarm reports each region's `cf-placement` value, or `null` without one.
+Only `remote-XXX` shows the call ran in the worker's placement data
 center: the API worker is placed in `aws:eu-west-2`, so `local-XXX` means a
 regional call stayed where it arrived. The `plugin state prewarmed` log lists
 regions without a `remote-` value under `unplaced`, the public endpoint returns
@@ -236,16 +224,7 @@ the device keys.
 ### Fan-out
 
 The database wakes the purge queue's drain (`triggers/updates_cache_purge.ts`)
-at `SUPABASE_URL`, so in production it mostly runs as a Supabase function. That
-runtime has no `ENV_NAME` and no `PLUGIN_REGION_TARGETS`, so no regions: after
-it purges a `plugin_state` batch, it posts the batch's app ids to the API worker
-(`CLOUDFLARE_FUNCTION_URL` + `/triggers/updates_cache_purge/prewarm`, with the
-API secret and `redirect: 'manual'`). The API worker runs the fan-out below
-with its own environment and never forwards it again. Cloudflare workers and
-runtimes with explicit `PLUGIN_REGION_TARGETS` never forward. The forward log
-is `plugin state prewarm forwarded` (or `forward failed`, with the status).
-
-After a purge of a `plugin_state` batch, or on receiving a forwarded batch,
+on the API worker. After a purge of a `plugin_state` batch,
 the API worker (placed in EU / WEUR) overlaps EU R2+KV assembly with the
 one-second purge propagation delay before dispatching regional prewarm requests.
 When `PLUGIN_STATE` and `PLUGIN_STATE_POINTERS` are available, the API worker
