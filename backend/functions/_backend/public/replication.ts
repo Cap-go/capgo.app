@@ -9,13 +9,11 @@ import { validatePlatformAdminOrApiSecret } from '../utils/platform_admin_access
 import { backgroundTask } from '../utils/utils.ts'
 import { appVersionsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { count as countRows } from '../utils/reylo_clauses.ts'
-import { getPluginStateSyncBacklog, getReplicaFreshness, getSubscriptionHealth, getUpdatesCachePurgeBacklog } from './queries.generated.ts'
-import type { BacklogResult, BacklogsResult, CheckStatus, PluginStateSyncBacklogRow, ReplicaFreshnessResult, ReplicaFreshnessRow, ServerIdentityRow, UpdatesCachePurgeBacklogRow } from './replication_health.ts'
+import { getPluginStateSyncBacklog, getReplicaFreshness, getUpdatesCachePurgeBacklog } from './queries.generated.ts'
+import type { BacklogResult, BacklogsResult, CheckStatus, PluginStateSyncBacklogRow, ReplicaFreshnessResult, ReplicaFreshnessRow, UpdatesCachePurgeBacklogRow } from './replication_health.ts'
 import {
   combineBacklogs,
   evaluateReplicaRouting,
-  isReplicaIdentityDistinct,
-  isRoutedToPrimary,
   summarizeReplicationProblems,
   evaluatePluginStateSyncBacklog,
   evaluateReplicaFreshness,
@@ -54,32 +52,6 @@ interface ReplicationSlotLag {
   effective_lag_seconds: number | null
   lag_minutes: number | null
   status: SlotStatus
-  reasons: string[]
-}
-
-export interface SubscriptionWorkerRow {
-  subname: string
-  subenabled: boolean
-  has_apply_worker: boolean
-  has_recent_receipt: boolean
-  apply_lag_seconds: number | null
-  last_msg_receipt_time: string | null
-}
-
-export interface SubscriptionHealthResult {
-  status: CheckStatus
-  checked_at: string
-  threshold_seconds: number
-  subscriptions: Array<{
-    subname: string
-    enabled: boolean
-    has_apply_worker: boolean
-    has_recent_receipt: boolean
-    apply_lag_seconds: number | null
-    last_msg_receipt_time: string | null
-    status: SlotStatus | 'disabled'
-    reasons: string[]
-  }>
   reasons: string[]
 }
 
@@ -149,71 +121,6 @@ export function evaluateAppVersionsCanary(
     diff,
     diff_percent: Number(diffPercent.toFixed(6)),
     reasons,
-  }
-}
-
-export function evaluateSubscriptionHealth(
-  rows: SubscriptionWorkerRow[],
-  thresholdSeconds = DEFAULT_THRESHOLD_SECONDS,
-  checkedAt = new Date().toISOString(),
-): SubscriptionHealthResult {
-  if (rows.length === 0) {
-    return {
-      status: 'ko',
-      checked_at: checkedAt,
-      threshold_seconds: thresholdSeconds,
-      subscriptions: [],
-      reasons: ['no_subscription'],
-    }
-  }
-
-  const subscriptions = rows.map((row) => {
-    if (!row.subenabled) {
-      return {
-        subname: row.subname,
-        enabled: false,
-        has_apply_worker: row.has_apply_worker,
-        has_recent_receipt: row.has_recent_receipt,
-        apply_lag_seconds: row.apply_lag_seconds,
-        last_msg_receipt_time: row.last_msg_receipt_time,
-        status: 'disabled' as const,
-        reasons: ['subscription_disabled'],
-      }
-    }
-
-    const reasons: string[] = []
-    if (!row.has_apply_worker)
-      reasons.push('no_apply_worker')
-    if (!row.has_recent_receipt)
-      reasons.push('no_recent_receipt')
-    if (row.apply_lag_seconds !== null && row.apply_lag_seconds > thresholdSeconds)
-      reasons.push('apply_lag_threshold_exceeded')
-
-    return {
-      subname: row.subname,
-      enabled: true,
-      has_apply_worker: row.has_apply_worker,
-      has_recent_receipt: row.has_recent_receipt,
-      apply_lag_seconds: row.apply_lag_seconds,
-      last_msg_receipt_time: row.last_msg_receipt_time,
-      status: (reasons.length > 0 ? 'ko' : 'ok') as SlotStatus,
-      reasons,
-    }
-  })
-
-  // Disabled leftovers are ignored. Every enabled subscription must be healthy.
-  const enabled = subscriptions.filter(sub => sub.enabled)
-  const allEnabledHealthy = enabled.length > 0 && enabled.every(sub => sub.status === 'ok')
-  const reasons = allEnabledHealthy
-    ? []
-    : [...new Set((enabled.length ? enabled : subscriptions).flatMap(sub => sub.reasons))]
-
-  return {
-    status: allEnabledHealthy ? 'ok' : 'ko',
-    checked_at: checkedAt,
-    threshold_seconds: thresholdSeconds,
-    subscriptions,
-    reasons: reasons.length > 0 ? reasons : ['subscription_unhealthy'],
   }
 }
 
@@ -331,53 +238,12 @@ async function executeReplicationQuery(
   throw lastError
 }
 
-async function querySubscriptionHealth(
-  pgDb: ReturnType<typeof getPgExecutor>,
-  thresholdSeconds: number,
-): Promise<SubscriptionHealthResult> {
-  const checkedAt = new Date().toISOString()
-  const rawRows = await getSubscriptionHealth.run(pgDb, {})
-
-  const rows: SubscriptionWorkerRow[] = rawRows.map(row => ({
-    subname: String(row.subname),
-    subenabled: Boolean(row.subenabled),
-    has_apply_worker: Boolean(row.has_apply_worker),
-    has_recent_receipt: Boolean(row.has_recent_receipt),
-    apply_lag_seconds: toNumber(row.apply_lag_seconds),
-    last_msg_receipt_time: row.last_msg_receipt_time
-      ? new Date(row.last_msg_receipt_time).toISOString()
-      : null,
-  }))
-
-  return evaluateSubscriptionHealth(rows, thresholdSeconds, checkedAt)
-}
-
 async function queryFreshnessRow(pgDb: ReturnType<typeof getPgExecutor>): Promise<ReplicaFreshnessRow> {
   const row = await getReplicaFreshness.run(pgDb, {})
   return {
     in_recovery: Boolean(row.in_recovery),
     marker_age_seconds: toNumber(row.marker_age_seconds),
     replay_age_seconds: toNumber(row.replay_age_seconds),
-  }
-}
-
-/**
- * One statement, so all three values come from the same origin connection
- * (Hyperdrive may run each statement of a Client on a different one).
- */
-async function queryServerIdentity(pgDb: ReturnType<typeof getPgExecutor>): Promise<ServerIdentityRow> {
-  const result = await pgDb.execute<Record<string, unknown>>(sql`
-    SELECT
-      pg_is_in_recovery() AS in_recovery,
-      inet_server_addr()::text AS server_addr,
-      pg_postmaster_start_time()::text AS started_at,
-      now() AS checked_at
-  `)
-  const row = (result.rows as Record<string, unknown>[])[0] ?? {}
-  return {
-    in_recovery: Boolean(row.in_recovery),
-    server_addr: row.server_addr == null ? null : String(row.server_addr),
-    started_at: row.started_at == null ? null : String(row.started_at),
   }
 }
 
@@ -391,14 +257,11 @@ async function queryServerIdentity(pgDb: ReturnType<typeof getPgExecutor>): Prom
 async function terminateIfOnPrimary(
   c: Context,
   replicaPgSession: ReturnType<typeof getPgExecutor>,
-  primary: ServerIdentityRow,
 ): Promise<boolean> {
   try {
     const result = await replicaPgSession.execute<Record<string, unknown>>(sql`
       SELECT pg_terminate_backend(pg_backend_pid()) AS terminated
       WHERE NOT pg_is_in_recovery()
-        AND inet_server_addr()::text = ${primary.server_addr}
-        AND pg_postmaster_start_time()::text = ${primary.started_at}
     `)
     return (result.rows as unknown[]).length > 0
   }
@@ -563,16 +426,6 @@ export async function getCachedDataCanary(
   return query
 }
 
-function skippedSubscription(reason: string): SubscriptionHealthResult {
-  return {
-    status: 'skipped',
-    checked_at: new Date().toISOString(),
-    threshold_seconds: DEFAULT_THRESHOLD_SECONDS,
-    subscriptions: [],
-    reasons: [reason],
-  }
-}
-
 function skippedDataCanary(reason: string): DataCanaryResult {
   const checkedAt = new Date().toISOString()
   return {
@@ -588,26 +441,6 @@ function skippedDataCanary(reason: string): DataCanaryResult {
     cached: false,
     reasons: [reason],
   }
-}
-
-/**
- * Subscription check for the replica /replication reads. A physical standby
- * has no subscription of its own: its pg_subscription is the primary's
- * catalog (e.g. a disabled shim), so it says nothing about replica health.
- * Unknown replica type keeps the logical-subscriber rule.
- */
-export function resolveSubscriptionCheck(
-  inRecovery: boolean | null,
-  settled: PromiseSettledResult<SubscriptionHealthResult>,
-  routedToPrimary = false,
-): SubscriptionHealthResult {
-  if (routedToPrimary)
-    return skippedSubscription('replica_routed_to_primary')
-  if (inRecovery)
-    return skippedSubscription('physical_replica')
-  if (settled.status === 'fulfilled')
-    return settled.value
-  return { ...skippedSubscription('replica_check_failed'), status: 'ko' }
 }
 
 const PROBLEM_ALERT_COOLDOWN_SECONDS = 600
@@ -716,7 +549,6 @@ app.get('/', async (c) => {
     }, { slot: null, lag: null })
 
     const primaryChecks = queryPrimaryChecks(c, pgDb)
-    let subscription = skippedSubscription('no_replica_connection')
     let dataCanary = skippedDataCanary('no_replica_connection')
     let replicaFreshnessRow: ReplicaFreshnessRow | null = null
     let freshness: ReplicaFreshnessResult = skippedReplicaFreshness('no_replica_connection')
@@ -727,40 +559,25 @@ app.get('/', async (c) => {
       replicaPgClient = await getPgClient(c, selectReplicaAccess(c.env))
       const replicaSource = c.res.headers.get('X-Database-Source') ?? ''
       if (!isReplicaDatabaseSource(replicaSource)) {
-        subscription = skippedSubscription('no_replica_connection')
         dataCanary = skippedDataCanary('no_replica_connection')
       }
       else {
         const replicaPgSession = getPgExecutor(replicaPgClient)
-        const [subscriptionSettled, freshnessSettled, replicaIdentitySettled, primaryIdentitySettled] = await Promise.allSettled([
-          querySubscriptionHealth(replicaPgSession, thresholdSeconds),
-          queryFreshnessRow(replicaPgSession),
-          queryServerIdentity(replicaPgSession),
-          queryServerIdentity(pgDb),
-        ])
-        const replicaIdentity = replicaIdentitySettled.status === 'fulfilled' ? replicaIdentitySettled.value : null
-        const primaryIdentity = primaryIdentitySettled.status === 'fulfilled' ? primaryIdentitySettled.value : null
-        if (replicaIdentitySettled.status === 'rejected' || primaryIdentitySettled.status === 'rejected')
-          cloudlogErr({ requestId: c.get('requestId'), message: 'replication_identity_check_failed', replica: replicaIdentitySettled.status, primary: primaryIdentitySettled.status })
-        routedToPrimary = isRoutedToPrimary(replicaIdentity, primaryIdentity)
-        const replicaIdentityVerified = isReplicaIdentityDistinct(replicaIdentity, primaryIdentity)
-        if (freshnessSettled.status === 'fulfilled') {
-          replicaFreshnessRow = freshnessSettled.value
+        try {
+          replicaFreshnessRow = await queryFreshnessRow(replicaPgSession)
         }
-        else {
-          cloudlogErr({ requestId: c.get('requestId'), message: 'replication_freshness_check_failed', error: freshnessSettled.reason })
+        catch (error) {
+          cloudlogErr({ requestId: c.get('requestId'), message: 'replication_freshness_check_failed', error })
           freshness = skippedReplicaFreshness('replica_check_failed', 'ko')
         }
-        if (subscriptionSettled.status === 'rejected')
-          cloudlogErr({ requestId: c.get('requestId'), message: 'replication_subscription_check_failed', error: subscriptionSettled.reason })
-        subscription = resolveSubscriptionCheck(replicaIdentity?.in_recovery ?? replicaFreshnessRow?.in_recovery ?? null, subscriptionSettled, routedToPrimary)
-        // Run after identity checks so a replica session routed to the primary
+        routedToPrimary = replicaFreshnessRow !== null && !replicaFreshnessRow.in_recovery
+        // Run after the routing check so a replica session routed to the primary
         // skips the canary instead of caching a primary-vs-primary 'ok' for 1 hour,
-        // and unknown identity caps any 'ok' cache TTL at 5 minutes.
+        // and unknown routing caps any 'ok' cache TTL at 5 minutes.
         try {
           dataCanary = await getCachedDataCanary(c, pgDb, replicaPgSession, replicaSource, {
             routedToPrimary,
-            replicaIdentityVerified,
+            replicaIdentityVerified: replicaFreshnessRow?.in_recovery === true,
           })
         }
         catch (error) {
@@ -773,18 +590,14 @@ app.get('/', async (c) => {
         // Last replica statement: terminating the session ends this Client.
         // Only the internal API-secret caller (the uptime probe) may end a
         // session; a platform-admin JWT keeps /replication read-only.
-        const healed = routedToPrimary && primaryIdentity && Boolean(c.get('APISecret'))
-          ? await terminateIfOnPrimary(c, replicaPgSession, primaryIdentity)
+        const healed = routedToPrimary && Boolean(c.get('APISecret'))
+          ? await terminateIfOnPrimary(c, replicaPgSession)
           : false
-        replicaRouting = evaluateReplicaRouting(routedToPrimary, healed, replicaIdentity !== null && primaryIdentity !== null)
+        replicaRouting = evaluateReplicaRouting(routedToPrimary, healed, replicaFreshnessRow !== null)
       }
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'replication_replica_check_failed', error })
-      subscription = {
-        ...skippedSubscription('replica_check_failed'),
-        status: 'ko',
-      }
       dataCanary = {
         ...skippedDataCanary('replica_check_failed'),
         status: 'ko',
@@ -793,9 +606,7 @@ app.get('/', async (c) => {
     }
 
     const { primaryMarkerAgeSeconds, backlogs } = await primaryChecks
-    // The freshness row carries its own in_recovery: a row read on a standby is
-    // always evaluated, even when the identity statement landed on the primary.
-    if (replicaFreshnessRow && (replicaFreshnessRow.in_recovery || !routedToPrimary))
+    if (replicaFreshnessRow && !routedToPrimary)
       freshness = evaluateReplicaFreshness(replicaFreshnessRow, primaryMarkerAgeSeconds)
     else if (replicaFreshnessRow)
       freshness = skippedReplicaFreshness('replica_routed_to_primary')
@@ -803,7 +614,6 @@ app.get('/', async (c) => {
     const slotStatus: CheckStatus = evaluateSlotStatus(slots.map(slot => slot.status))
     const failingChecks = [
       slotStatus === 'ko',
-      subscription.status === 'ko',
       dataCanary.status === 'ko',
       freshness.status === 'ko',
       backlogs.status === 'ko',
@@ -826,7 +636,6 @@ app.get('/', async (c) => {
       max_lag_minutes: maxLagSlot.lag !== null ? Number((maxLagSlot.lag / 60).toFixed(2)) : null,
       max_lag_slot: maxLagSlot.slot,
       slots,
-      subscription,
       data_canary: dataCanary,
       replica_freshness: freshness,
       replica_routing: replicaRouting,
@@ -835,7 +644,6 @@ app.get('/', async (c) => {
 
     const problems = summarizeReplicationProblems({
       slots: { status: slotStatus, reasons: slots.flatMap(slot => slot.reasons.map(reason => `${slot.slot_name}=${reason}`)) },
-      subscription,
       data_canary: dataCanary,
       replica_freshness: freshness,
       replica_routing: replicaRouting,
@@ -869,7 +677,6 @@ app.get('/', async (c) => {
       max_lag_slot: null,
       slots: [],
       slot_status: 'ko',
-      subscription: skippedSubscription('replication_lag_error'),
       data_canary: skippedDataCanary('replication_lag_error'),
       replica_freshness: skippedReplicaFreshness('replication_lag_error'),
     }, 500)

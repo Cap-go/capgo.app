@@ -24,7 +24,7 @@ export interface ReplicaFreshnessResult {
   status: CheckStatus
   checked_at: string
   threshold_seconds: number
-  replica_type: 'physical' | 'logical' | null
+  replica_type: 'physical' | null
   marker_age_seconds: number | null
   primary_marker_age_seconds: number | null
   replay_age_seconds: number | null
@@ -79,7 +79,7 @@ export function evaluateReplicaFreshness(
     status: reasons.length > 0 ? 'ko' : 'ok',
     checked_at: checkedAt,
     threshold_seconds: thresholdSeconds,
-    replica_type: replica.in_recovery ? 'physical' : 'logical',
+    replica_type: replica.in_recovery ? 'physical' : null,
     marker_age_seconds: replica.marker_age_seconds,
     primary_marker_age_seconds: primaryMarkerAgeSeconds,
     replay_age_seconds: replica.replay_age_seconds,
@@ -170,13 +170,6 @@ export function evaluateSlotStatus(slotStatuses: ReadonlyArray<'ok' | 'ko'>): Ch
   return slotStatuses.includes('ko') ? 'ko' : 'ok'
 }
 
-/** Which Postgres server a session runs on: the same statement answers all three. */
-export interface ServerIdentityRow {
-  in_recovery: boolean
-  server_addr: string | null
-  started_at: string | null
-}
-
 export interface ReplicaRoutingResult {
   status: 'ok' | 'warning' | 'skipped'
   routed_to_primary: boolean
@@ -185,44 +178,9 @@ export interface ReplicaRoutingResult {
 }
 
 /**
- * True when the replica binding's session runs on the primary itself.
- * PlanetScale sends `|replica` logins to the primary while no replica is up
- * (failover, restart), and Hyperdrive keeps those pooled connections after
- * the replicas return. Such a session is not a logical subscriber: it has
- * no subscription and the same server address and start time as the primary.
- */
-export function isRoutedToPrimary(replica: ServerIdentityRow | null, primary: ServerIdentityRow | null): boolean {
-  if (!replica || !primary || replica.in_recovery || primary.in_recovery)
-    return false
-  return replica.server_addr !== null
-    && replica.server_addr === primary.server_addr
-    && replica.started_at !== null
-    && replica.started_at === primary.started_at
-}
-
-/**
- * True when both identity queries succeeded and confirm the replica session is
- * on a different Postgres server than the primary (a physical standby in
- * recovery, or a distinct server_addr / started_at pair). Returns false when
- * either identity is missing or incomplete so unknown routing is not treated
- * as verified.
- */
-export function isReplicaIdentityDistinct(
-  replica: ServerIdentityRow | null,
-  primary: ServerIdentityRow | null,
-): boolean {
-  if (!replica || !primary)
-    return false
-  if (replica.started_at === null || primary.started_at === null)
-    return false
-  if (replica.in_recovery && !primary.in_recovery)
-    return true
-  if (replica.server_addr === null || primary.server_addr === null)
-    return false
-  return replica.server_addr !== primary.server_addr || replica.started_at !== primary.started_at
-}
-
-/**
+ * A replica session outside recovery runs on the primary. PlanetScale sends
+ * `|replica` logins there while no replica is up (failover, restart), and
+ * Hyperdrive keeps those pooled connections after the replicas return.
  * Reads still return primary data, so a misrouted session is a warning, not a
  * replication failure; for the internal API-secret caller, /replication
  * terminates that session so Hyperdrive reconnects through `|replica`.
@@ -241,7 +199,7 @@ interface CheckSummary {
 }
 
 /**
- * One line per failing check with its reasons ("subscription: no_subscription"),
+ * One line per failing check with its reasons ("replica_freshness: replica_behind"),
  * plus misrouting warnings. OpenStatus alerts show only the HTTP status of a
  * 503, so /replication posts these lines to Discord itself.
  */

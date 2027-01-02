@@ -348,27 +348,15 @@ describe('replication data canary cache TTL', () => {
     vi.stubGlobal('caches', cachesGlobal)
 
     const replicaSource = `HYPERDRIVE_CAPGO_READ_EU_HANDLER_${crypto.randomUUID()}`
-    const primaryIdentity = {
-      in_recovery: false,
-      server_addr: '10.206.6.45/32',
-      started_at: '2026-12-30 00:00:00+00',
-    }
-    const standbyIdentity = {
-      in_recovery: true,
-      server_addr: '10.206.129.1/32',
-      started_at: '2026-12-30 00:01:00+00',
-    }
+    const primaryIdentity = { in_recovery: false }
+    const standbyIdentity = { in_recovery: true }
 
     const makeClient = (identity: typeof primaryIdentity, appVersionsCount: number) =>
       mockPgClient(async (sql: string) => {
         if (sql.includes('pg_replication_slots'))
           return { rows: [] }
-        if (sql.includes('pg_subscription'))
-          return { rows: [] }
         if (sql.includes('pg_last_xact_replay_timestamp'))
           return { rows: [{ in_recovery: identity.in_recovery, marker_age_seconds: '2', replay_age_seconds: '2' }] }
-        if (sql.includes('inet_server_addr'))
-          return { rows: [{ ...identity, checked_at: new Date().toISOString() }] }
         if (sql.includes('plugin_state_sync_pending'))
           return { rows: [{ pending_count: '0', stale_count: '0', oldest_age_seconds: null, failed_count: '0' }] }
         if (sql.includes('updates_cache_purge_pending'))
@@ -378,7 +366,7 @@ describe('replication data canary cache TTL', () => {
         throw new Error(`Unexpected SQL: ${sql}`)
       })
 
-    // Probe 1: replica binding lands on primary (same server_addr & started_at, in_recovery=false).
+    // Probe 1: replica binding lands on primary (in_recovery=false).
     const misroutedPrimaryClient = makeClient(primaryIdentity, 354_000)
     const misroutedReplicaClient = makeClient(primaryIdentity, 354_000)
     mockGetPgClient.mockImplementationOnce(async () => misroutedPrimaryClient)
@@ -433,7 +421,7 @@ describe('replication data canary cache TTL', () => {
     expect(canaryPutCallsAfterHealed[0].cacheControl).toBe('public, s-maxage=300')
   })
 
-  it('caps /replication ok canary cache TTL at 300s when server identity check fails or returns nulls, and uses 3600s when distinct replica identity is verified', async () => {
+  it('caps /replication ok canary cache TTL at 300s when routing is unknown, and uses 3600s on a standby', async () => {
     vi.useFakeTimers()
     const t0 = new Date('2026-12-30T12:00:00.000Z')
     vi.setSystemTime(t0)
@@ -441,38 +429,20 @@ describe('replication data canary cache TTL', () => {
     const { cachesGlobal, putCalls } = createFakeCacheStorage()
     vi.stubGlobal('caches', cachesGlobal)
 
-    const primaryIdentity = {
-      in_recovery: false,
-      server_addr: '10.206.6.45/32',
-      started_at: '2026-12-30 00:00:00+00',
-    }
-    const standbyIdentity = {
-      in_recovery: true,
-      server_addr: '10.206.129.1/32',
-      started_at: '2026-12-30 00:01:00+00',
-    }
-    const nullIdentity = {
-      in_recovery: false,
-      server_addr: null as string | null,
-      started_at: null as string | null,
-    }
+    const primaryIdentity = { in_recovery: false }
+    const standbyIdentity = { in_recovery: true }
 
     const makeClient = (
-      identity: { in_recovery: boolean, server_addr: string | null, started_at: string | null } | 'throw',
+      identity: { in_recovery: boolean } | 'throw',
       appVersionsCount: number,
-      freshnessInRecovery = false,
     ) =>
       mockPgClient(async (sql: string) => {
         if (sql.includes('pg_replication_slots'))
           return { rows: [] }
-        if (sql.includes('pg_subscription'))
-          return { rows: [] }
-        if (sql.includes('pg_last_xact_replay_timestamp'))
-          return { rows: [{ in_recovery: identity === 'throw' ? freshnessInRecovery : identity.in_recovery, marker_age_seconds: '2', replay_age_seconds: '2' }] }
-        if (sql.includes('inet_server_addr')) {
+        if (sql.includes('pg_last_xact_replay_timestamp')) {
           if (identity === 'throw')
-            throw new Error('identity query failed')
-          return { rows: [{ ...identity, checked_at: new Date().toISOString() }] }
+            throw new Error('freshness query failed')
+          return { rows: [{ in_recovery: identity.in_recovery, marker_age_seconds: '2', replay_age_seconds: '2' }] }
         }
         if (sql.includes('plugin_state_sync_pending'))
           return { rows: [{ pending_count: '0', stale_count: '0', oldest_age_seconds: null, failed_count: '0' }] }
@@ -483,16 +453,16 @@ describe('replication data canary cache TTL', () => {
         throw new Error(`Unexpected SQL: ${sql}`)
       })
 
-    // Case 1: replica identity query fails (throws) -> canary still runs ('ok'), cached for 300s.
+    // Case 1: replica freshness query fails (throws) -> canary still runs ('ok'), cached for 300s.
     const sourceFailedIdentity = `HYPERDRIVE_CAPGO_READ_EU_ID_FAIL_${crypto.randomUUID()}`
     mockGetPgClient.mockImplementationOnce(async () => makeClient(primaryIdentity, 354_000))
     mockGetPgClient.mockImplementationOnce(async (c: Context) => {
       c.header('X-Database-Source', sourceFailedIdentity)
-      return makeClient('throw', 354_000, true)
+      return makeClient('throw', 354_000)
     })
 
     const resFailed = await app.request('http://localhost/')
-    expect(resFailed.status).toBe(200)
+    expect(resFailed.status).toBe(503)
     const bodyFailed = await resFailed.json() as Record<string, any>
     expect(bodyFailed.replica_routing).toMatchObject({
       status: 'skipped',
@@ -508,26 +478,7 @@ describe('replication data canary cache TTL', () => {
     expect(putFailed).toHaveLength(1)
     expect(putFailed[0].cacheControl).toBe('public, s-maxage=300')
 
-    // Case 2: identity query returns nulls -> canary still runs ('ok'), cached for 300s.
-    const sourceNullIdentity = `HYPERDRIVE_CAPGO_READ_EU_ID_NULL_${crypto.randomUUID()}`
-    mockGetPgClient.mockImplementationOnce(async () => makeClient(primaryIdentity, 354_000))
-    mockGetPgClient.mockImplementationOnce(async (c: Context) => {
-      c.header('X-Database-Source', sourceNullIdentity)
-      return makeClient(nullIdentity, 354_000)
-    })
-
-    const resNull = await app.request('http://localhost/')
-    const bodyNull = await resNull.json() as Record<string, any>
-    expect(bodyNull.data_canary).toMatchObject({
-      status: 'ok',
-      cached: false,
-      expires_at: new Date(t0.getTime() + 300 * 1000).toISOString(),
-    })
-    const putNull = putCalls.filter(call => call.url.includes(encodeURIComponent(`app_versions:${sourceNullIdentity}`)))
-    expect(putNull).toHaveLength(1)
-    expect(putNull[0].cacheControl).toBe('public, s-maxage=300')
-
-    // Case 3: verified distinct replica -> 'ok' canary uses 3600s TTL.
+    // Case 2: physical standby -> 'ok' canary uses 3600s TTL.
     const sourceVerified = `HYPERDRIVE_CAPGO_READ_EU_ID_OK_${crypto.randomUUID()}`
     mockGetPgClient.mockImplementationOnce(async () => makeClient(primaryIdentity, 354_000))
     mockGetPgClient.mockImplementationOnce(async (c: Context) => {

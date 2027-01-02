@@ -52,7 +52,6 @@ import {
   ackServingPolicySync,
   checkPluginStateAppExists,
   checkReplicaCommitMarkerLocal,
-  checkReplicaCommitMarkerSubscription,
   claimPluginStateGc,
   claimPluginStateSync,
   claimServingPolicySyncSource,
@@ -287,14 +286,9 @@ export function createPluginStateSourceReader(c: SyncContext, deadline: number, 
           pg = await getPgClient(c, 'eu-replica')
           return await withPgTransaction(pg, async (client) => {
             const db = getPgExecutor(client, { logger: false })
-            // On a logical subscriber a heartbeat can stream before source tables
-            // finish their initial copy, so all inputs must stream in its
-            // subscription. A physical standby replays WAL in order and needs
-            // only the marker. Local/CI uses an explicitly configured fixture.
-            const localFixture = getEnv(c, 'ENV_NAME').endsWith('-local') && Boolean(getEnv(c, 'LOCAL_READ_REPLICA_SUPABASE_DB_URL'))
-            const marker = localFixture
-              ? await checkReplicaCommitMarkerLocal.run(db, { requiredCommitAt })
-              : await checkReplicaCommitMarkerSubscription.run(db, { requiredCommitAt })
+            // A physical standby replays WAL in order, and a session Hyperdrive
+            // routed to the primary sees every commit, so the marker is enough.
+            const marker = await checkReplicaCommitMarkerLocal.run(db, { requiredCommitAt })
             if (marker?.ready !== true)
               throw new Error('EU source commit marker has not reached the claimed change')
             return run(db)

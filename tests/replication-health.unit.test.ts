@@ -7,14 +7,11 @@ import {
   evaluateSlotStatus,
   evaluateUpdatesCachePurgeBacklog,
   failedBacklog,
-  isReplicaIdentityDistinct,
-  isRoutedToPrimary,
   PLUGIN_STATE_SYNC_STALE_SECONDS,
   REPLICA_FRESHNESS_THRESHOLD_SECONDS,
   summarizeReplicationProblems,
   UPDATES_CACHE_PURGE_STALE_SECONDS,
 } from '../backend/functions/_backend/public/replication_health.ts'
-import { resolveSubscriptionCheck } from '../backend/functions/_backend/public/replication.ts'
 
 const physical = { in_recovery: true, marker_age_seconds: 4, replay_age_seconds: 4 }
 
@@ -27,10 +24,6 @@ describe('replica freshness', () => {
       primary_marker_age_seconds: 2,
       reasons: [],
     })
-  })
-
-  it('reports a logical subscriber as logical', () => {
-    expect(evaluateReplicaFreshness({ ...physical, in_recovery: false, replay_age_seconds: null }, 2).replica_type).toBe('logical')
   })
 
   it('blames the replica when only the replica marker is stale', () => {
@@ -137,94 +130,7 @@ describe('logical slot status', () => {
   })
 })
 
-describe('subscription check on a physical replica', () => {
-  const disabledShim = {
-    status: 'ko' as const,
-    checked_at: '2026-12-16T12:00:00.000Z',
-    threshold_seconds: 180,
-    subscriptions: [],
-    reasons: ['subscription_disabled'],
-  }
-
-  it('skips the subscription check on a physical standby (disabled shim is not health)', () => {
-    expect(resolveSubscriptionCheck(true, { status: 'fulfilled', value: disabledShim })).toMatchObject({
-      status: 'skipped',
-      reasons: ['physical_replica'],
-    })
-  })
-
-  it('skips on a physical standby even if the subscription query failed', () => {
-    expect(resolveSubscriptionCheck(true, { status: 'rejected', reason: new Error('boom') }).status).toBe('skipped')
-  })
-
-  it('keeps today\'s rule on a logical subscriber', () => {
-    expect(resolveSubscriptionCheck(false, { status: 'fulfilled', value: disabledShim })).toBe(disabledShim)
-  })
-
-  it('keeps today\'s rule when the replica type is unknown', () => {
-    expect(resolveSubscriptionCheck(null, { status: 'fulfilled', value: disabledShim })).toBe(disabledShim)
-  })
-
-  it('fails a logical subscriber whose subscription query failed', () => {
-    expect(resolveSubscriptionCheck(false, { status: 'rejected', reason: new Error('boom') })).toMatchObject({
-      status: 'ko',
-      reasons: ['replica_check_failed'],
-    })
-  })
-})
-
 describe('replica binding routed to the primary', () => {
-  const primary = { in_recovery: false, server_addr: '10.206.6.45/32', started_at: '2026-12-18 11:51:23.546654+00' }
-  const standby = { in_recovery: true, server_addr: '10.206.129.1/32', started_at: '2026-12-18 11:52:26.188936+00' }
-  const subscriber = { in_recovery: false, server_addr: '10.1.2.3/32', started_at: '2026-12-01 00:00:00+00' }
-  const noSubscription = {
-    status: 'ko' as const,
-    checked_at: '2026-12-18T12:09:35.263Z',
-    threshold_seconds: 180,
-    subscriptions: [],
-    reasons: ['no_subscription'],
-  }
-
-  it('detects a replica session that runs on the primary', () => {
-    expect(isRoutedToPrimary(primary, primary)).toBe(true)
-  })
-
-  it('does not flag a physical standby or a separate logical subscriber', () => {
-    expect(isRoutedToPrimary(standby, primary)).toBe(false)
-    expect(isRoutedToPrimary(subscriber, primary)).toBe(false)
-  })
-
-  it('does not flag a server restarted at another time on the same address', () => {
-    expect(isRoutedToPrimary({ ...primary, started_at: '2026-12-01 00:00:00+00' }, primary)).toBe(false)
-  })
-
-  it('does not decide without both identities', () => {
-    expect(isRoutedToPrimary(null, primary)).toBe(false)
-    expect(isRoutedToPrimary(primary, null)).toBe(false)
-    expect(isRoutedToPrimary({ ...primary, server_addr: null }, { ...primary, server_addr: null })).toBe(false)
-  })
-
-  it('confirms distinct replica identity only when both servers are known and different', () => {
-    expect(isReplicaIdentityDistinct(standby, primary)).toBe(true)
-    expect(isReplicaIdentityDistinct(subscriber, primary)).toBe(true)
-    expect(isReplicaIdentityDistinct({ ...primary, started_at: '2026-12-01 00:00:00+00' }, primary)).toBe(true)
-    expect(isReplicaIdentityDistinct({ ...standby, server_addr: null }, { ...primary, server_addr: null })).toBe(true)
-
-    expect(isReplicaIdentityDistinct(primary, primary)).toBe(false)
-    expect(isReplicaIdentityDistinct(null, primary)).toBe(false)
-    expect(isReplicaIdentityDistinct(standby, null)).toBe(false)
-    expect(isReplicaIdentityDistinct({ ...standby, started_at: null }, primary)).toBe(false)
-    expect(isReplicaIdentityDistinct({ ...primary, server_addr: null }, { ...primary, server_addr: null })).toBe(false)
-    expect(isReplicaIdentityDistinct({ ...subscriber, server_addr: null }, primary)).toBe(false)
-  })
-
-  it('skips the subscription check instead of failing with no_subscription', () => {
-    expect(resolveSubscriptionCheck(false, { status: 'fulfilled', value: noSubscription }, true)).toMatchObject({
-      status: 'skipped',
-      reasons: ['replica_routed_to_primary'],
-    })
-  })
-
   it('reports misrouting as a warning that does not fail the probe', () => {
     expect(evaluateReplicaRouting(true, true, true)).toEqual({
       status: 'warning',
@@ -241,19 +147,19 @@ describe('replication problem summary for Discord', () => {
   it('lists failing checks with their reasons and skips healthy ones', () => {
     expect(summarizeReplicationProblems({
       slots: { status: 'skipped', reasons: [] },
-      subscription: { status: 'ko', reasons: ['no_subscription'] },
+      replica_freshness: { status: 'ko', reasons: ['replica_behind'] },
       data_canary: { status: 'ok', reasons: [] },
       updates_cache_purge: { status: 'ko', reasons: ['updates_cache_purge_stale'] },
       replica_routing: { status: 'warning', reasons: ['replica_routed_to_primary'] },
       missing: undefined,
     })).toEqual([
-      'subscription: no_subscription',
+      'replica_freshness: replica_behind',
       'updates_cache_purge: updates_cache_purge_stale',
       'replica_routing (warning): replica_routed_to_primary',
     ])
   })
 
   it('returns nothing when every check passes', () => {
-    expect(summarizeReplicationProblems({ subscription: { status: 'skipped', reasons: ['physical_replica'] } })).toEqual([])
+    expect(summarizeReplicationProblems({ replica_freshness: { status: 'skipped', reasons: ['no_replica_connection'] } })).toEqual([])
   })
 })
