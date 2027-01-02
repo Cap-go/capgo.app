@@ -2,7 +2,6 @@ import { runSqlScript } from '../scripts/run-sql-script.ts'
 import type { PoolClient } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
 import { sql } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
@@ -49,8 +48,9 @@ describe('EU source commit barrier and primary progress', () => {
     await control.query(`CREATE DATABASE ${replicaName}`)
     replica = new Client({ connectionString: replicaUrl.href })
     await replica.connect()
-    vi.stubEnv('ENV_NAME', 'capgo_api-local')
-    vi.stubEnv('LOCAL_READ_REPLICA_SUPABASE_DB_URL', replicaUrl.href)
+    // The production path: the EU binding on a server outside recovery, as
+    // when Hyperdrive routes it to the primary.
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
     // A separate local database models an independently applied EU snapshot.
     // It deliberately contains no primary queue/control tables or functions.
     await runSqlScript(replica, `CREATE TABLE public.read_replica_commit_marker(id smallint PRIMARY KEY, committed_at timestamptz NOT NULL);
@@ -96,28 +96,9 @@ describe('EU source commit barrier and primary progress', () => {
     expect((await load()).status).toBe(500)
     expect((await replica.query('SELECT deleted FROM public.app_versions')).rows[0].deleted).toBe(false)
     await replica.query('UPDATE public.read_replica_commit_marker SET committed_at = $1', [barrier])
-    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
-    // A fresh marker is insufficient if its source tables are not streaming.
-    expect((await load()).status).toBe(500)
-    vi.stubEnv('ENV_NAME', 'capgo_api-local')
     const response = await load()
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ deleted: false, size: '128' })
-  })
-
-  it('accepts a physical standby on marker freshness alone and still rejects a trailing marker', async () => {
-    const markerSql = (await readFile(new URL('../backend/functions/_backend/triggers/queries/plugin_state_sync/check_replica_commit_marker_subscription.sql', import.meta.url), 'utf8'))
-      .replace(':requiredCommitAt', '$1')
-    expect(markerSql).toContain('pg_catalog.pg_is_in_recovery() OR EXISTS')
-    // CI has no physical standby, so model one by forcing the recovery branch on this
-    // subscription-less database. The freshness comparison must still gate readiness.
-    const asStandby = markerSql.replace('pg_catalog.pg_is_in_recovery()', 'true')
-    const ready = async (query: string, barrier: string) => (await replica.query(query, [barrier])).rows[0].ready
-    const current = (await replica.query('SELECT committed_at::text AS at FROM public.read_replica_commit_marker WHERE id = 1')).rows[0].at
-    expect(await ready(asStandby, current)).toBe(true)
-    expect(await ready(asStandby, '2999-01-01')).toBe(false)
-    // Not a standby and no logical subscription: a fresh marker alone is insufficient.
-    expect(await ready(markerSql, current)).toBe(false)
   })
 
   it('reserves strictly increasing source commit barriers even when the stored marker is ahead of the wall clock', async () => rollback(async () => {

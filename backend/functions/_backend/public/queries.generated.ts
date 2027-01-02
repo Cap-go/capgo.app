@@ -1096,33 +1096,6 @@ export declare namespace getReplicaFreshness {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "in_recovery"; decode(value: string): boolean }, { readonly name: "marker_age_seconds"; decode(value: string): string }, { readonly name: "replay_age_seconds"; decode(value: string): string }] } }
 }
 
-export const getSubscriptionHealth = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT\n  s.subname,\n  s.subenabled,\n  COALESCE(bool_or(ss.pid IS NOT NULL), false) AS has_apply_worker,\n  COALESCE(bool_or(ss.last_msg_receipt_time IS NOT NULL), false) AS has_recent_receipt,\n  MAX(EXTRACT(EPOCH FROM (now() - ss.last_msg_receipt_time)))\n    FILTER (WHERE ss.last_msg_receipt_time IS NOT NULL) AS apply_lag_seconds,\n  MAX(ss.last_msg_receipt_time) AS last_msg_receipt_time\nFROM pg_subscription s\nLEFT JOIN pg_stat_subscription ss ON ss.subname = s.subname\nGROUP BY s.subname, s.subenabled\nORDER BY s.subname\n",
-  params: [],
-  cardinality: "many",
-  readOnly: true,
-  text: "SELECT\n  s.subname,\n  s.subenabled,\n  COALESCE(bool_or(ss.pid IS NOT NULL), false) AS has_apply_worker,\n  COALESCE(bool_or(ss.last_msg_receipt_time IS NOT NULL), false) AS has_recent_receipt,\n  MAX(EXTRACT(EPOCH FROM (now() - ss.last_msg_receipt_time)))\n    FILTER (WHERE ss.last_msg_receipt_time IS NOT NULL) AS apply_lag_seconds,\n  MAX(ss.last_msg_receipt_time) AS last_msg_receipt_time\nFROM pg_subscription s\nLEFT JOIN pg_stat_subscription ss ON ss.subname = s.subname\nGROUP BY s.subname, s.subenabled\nORDER BY s.subname",
-  order: [],
-  marks: [],
-  inputs: {},
-  columns: [["subname","text"],["subenabled","bool"],["has_apply_worker","bool"],["has_recent_receipt","bool"],["apply_lag_seconds","decimal"],["last_msg_receipt_time","timestamptz"]],
-  readers: { bool: reylo.readBool, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "subname": v[0], "subenabled": v[1], "has_apply_worker": v[2], "has_recent_receipt": v[3], "apply_lag_seconds": v[4], "last_msg_receipt_time": v[5] }),
-  key: ["subname","subenabled"],
-  outer: {"order":true},
-  source: "backend/functions/_backend/public/queries/replication/get_subscription_health.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getSubscriptionHealth.Params, getSubscriptionHealth.Row, "many", "postgres", getSubscriptionHealth.QueryError> & QueryColumns<getSubscriptionHealth.Row> & {
-  readonly source: string;
-  readonly "~standard": getSubscriptionHealth.StandardQuery;
-};
-export declare namespace getSubscriptionHealth {
-  type Params = Record<string, never>;
-  type Row = { subname: string; subenabled: boolean; has_apply_worker: boolean; has_recent_receipt: boolean; apply_lag_seconds: string | null; last_msg_receipt_time: string | null };
-  type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "subname"; decode(value: string): string }, { readonly name: "subenabled"; decode(value: string): boolean }, { readonly name: "has_apply_worker"; decode(value: string): boolean }, { readonly name: "has_recent_receipt"; decode(value: string): boolean }, { readonly name: "apply_lag_seconds"; decode(value: string): string }, { readonly name: "last_msg_receipt_time"; decode(value: string): string }] } }
-}
-
 export const getUpdatesCachePurgeBacklog = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH overdue AS (\n  SELECT EXTRACT(EPOCH FROM (now() - pending.due_at)) AS overdue_seconds\n  FROM public.updates_cache_purge_pending pending\n  WHERE pending.due_at <= now()\n    AND (pending.lease_token IS NULL OR pending.leased_until <= now())\n)\nSELECT\n  (SELECT count(*) FROM public.updates_cache_purge_pending) AS pending_count,\n  (SELECT count(*) FROM overdue WHERE overdue.overdue_seconds > :staleAfterSeconds::numeric) AS stale_count,\n  (SELECT max(overdue.overdue_seconds) FROM overdue) AS oldest_overdue_seconds\n",
   params: ["staleAfterSeconds"],

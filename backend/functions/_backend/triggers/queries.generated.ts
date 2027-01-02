@@ -279,32 +279,6 @@ export declare namespace checkReplicaCommitMarkerLocal {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "ready"; decode(value: string): boolean }] } }
 }
 
-export const checkReplicaCommitMarkerSubscription = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT committed_at >= :requiredCommitAt::timestamptz AND (pg_catalog.pg_is_in_recovery() OR EXISTS (\n  SELECT 1 FROM pg_catalog.pg_subscription_rel marker_rel\n  WHERE marker_rel.srrelid = 'public.read_replica_commit_marker'::regclass AND marker_rel.srsubstate = 'r'\n    AND (SELECT count(*) FROM pg_catalog.pg_subscription_rel source_rel\n      JOIN pg_catalog.pg_class source_table ON source_table.oid = source_rel.srrelid\n      JOIN pg_catalog.pg_namespace source_schema ON source_schema.oid = source_table.relnamespace\n      WHERE source_rel.srsubid = marker_rel.srsubid AND source_rel.srsubstate = 'r'\n        AND source_schema.nspname = 'public'\n        AND source_table.relname = ANY (ARRAY['apps', 'orgs', 'stripe_info', 'channels', 'channel_devices',\n          'app_versions', 'version_files', 'delta_files', 'delta_sessions', 'read_replica_commit_marker']::text[])) = 10\n)) AS ready\nFROM public.read_replica_commit_marker\nWHERE id = 1\n",
-  params: ["requiredCommitAt"],
-  cardinality: "maybeOne",
-  text: "SELECT committed_at >= $1::timestamptz AND (pg_catalog.pg_is_in_recovery() OR EXISTS (\n  SELECT 1 FROM pg_catalog.pg_subscription_rel marker_rel\n  WHERE marker_rel.srrelid = 'public.read_replica_commit_marker'::regclass AND marker_rel.srsubstate = 'r'\n    AND (SELECT count(*) FROM pg_catalog.pg_subscription_rel source_rel\n      JOIN pg_catalog.pg_class source_table ON source_table.oid = source_rel.srrelid\n      JOIN pg_catalog.pg_namespace source_schema ON source_schema.oid = source_table.relnamespace\n      WHERE source_rel.srsubid = marker_rel.srsubid AND source_rel.srsubstate = 'r'\n        AND source_schema.nspname = 'public'\n        AND source_table.relname = ANY (ARRAY['apps', 'orgs', 'stripe_info', 'channels', 'channel_devices',\n          'app_versions', 'version_files', 'delta_files', 'delta_sessions', 'read_replica_commit_marker']::text[])) = 10\n)) AS ready\nFROM public.read_replica_commit_marker\nWHERE id = 1",
-  order: ["requiredCommitAt"],
-  marks: [[23,25]],
-  inputs: {"requiredCommitAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false}},
-  columns: [["ready","bool"]],
-  readers: { bool: reylo.readBool },
-  row: (v) => ({ "ready": v[0] }),
-  valueChecks: { time: reylo.timeCheck },
-  outer: {},
-  source: "backend/functions/_backend/triggers/queries/plugin_state_sync/check_replica_commit_marker_subscription.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<checkReplicaCommitMarkerSubscription.Params, checkReplicaCommitMarkerSubscription.Row, "maybeOne", "postgres", checkReplicaCommitMarkerSubscription.QueryError> & QueryColumns<checkReplicaCommitMarkerSubscription.Row> & {
-  readonly source: string;
-  readonly "~standard": checkReplicaCommitMarkerSubscription.StandardQuery;
-};
-export declare namespace checkReplicaCommitMarkerSubscription {
-  type Params = { requiredCommitAt: string };
-  type Row = { ready: boolean | null };
-  type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "ready"; decode(value: string): boolean }] } }
-}
-
 export const claimPluginStateGc = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.claim_plugin_state_gc() AS result\n",
   params: [],
