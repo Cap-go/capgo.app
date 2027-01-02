@@ -352,5 +352,5 @@ export function normalizeAnalyticsEngineCursorTime(cursorTime: string): string |
 
   const utcDate = new Date(Date.UTC(year, month - 1, day, timeInfo.hour, timeInfo.minute, timeInfo.second) - timeInfo.offsetMs)
   const pad2 = (value: number) => String(value).padStart(2, '0')
-  return `${utcDate.getUTCFullYear()}-${pad2(utcDate.getUTCMonth() + 1)}-${pad2(utcDate.getUTCDate())} ${pad2(utcDate.getUTCHours())}:${pad2(utcDate.getUTCMinutes())}:${pad2(utcDate.getUTCSeconds())}`
+  return `${String(utcDate.getUTCFullYear()).padStart(4, '0')}-${pad2(utcDate.getUTCMonth() + 1)}-${pad2(utcDate.getUTCDate())} ${pad2(utcDate.getUTCHours())}:${pad2(utcDate.getUTCMinutes())}:${pad2(utcDate.getUTCSeconds())}`
 }

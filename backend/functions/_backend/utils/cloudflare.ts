@@ -518,7 +518,8 @@ export function formatDateCF(date: string | Date | undefined | null) {
   if (Number.isNaN(normalizedDate.getTime()))
     return 'Invalid Date'
 
-  const year = normalizedDate.getUTCFullYear()
+  // Analytics Engine rejects toDateTime() with fewer than four year digits.
+  const year = String(normalizedDate.getUTCFullYear()).padStart(4, '0')
   const month = pad2(normalizedDate.getUTCMonth() + 1)
   const day = pad2(normalizedDate.getUTCDate())
   const hours = pad2(normalizedDate.getUTCHours())
@@ -1649,10 +1650,8 @@ ${whereClause}${tailClause}`
     }
     catch (e) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device count from Analytics Engine', error: serializeError(e), query: lastQuery })
-      if (needsPostFilter)
-        throw e
+      throw e
     }
-    return 0
   }
 
   const query = `SELECT COUNT(DISTINCT blob1) AS total
@@ -1666,8 +1665,8 @@ WHERE ${conditions.join(' AND ')}`
   }
   catch (e) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device count from Analytics Engine', error: serializeError(e), query })
+    throw e
   }
-  return 0
 }
 
 interface DeviceInfoCF {

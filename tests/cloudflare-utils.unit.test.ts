@@ -6,7 +6,7 @@ import { AnalyticsEngineSearchBudgetExceededError, buildAnalyticsEngineSqlContai
 import { buildReadBandwidthUsageQuery as buildPluginReadBandwidthUsageQuery, buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery, trackBandwidthUsageCF as trackPluginBandwidthUsageCF } from '../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts'
 import { lintAnalyticsEngineSql } from '../backend/functions/_backend/utils/analyticsEngineSqlLint.ts'
 import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, ReadDevicesIncompleteScanError, readDevicesCF, readDeviceUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../backend/functions/_backend/utils/cloudflare.ts'
-import { readDevices } from '../backend/functions/_backend/utils/stats.ts'
+import { countDevices, readDevices } from '../backend/functions/_backend/utils/stats.ts'
 import { readDevicesSB, readStatsVersionSB } from '../backend/functions/_backend/utils/supabase.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
@@ -975,6 +975,11 @@ describe('formatDateCF', () => {
   ] as const)('normalizes %s to a stable UTC SQL timestamp', (_name, input) => {
     expect(formatDateCF(input)).toBe('2026-03-17 09:08:07')
   })
+
+  it('pads years before 1000 to four digits', () => {
+    expect(formatDateCF('0001-01-01T00:00:00Z')).toBe('0001-01-01 00:00:00')
+    expect(normalizeAnalyticsEngineCursorTime('0500-01-01T00:00:00Z')).toBe('0500-01-01 00:00:00')
+  })
 })
 
 function createDeviceUsageContext() {
@@ -1390,6 +1395,23 @@ describe('runQueryToCFA rate-limit retries', () => {
     expect(error?.cause?.moreInfo).toEqual({ app_id: 'com.example.app' })
     expect(error?.cause?.originalCause).toMatchObject({ status })
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    [422, 503, undefined],
+    [422, 503, 'pixel'],
+    [429, 429, undefined],
+    [429, 429, 'pixel'],
+  ])('reports an Analytics Engine %i count failure as %i (search: %s)', async (status, expected, search) => {
+    pgMocks.runtimeKey = 'workerd'
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('upstream failure', { status, headers: { 'Retry-After': '30' } })))
+    const ctx = {
+      ...createContextMock(),
+      env: { ...createContextMock().env, DEVICE_INFO: {} },
+    } as unknown as Context
+
+    await expect(countDevices(ctx, 'com.example.app', false, [], undefined, search))
+      .rejects.toMatchObject({ status: expected, cause: { error: 'cannot_count_devices' } })
   })
 
   it('does not expose raw Postgres fallback error messages in device responses', async () => {
