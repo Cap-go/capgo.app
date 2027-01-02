@@ -484,6 +484,22 @@ describe('billing page race guards and error recovery', () => {
     expect(mocks.getBillingOverview.mock.calls).toEqual([['org-b']])
   })
 
+  it('keeps the mounted setup intent when a saved-card retry fails late', async () => {
+    const payment = Promise.withResolvers<{ status: string }>()
+    mocks.payOpenInvoice.mockReturnValueOnce(payment.promise)
+    await mountBilling()
+    document.querySelector<HTMLButtonElement>('[data-test="billing-pay-now"]')!.click()
+    await settle()
+    expect(mocks.payOpenInvoice).toHaveBeenCalledOnce()
+    document.querySelector<HTMLButtonElement>('[data-test="billing-update-card"]')!.click()
+    await settle()
+    const mode = () => document.querySelector('[data-stub="CardFormModal"]')?.getAttribute('data-mode')
+    expect(mode()).toBe('setup')
+    payment.resolve({ status: 'failed' })
+    await settle()
+    expect(mode()).toBe('setup')
+  })
+
   it('locks payNow before async permission check and prevents double payment calls', async () => {
     let resolvePerm!: (allowed: boolean) => void
     mocks.checkPermissions
