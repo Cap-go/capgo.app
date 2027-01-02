@@ -16,6 +16,7 @@ useSimulatorViewerStatus()
 const { t } = useI18n()
 const [DefineHandle, SimulatorHandle] = createReusableTemplate()
 const launcher = ref<HTMLElement>()
+const panel = ref<HTMLElement>()
 const loading = ref(true)
 const left = ref(false)
 const height = ref(65)
@@ -23,12 +24,18 @@ let pointer: { id: number, x: number, y: number } | undefined
 let moved = false
 
 watch(simulatorVisible, async (visible) => {
-  if (visible)
-    return
-  // Let the modal restore a valid opener first. Browsers can drop focus when
-  // the launcher or compact panel becomes display:none.
   await nextTick()
-  if (!simulatorVisible.value && simulatorViewer.value && (!document.activeElement || document.activeElement === document.body || document.activeElement.closest('#simulator-layer')))
+  if (visible !== simulatorVisible.value || !simulatorViewer.value)
+    return
+  if (visible) {
+    // Only the fullscreen modal manages focus on entry.
+    if (simulatorCompact.value)
+      panel.value?.querySelector('button')?.focus({ preventScroll: true })
+    return
+  }
+  // Keep the modal's restored opener unless focus was lost or hidden.
+  const focused = document.activeElement
+  if (!focused || focused === document.body || panel.value?.contains(focused))
     launcher.value?.querySelector('button')?.focus({ preventScroll: true })
 })
 
@@ -107,6 +114,7 @@ function activate(event: MouseEvent) {
   <BillingModal :open="simulatorVisible" :floating="simulatorCompact" :title="t('simulator')" fullscreen @close="toggleSimulatorViewer">
     <div
       id="simulator-layer"
+      ref="panel"
       class="pointer-events-auto bg-black"
       :class="simulatorCompact ? ['simulator-mini', left ? 'left-[calc(var(--safe-area-left)+0.5rem)]' : 'right-[calc(var(--safe-area-right)+0.5rem)]'] : 'h-full safe-areas pt-safe'"
       :style="{ '--handle-y': `${height}vh` }"

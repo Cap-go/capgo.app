@@ -89,6 +89,9 @@ describe('simulator viewer', () => {
       expect(document.activeElement).toBe(toggle)
       toggle.click()
       await nextTick()
+      await nextTick()
+      expect(document.activeElement).toBe(dialog.querySelector('[aria-label="simulator-expand"]'))
+      expect(dialog.querySelector('iframe')).toBe(frame)
       dialog.querySelector<HTMLButtonElement>('[aria-label="simulator-dismiss"]')!.click()
       expect(simulatorViewer.value).toBeUndefined()
     }
