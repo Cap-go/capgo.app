@@ -10,6 +10,10 @@ export const simulatorViewer = shallowRef<Viewer>()
 const expanded = ref(false)
 export const simulatorVisible = computed(() => !!simulatorViewer.value && expanded.value)
 
+export function collapseSimulatorViewer() {
+  expanded.value = false
+}
+
 export function toggleSimulatorViewer() {
   expanded.value = !expanded.value
 }

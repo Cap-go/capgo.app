@@ -2,8 +2,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref } from 'vue'
 import DashboardLayout from '../src/layouts/default.vue'
+import { dismissSimulatorViewer, openNativeSimulator, simulatorViewer, simulatorVisible, toggleSimulatorViewer } from '../src/services/simulatorViewer'
 
 const state = vi.hoisted(() => ({
+  native: false,
   organizations: [] as { gid: string, app_count: number }[],
   indexedApps: [] as { app_id: string }[],
   freshApps: undefined as { app_id: string, need_onboarding: boolean, onboarding?: unknown }[] | undefined,
@@ -13,6 +15,8 @@ const state = vi.hoisted(() => ({
   eq: vi.fn(),
 }))
 
+vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => state.native, getPlatform: () => state.native ? 'ios' : 'web' } }))
+vi.mock('~/components/dashboard/SimulatorLayer.vue', () => ({ __esModule: true, default: { render: () => null } }))
 vi.mock('vue-router', () => ({ useRoute: () => state.route }))
 vi.mock('~/services/console', () => ({
   useConsole: () => ({ from: state.from }),
@@ -28,7 +32,7 @@ vi.mock('~/stores/organization', () => ({
   }),
 }))
 vi.mock('~/composables/useNativeChrome', () => ({
-  isNativeChromeEnabled: false,
+  get isNativeChromeEnabled() { return state.native },
   useNativeChrome: () => ({ goBack: vi.fn(), canGoBack: false, showBack: ref(false), isWebTabbarActive: ref(false) }),
 }))
 vi.mock('~/composables/useEdgeSwipeBack', () => ({ useEdgeSwipeBack: vi.fn() }))
@@ -54,6 +58,8 @@ afterEach(() => {
   mountedApp = undefined
   document.body.innerHTML = ''
   localStorage.clear()
+  state.native = false
+  dismissSimulatorViewer()
   state.freshApps = undefined
   vi.clearAllMocks()
 })
@@ -118,4 +124,24 @@ describe('dashboard exploration banner eligibility', () => {
     expect(container.querySelector('[data-test="explore-banner"]')?.textContent ?? null).toBe(state.app.app_id)
     expect(state.from).not.toHaveBeenCalled()
   })
+})
+
+it('releases native navigation when the dashboard unmounts for a preview and keeps the simulator available', async () => {
+  state.native = true
+  state.organizations = []
+  mountedApp = createApp(DashboardLayout)
+  mountedApp.component('RouterView', { render: () => null })
+  mountedApp.mount(document.createElement('div'))
+  openNativeSimulator('first', 'https://viewer.example.com/s/first/')
+  await nextTick()
+  openNativeSimulator('second', 'https://viewer.example.com/s/second/')
+  await nextTick()
+  expect(simulatorVisible.value).toBe(true)
+
+  mountedApp.unmount()
+  mountedApp = undefined
+  expect(simulatorVisible.value).toBe(false)
+  expect(simulatorViewer.value?.id).toBe('second')
+  toggleSimulatorViewer()
+  expect(simulatorVisible.value).toBe(true)
 })

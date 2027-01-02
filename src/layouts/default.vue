@@ -2,14 +2,14 @@
 import type { OrganizationApp } from '~/stores/organization'
 import { Capacitor } from '@capacitor/core'
 import { useLocalStorage, useMediaQuery } from '@vueuse/core'
-import { computed, defineAsyncComponent, ref, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import LogAsDialogField from '~/components/LogAsDialogField.vue'
 import { useEdgeSwipeBack } from '~/composables/useEdgeSwipeBack'
 import { isNativeChromeEnabled, useNativeChrome } from '~/composables/useNativeChrome'
 import { useRealtimeCLIFeed } from '~/composables/useRealtimeCLIFeed'
 import { useConsole } from '~/services/console'
-import { simulatorViewer } from '~/services/simulatorViewer'
+import { collapseSimulatorViewer, simulatorViewer } from '~/services/simulatorViewer'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
@@ -133,6 +133,8 @@ useRealtimeCLIFeed()
 // Navbar renders interactive breadcrumbs + alerts (replacing the old native
 // navbar and stacked horizontal segment rows).
 const nativeChrome = isNativeChromeEnabled
+// Other layouts (including the scanner) share native navigation but have no viewer.
+onBeforeUnmount(collapseSimulatorViewer)
 const contentShell = useTemplateRef<HTMLElement>('contentShell')
 const { goBack, canGoBack, showBack, isWebTabbarActive } = useNativeChrome({ navbar: false, webTabbar: true })
 watch(isWebTabbarActive, (active) => {
