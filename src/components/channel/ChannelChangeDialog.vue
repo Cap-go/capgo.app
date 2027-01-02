@@ -17,7 +17,7 @@ import { useDialogV2Store } from '~/stores/dialogv2'
 // most three real example devices that show what happens and why.
 const { t } = useI18n()
 const dialogStore = useDialogV2Store()
-const { state, impact, previousBundle, compatibility, compatibilityGated } = useChannelChangeState()
+const { state, impact, previousBundle, compatibility, compatibilityFailed, compatibilityGated } = useChannelChangeState()
 
 const open = computed(() => dialogStore.showDialog && dialogStore.dialogOptions?.id === CHANNEL_CHANGE_DIALOG_ID && !!state.options)
 const options = computed(() => state.options)
@@ -248,7 +248,9 @@ function choose(choice: 'previous' | 'builtin') {
               <template v-else>{{ t('channel-revert-option-previous-generic') }}</template>
             </span>
             <span class="block text-sm text-slate-600 dark:text-slate-400">
-              {{ previousBundle || state.loading ? t('channel-revert-option-previous-desc') : t('channel-revert-option-previous-unavailable') }}
+              <template v-if="previousBundle || state.loading">{{ t('channel-revert-option-previous-desc') }}</template>
+              <template v-else-if="state.failed">{{ t('channel-revert-option-previous-failed') }}</template>
+              <template v-else>{{ t('channel-revert-option-previous-unavailable') }}</template>
             </span>
           </span>
         </label>
@@ -315,12 +317,12 @@ function choose(choice: 'previous' | 'builtin') {
         </p>
       </div>
       <p
-        v-if="isRevert && state.choice === 'previous' && state.previousCompat.failed"
+        v-if="compatibilityFailed"
         class="flex gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-100"
         data-test="channel-revert-compat-failed"
       >
         <IconWarning class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <span class="min-w-0">{{ t('channel-revert-compat-check-failed', { bundle: previousBundle?.name ?? '' }) }}</span>
+        <span class="min-w-0">{{ t('channel-revert-compat-check-failed', { bundle: (isRevert ? previousBundle?.name : options.bundle?.name) ?? '' }) }}</span>
       </p>
 
       <p v-if="isRevert && !state.choice" class="text-sm text-slate-500 dark:text-slate-400">

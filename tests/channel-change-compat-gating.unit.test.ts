@@ -1,12 +1,26 @@
 import type { ChannelImpactResponse, ChannelImpactResult } from '../src/services/channelImpact'
-import { describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const query: any = new Proxy(() => query, {
+  get: (_, key) => key === 'then'
+    ? (resolve: (value: unknown) => void) => resolve({ data: [{ id: 1 }], error: null })
+    : key === 'single' ? async () => ({ data: { name: 'production', version: 10, current: { name: '1.1.0' } }, error: null }) : query,
+})
 vi.mock('~/services/console', () => ({
   getConsoleApiHost: () => 'http://localhost',
-  useConsole: () => ({}),
+  useConsole: () => ({ from: query, auth: { getSession: async () => ({ data: { session: { access_token: 'token', user: { id: 'user' } } } }) } }),
+}))
+vi.mock('~/modules/i18n', () => ({ i18n: { global: { t: (key: string) => key } } }))
+vi.mock('vue-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('~/services/nativePackageCompatibility', () => ({
+  readBundleChannelCompatibility: async () => { throw new Error('check failed') },
 }))
 
-const { isNativeChangeGatedByStrategy, nativeChangeReachesCurrentStoreBuilds } = await import('../src/services/channelImpact')
+const { invalidateChannelImpact, isNativeChangeGatedByStrategy, nativeChangeReachesCurrentStoreBuilds } = await import('../src/services/channelImpact')
+const { confirmChannelChange, setRevertChoice, useChannelChangeState } = await import('../src/composables/useChannelChangeConfirm')
+const { confirmAndRollbackChannel } = await import('../src/services/channelRollback')
+const { useDialogV2Store } = await import('../src/stores/dialogv2')
 
 function response(strategy: ChannelImpactResponse['channel']['strategy'], currentName: string | null): ChannelImpactResponse {
   return {
@@ -92,5 +106,76 @@ describe('nativeChangeReachesCurrentStoreBuilds', () => {
     expect(nativeChangeReachesCurrentStoreBuilds({ ...unguarded, channel: { ...unguarded.channel, under_native_guard: false } }, impact('8.0.54'))).toBe(true)
     expect(nativeChangeReachesCurrentStoreBuilds(guarded(null), impact('8.0.54'))).toBe(true)
     expect(nativeChangeReachesCurrentStoreBuilds(guarded('release-b'), impact('release-a'))).toBe(true)
+  })
+})
+
+describe('failed impact and compatibility checks', () => {
+  const previous = { id: 9, name: '1.0.0' }
+  const dialog = useChannelChangeState()
+  const fetchMock = vi.fn()
+  const settle = () => new Promise(resolve => setTimeout(resolve))
+  const confirmButton = () => useDialogV2Store().dialogOptions.buttons!.find(button => button.id === 'channel-change-confirm')!
+  const openRevert = async (previousCompatibility = async (): Promise<any> => null) => {
+    const result = confirmChannelChange({ appId: 'com.test.app', channelId: 1, channelName: 'production', action: 'revert', previousCompatibility })
+    await settle()
+    return { result }
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    invalidateChannelImpact()
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+  afterEach(async () => {
+    await useDialogV2Store().closeDialog()
+    await settle()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('only treats no_previous_bundle as missing history', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ error: 'no_previous_bundle' }, { status: 400 }))
+    fetchMock.mockResolvedValueOnce(Response.json(response('major', '1.1.0')))
+    await openRevert()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(dialog.state.failed).toBe(false)
+  })
+
+  it('reports any other error as a failed preview', async () => {
+    fetchMock.mockImplementation(async () => Response.json({ error: 'fetch_error' }, { status: 400 }))
+    await openRevert()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(dialog.state.failed).toBe(true)
+  })
+
+  it('allows the rollback when the device counts and the compatibility check fail', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ ...response('major', '1.1.0'), previous_bundle: previous, population_unavailable: true }))
+    const { result } = await openRevert(async () => { throw new Error('check failed') })
+    setRevertChoice('previous')
+    await settle()
+    expect(dialog.state.failed).toBe(true)
+    expect(dialog.compatibilityFailed.value).toBe(true)
+    await useDialogV2Store().closeDialog(confirmButton())
+    expect(await result).toEqual({ confirmed: true, choice: 'previous', previousBundle: previous })
+  })
+
+  it('still warns about a reported incompatibility without device counts', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ ...response('major', '1.1.0'), population_unavailable: true }))
+    const compatibility = { packages: ['@capacitor/camera'], dependenciesPath: '/deps' }
+    void confirmChannelChange({ appId: 'com.test.app', channelId: 1, channelName: 'production', action: 'set', bundle: { id: 20, name: '2.0.0' }, compatibility })
+    await settle()
+    expect(dialog.compatibility.value).toEqual(compatibility)
+    expect(confirmButton()).toMatchObject({ text: 'channel-impact-accept-and-continue', role: 'danger' })
+  })
+
+  it('opens the history rollback confirm with a warning when the compatibility check fails', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json(response('major', '1.1.0')))
+    const rolledBack = confirmAndRollbackChannel({ appId: 'com.test.app', channelId: 1, bundle: previous, stillSameChannel: () => true, viewDependencies: () => {} })
+    await settle()
+    expect(dialog.compatibilityFailed.value).toBe(true)
+    await useDialogV2Store().closeDialog(confirmButton())
+    expect(await rolledBack).toBe(true)
   })
 })

@@ -3,7 +3,7 @@ import type { BundleChannelCompatibility } from '~/services/nativePackageCompati
 import type { DialogV2Button } from '~/stores/dialogv2'
 import { computed, reactive, watch } from 'vue'
 import { i18n } from '~/modules/i18n'
-import { fetchChannelImpact, formatImpactPercent, isNativeChangeGatedByStrategy } from '~/services/channelImpact'
+import { ChannelImpactError, fetchChannelImpact, formatImpactPercent, isNativeChangeGatedByStrategy } from '~/services/channelImpact'
 import { useDialogV2Store } from '~/stores/dialogv2'
 
 /**
@@ -38,10 +38,12 @@ export interface ChannelChangeOptions {
   /** Progressive rollout stopped by this change (revert, or a new stable bundle). */
   stopsRolloutTarget?: string | null
   compatibility?: ChannelChangeCompatibility | null
+  /** The native packages could not be checked: warn, and let the user continue. */
+  compatibilityFailed?: boolean
   /**
    * Revert: the native-package warning for rolling back to the previous bundle,
    * checked once the impact response names that bundle. Throws when it cannot
-   * be checked; the roll back choice then stays blocked.
+   * be checked; the user then gets a warning and can still roll back.
    */
   previousCompatibility?: (previous: ChannelImpactBundleRef) => Promise<ChannelChangeCompatibility | null>
   /** Overrides the default title and confirm label (e.g. "Rollback to this version" from the history table). */
@@ -107,12 +109,13 @@ async function loadImpact(options: ChannelChangeOptions) {
     }
     catch (error) {
       // A channel without history has no "previous" target: ask for the store version only.
-      if (options.action !== 'revert')
+      if (options.action !== 'revert' || !(error instanceof ChannelImpactError) || error.code !== 'no_previous_bundle')
         throw error
       response = await fetchChannelImpact({ appId: options.appId, channelId: options.channelId, targets: [{ kind: 'builtin' }] })
     }
     if (requestId === state.requestId) {
       state.response = response
+      state.failed = !!response.population_unavailable
       void checkPreviousCompatibility(options, response, requestId)
     }
   }
@@ -164,13 +167,13 @@ function compatibilityGated(): boolean {
   return isNativeChangeGatedByStrategy(state.response, selectImpact(state.response, state.options?.action, state.choice))
 }
 
-/** Revert can only be confirmed once a choice is made and, for the previous bundle, its native packages were checked. */
+/** Revert can only be confirmed once a choice is made and, for the previous bundle, its native package check finished. */
 function confirmBlocked(options: ChannelChangeOptions) {
   if (options.action !== 'revert')
     return false
   if (!state.choice)
     return true
-  return state.choice === 'previous' && (state.previousCompat.loading || state.previousCompat.failed)
+  return state.choice === 'previous' && state.previousCompat.loading
 }
 
 /** Impact of the change currently shown (the picked revert choice, or the single target). */
@@ -191,6 +194,9 @@ export function useChannelChangeState() {
     impact: computed(() => selectImpact(state.response, state.options?.action, state.choice)),
     previousBundle: computed(() => state.response?.previous_bundle ?? null),
     compatibility: computed(() => activeCompatibility(state.options, state.choice)),
+    compatibilityFailed: computed(() => state.options?.action === 'revert'
+      ? state.choice === 'previous' && state.previousCompat.failed
+      : !!state.options?.compatibilityFailed),
     compatibilityGated: computed(() => compatibilityGated()),
   }
 }

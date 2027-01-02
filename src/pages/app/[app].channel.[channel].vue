@@ -572,16 +572,14 @@ function stillOnChannel(channelId: number) {
   return isMounted() && id.value === channelId && channel.value?.id === channelId
 }
 
-/** bundleCompatibility, with an error toast (and null) when the check itself fails. */
+/** bundleCompatibility, flagged as failed when the check itself fails: the confirm then warns. */
 async function checkBundleCompatibility(...args: Parameters<typeof bundleCompatibility>) {
   try {
-    return { compatibility: await bundleCompatibility(...args) }
+    return { compatibility: await bundleCompatibility(...args), compatibilityFailed: false }
   }
   catch (error) {
-    // Never skip the native package warning because the check itself failed.
     console.error('Cannot check native package compatibility', error)
-    toast.error(t('channel-impact-compat-check-failed'))
-    return null
+    return { compatibility: null, compatibilityFailed: true }
   }
 }
 
@@ -596,7 +594,7 @@ async function confirmVersionLink(appVersion: LinkBundle, rollout: boolean, conf
     return null
   const check = await checkBundleCompatibility(appVersion, channel.value.name, channel.value.version?.id)
   // The dialog must describe the channel the save goes to.
-  if (!check || !channel.value || !stillOnChannel(confirmedChannelId))
+  if (!channel.value || !stillOnChannel(confirmedChannelId))
     return null
   const shown = channel.value
   const result = await confirmChannelChange({
@@ -611,7 +609,7 @@ async function confirmVersionLink(appVersion: LinkBundle, rollout: boolean, conf
     // A new stable bundle resets a configured rollout (channel trigger); the
     // same bundle again does not change the version, so the rollout stays.
     stopsRolloutTarget: !rollout && rolloutConfigured.value && shown.version?.id !== appVersion.id ? rolloutTargetName.value : null,
-    compatibility: check.compatibility,
+    ...check,
   })
   if (!result.confirmed && result.next === 'view-dependencies' && check.compatibility)
     await router.push(check.compatibility.dependenciesPath)
@@ -804,8 +802,6 @@ async function promoteBundleToChannel(target: PromoteTargetChannel) {
     return
   }
   const check = await checkBundleCompatibility(appVersion, target.name, targetState.versionId)
-  if (!check)
-    return
   const { compatibility } = check
   const result = await confirmChannelChange({
     appId: source.app_id,
@@ -816,7 +812,7 @@ async function promoteBundleToChannel(target: PromoteTargetChannel) {
     currentBundleName: targetState.versionName,
     // A new stable bundle resets the target's configured rollout (channel trigger).
     stopsRolloutTarget: targetState.versionId === appVersion.id ? null : targetState.rolloutTargetName,
-    compatibility,
+    ...check,
   })
   if (!result.confirmed) {
     if (result.next === 'view-dependencies' && compatibility)

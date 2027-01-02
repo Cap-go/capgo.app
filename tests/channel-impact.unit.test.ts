@@ -1,9 +1,19 @@
 import type { ChannelImpactChannelConfig, ChannelImpactDeviceGroup } from '../backend/functions/_backend/utils/channel_impact.ts'
-import { describe, expect, it } from 'vitest'
-import { buildChannelImpactResponse } from '../backend/functions/_backend/private/channel_impact.ts'
+import { describe, expect, it, vi } from 'vitest'
+import { app, buildChannelImpactResponse } from '../backend/functions/_backend/private/channel_impact.ts'
 import { lintAnalyticsEngineSql } from '../backend/functions/_backend/utils/analyticsEngineSqlLint.ts'
 import { computeRequirement, countLegacySelfAssignmentDevices, estimateRolloutReceive, evaluateDeviceOutcome, summarizeChannelImpact } from '../backend/functions/_backend/utils/channel_impact.ts'
 import { buildChannelPopulationCFQuery, buildChannelPopulationCountCFQuery, channelImpactWindowStart, isoFromCF, toPopulationGroupsCF } from '../backend/functions/_backend/utils/channel_impact_population.ts'
+
+const mocks = vi.hoisted(() => ({ withRlsContext: vi.fn() }))
+const pass = vi.hoisted(() => async (_c: unknown, next: () => Promise<void>) => next())
+vi.mock('../backend/functions/_backend/utils/hono_jwt.ts', () => ({ middlewareAuth: pass }))
+vi.mock('../backend/functions/_backend/utils/org_billing_gate.ts', () => ({ orgBillingGate: () => pass }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: async () => true }))
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({ authPrincipal: () => ({}), withRlsContext: mocks.withRlsContext }))
+vi.mock('../backend/functions/_backend/utils/stats.ts', () => ({
+  readChannelDevicePopulation: async () => { throw new Error('Analytics Engine unavailable') },
+}))
 
 const openChannel: ChannelImpactChannelConfig = {
   disable_auto_update: 'none',
@@ -166,7 +176,7 @@ describe('channel impact summary', () => {
     expect(estimateRolloutReceive(3, 0)).toBe(0)
   })
 
-  it.concurrent('builds one response for several targets from the same population', () => {
+  it.concurrent('builds one response for several targets from the same population', async () => {
     const row = {
       id: 7,
       name: 'production',
@@ -211,6 +221,19 @@ describe('channel impact summary', () => {
     expect(countLegacySelfAssignmentDevices([group({ plugin_version: '7.40.0', device_count: 4 }), group({ plugin_version: '6.30.0', device_count: 3 })])).toBe(3)
     const capped = buildChannelImpactResponse('com.example.app', row, { ...population, overrides_truncated: true }, [{ kind: 'builtin' }], { includeSamples: false })
     expect(capped.overrides_truncated).toBe(true)
+
+    // A failed population read still names the rollback target.
+    mocks.withRlsContext.mockResolvedValue(row)
+    const post = () => app.request('http://localhost/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ app_id: 'com.example.app', channel_id: 7, targets: [{ kind: 'previous' }] }),
+    })
+    const degraded = await post()
+    expect(degraded.status).toBe(200)
+    expect(await degraded.json()).toMatchObject({ previous_bundle: { id: 2, name: '1.9.3' }, population_unavailable: true, impacts: [] })
+    mocks.withRlsContext.mockResolvedValue({ ...row, previous_bundle: null })
+    expect((await post()).status).toBe(400)
   })
 })
 
