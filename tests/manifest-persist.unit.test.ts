@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { buildTrustedManifestRows } from '../backend/functions/_backend/utils/manifest_persist.ts'
 
 describe('buildTrustedManifestRows', () => {
+  it('preserves literal percent escapes in checksummed paths', () => {
+    const entry = { file_name: 'a%20b.js', file_hash: 'abc', s3_path: 'delta/hash_a%20b.js' }
+    expect(buildTrustedManifestRows(42, [entry], null, false, true)[0]?.file_name).toBe('a%20b.js')
+    expect(buildTrustedManifestRows(42, [entry])[0]?.file_name).toBe('a b.js')
+  })
+
   it.concurrent('ignores client file_size and enforces s3 path prefix', () => {
     const rows = buildTrustedManifestRows(42, [
       {

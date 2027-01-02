@@ -36,13 +36,14 @@ export function buildTrustedManifestRows(
   entries: ManifestPersistEntry[],
   s3PathPrefix?: string | null,
   trustFileSizes = false,
+  preserveFileNames = false,
 ) {
   return entries
     .filter(entry => entry.file_name && entry.file_hash && entry.s3_path)
     .filter(entry => !s3PathPrefix || entry.s3_path!.startsWith(s3PathPrefix))
     .map(entry => ({
       app_version_id: appVersionId,
-      file_name: normalizeLegacyEncodedManifestFileName(entry.file_name, entry.s3_path)!,
+      file_name: preserveFileNames ? entry.file_name! : normalizeLegacyEncodedManifestFileName(entry.file_name, entry.s3_path)!,
       file_hash: entry.file_hash!,
       s3_path: entry.s3_path!,
       file_size: trustFileSizes ? entry.file_size! : 0,
@@ -131,7 +132,7 @@ async function persistVersionManifestOnce(
   tx: PersistTransaction,
   record: { id: number, app_id: string },
   validEntries: Array<{ file_name: string, s3_path: string, file_hash: string, file_size: number }>,
-  options: { clearAppVersionsManifest?: boolean, trustFileSizes?: boolean },
+  options: { clearAppVersionsManifest?: boolean, trustFileSizes?: boolean, manifestChecksum?: string },
 ): Promise<boolean> {
   // Shared side of the per-app delta GC lock: GC cannot decide to delete
   // while references are added, and sees this version as in progress.
@@ -158,7 +159,7 @@ async function persistVersionManifestOnce(
     if (options.clearAppVersionsManifest)
       await updateAppVersionManifestCountAndClearManifest.run(tx, { manifestCount: validEntries.length, versionId: record.id })
     else
-      await updateAppVersionManifestCount.run(tx, { manifestCount: validEntries.length, versionId: record.id })
+      await updateAppVersionManifestCount.run(tx, { manifestChecksum: options.manifestChecksum ?? '', manifestCount: validEntries.length, versionId: record.id })
     await incrementAppManifestBundleCount.run(tx, { appId: record.app_id })
   }
 
@@ -170,7 +171,7 @@ async function persistVersionManifestWithRetry(
   pgPool: Awaited<ReturnType<typeof getPgClient>>,
   record: { id: number, app_id: string },
   validEntries: Array<{ file_name: string, s3_path: string, file_hash: string, file_size: number }>,
-  options: { clearAppVersionsManifest?: boolean, trustFileSizes?: boolean },
+  options: { clearAppVersionsManifest?: boolean, trustFileSizes?: boolean, manifestChecksum?: string },
 ): Promise<boolean> {
   const maxAttempts = 1 + MANIFEST_UNIQUE_CONFLICT_MAX_RETRIES
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -200,6 +201,7 @@ export async function persistVersionManifestEntries(
   manifestEntries: ManifestPersistEntry[],
   options: {
     clearAppVersionsManifest?: boolean
+    manifestChecksum?: string
     s3PathPrefix?: string | null
     trustFileSizes?: boolean
   } = {},
@@ -207,8 +209,10 @@ export async function persistVersionManifestEntries(
   if (!Array.isArray(manifestEntries))
     return { inserted: 0, alreadyPresent: false }
 
-  const validEntries = buildTrustedManifestRows(record.id, manifestEntries, options.s3PathPrefix, options.trustFileSizes)
+  const validEntries = buildTrustedManifestRows(record.id, manifestEntries, options.s3PathPrefix, options.trustFileSizes, !!options.manifestChecksum)
   const dropped = manifestEntries.length - validEntries.length
+  if (dropped > 0 && options.manifestChecksum)
+    throw new Error('Cannot discard entries from a checksummed manifest')
   if (dropped > 0) {
     cloudlog({
       requestId: c.get('requestId'),

@@ -1130,7 +1130,7 @@ export async function updateWithPG(
     if (serveDelta) {
       // Enforcing builds sign the already-checked policy once for every file URL.
       const grant = servingRegionReaderEpoch ? await servingDownloadGrant(c) : null
-      manifest = getManifestUrl(c, version.id, manifestEntries, device_id, grant)
+      manifest = getManifestUrl(c, version.id, manifestEntries, device_id, grant, !!version.manifest_checksum)
     }
   }
   const endBundleUrl = performance.now()

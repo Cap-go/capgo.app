@@ -10,13 +10,17 @@ import { checkVersionNotUsedInChannel } from '../../src/api/channels'
 import { disableDownloadChannels, setDefaultDownloadChannel } from '../../src/app/default-channels'
 import { runWithUploadReporter } from '../../src/bundle/reporter'
 import {
+  checkVersionExists,
   getChannelsToAssignAfterChecksumCheck,
   preflightRequiredChannelAssignments,
   selectUniqueLinkedBundlesToDelete,
+  shouldCheckZipChecksum,
   verifyCompatibilityForChannels,
+  zipUploadOrder,
 } from '../../src/bundle/upload'
 import { runMigrateAppflow } from '../../src/migrate/appflow'
 import { sendUpdateNotificationsForChannels } from '../../src/notifications/send-update'
+import { setVersionManifest } from '../../src/utils'
 
 const tempDirs: string[] = []
 
@@ -146,6 +150,13 @@ describe('multi-channel upload pools', () => {
       },
     )))
     expect(ignoredDepLoads).toBe(0)
+  })
+
+  it('keeps all target channels eligible when adding or rotating the manifest key with identical ZIP assets', () => {
+    const options = { delta: true } as OptionsUpload
+    expect(shouldCheckZipChecksum(options, null, false)).toBe(true)
+    expect(shouldCheckZipChecksum(options, null, true)).toBe(false)
+    expect(shouldCheckZipChecksum(options, 5000, false)).toBe(false)
   })
 
   it('checks channel checksums concurrently (bound 8) while preserving exact channel ordering', async () => {
@@ -510,4 +521,37 @@ describe('multi-channel CLI command pools', () => {
     expect(result.channelResults[0]).toMatchObject({ channel: 'env-0', status: 'created' })
     expect(result.channelResults[14]).toMatchObject({ channel: 'env-14', status: 'created' })
   })
+})
+
+it('keeps required manifests out of cancellable ZIP recovery', () => {
+  expect(zipUploadOrder({ tus: true } as OptionsUpload, true)).toBe('manifest-first')
+  expect(zipUploadOrder({ tus: true } as OptionsUpload, false)).toBe('zip-first')
+  expect(zipUploadOrder({ deltaOnly: true } as OptionsUpload, true)).toBe('skip')
+})
+
+it('requires the exact signature receipt only for pinned uploads', async () => {
+  const signed = `mldsa65:${'a'.repeat(64)}:${'A'.repeat(4412)}`
+  const send = (checksum: string, receipt?: string) => withFetch(
+    (async () => jsonResponse({ status: 'ok', manifest_checksum: receipt })) as typeof fetch,
+    () => setVersionManifest('api-key', 'app', '1.0.0', [], { apiHost: 'https://api.example.test' }, checksum),
+  )
+  await expect(send(signed)).rejects.toThrow('did not confirm')
+  await expect(send(signed, 'different')).rejects.toThrow('did not confirm')
+  await expect(send(signed, signed)).resolves.toBeUndefined()
+  await expect(send('a'.repeat(64))).resolves.toBeUndefined()
+})
+
+it('never accepts a version lookup as proof of a completed pinned upload', async () => {
+  const check = (pinned: boolean, exists: boolean) => withFetch(
+    (async () => jsonResponse(exists ? [{ id: 1, name: '1.0.0', deleted: false, checksum: 'zip' }] : [])) as typeof fetch,
+    () => runWithUploadReporter(silentReporter(), () => checkVersionExists('api-key', 'app', '1.0.0', {
+      apiHost: 'https://api.example.test',
+      versionExistsOk: true,
+      interactive: false,
+      pinned,
+    })),
+  )
+  await expect(check(true, true)).rejects.toThrow('cannot confirm the stored signature')
+  await expect(check(false, true)).resolves.toBe(true)
+  await expect(check(true, false)).resolves.toBe(false)
 })

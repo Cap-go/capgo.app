@@ -44,6 +44,7 @@ import { maybePromptBuilderCta, shouldBlockIncompatibleUpload } from './builder-
 import { checkIndexPosition, searchInDirectory } from './check'
 import { summarizeUploadCompatibility } from './compatibility'
 import { isManifestUploadAutoEnabled, MANIFEST_UPLOAD_PROTOCOL_VERSION, manifestUploadFileHashFormat, requestManifestUpload } from './manifest-upload'
+import { manifestChecksum, manifestSigningKey } from './manifest-checksum'
 import { ManifestPayloadCache } from './manifest-payload-cache'
 import { generateDeltaManifest, PartialUploadValidationError, prepareManifestUploadEntries, uploadPartial } from './partial'
 import { clackUploadReporter, getUploadReporter, runWithUploadReporter } from './reporter'
@@ -436,20 +437,21 @@ async function verifyCompatibility(
   }
 }
 
-async function checkVersionExists(
+export async function checkVersionExists(
   apikey: string,
   appid: string,
   bundle: string,
-  versionExistsOk = false,
-  interactive = false,
-  httpOptions?: { apiHost?: string },
+  { versionExistsOk, interactive, apiHost, pinned }: { versionExistsOk?: boolean, interactive: boolean, apiHost?: string, pinned: boolean },
 ): Promise<boolean | string> {
   const existingVersion = await fetchBundleVersionRow(apikey, appid, bundle, {
-    ...httpOptions,
+    apiHost,
     includeDeleted: true,
   }).catch(error => uploadFail(formatError(error)))
 
   if (existingVersion) {
+    // The summary lookup cannot prove completion or which key signed a bundle.
+    if (versionExistsOk && pinned)
+      uploadFail(`Version ${bundle} already exists. Pinned uploads require a new version because --version-exists-ok cannot confirm the stored signature.`)
     if (versionExistsOk) {
       log.warn(`Version ${bundle} already exists - exiting gracefully due to --version-exists-ok option`)
       getUploadReporter().outro('Bundle version already exists - exiting gracefully 🎉')
@@ -552,6 +554,11 @@ export async function verifyCompatibilityForChannels(
     )
     return { channel: targetChannel, ...compatibilityResult }
   })
+}
+
+// ZIP equality cannot establish whether a channel has a manifest signed with the current pin.
+export function shouldCheckZipChecksum(options: OptionsUpload, rolloutBps: number | null | undefined, hasManifestSigner: boolean) {
+  return !hasManifestSigner && !options.ignoreChecksumCheck && rolloutBps == null && !options.rolloutAdvance
 }
 
 export async function getChannelsToAssignAfterChecksumCheck(
@@ -668,6 +675,12 @@ function resolveS3UploadConfig(options: OptionsUpload): CompleteS3UploadConfig |
 
 function shouldUploadFullZip(options: OptionsUpload): boolean {
   return !options.partialOnly && !options.deltaOnly
+}
+
+export function zipUploadOrder(options: OptionsUpload, pinned: boolean) {
+  if (!shouldUploadFullZip(options))
+    return 'skip'
+  return pinned ? 'manifest-first' : 'zip-first'
 }
 
 function shouldSendAppTooLargeEvent(options: OptionsUpload): boolean {
@@ -1639,6 +1652,12 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
   // cannot tell an auto-enabled delta from an explicit `--delta`.
   options.userRequestedDelta ??= !!(options.partial || options.delta || options.partialOnly || options.deltaOnly)
 
+  const manifestPin = extConfig.config?.plugins?.CapacitorUpdater?.manifestPublicKey
+  if (manifestPin) {
+    options.userRequestedDelta = true
+    options.delta = true
+  }
+
   // Check if instant updates are enabled and auto-enable delta updates.
   const instantUpdateEnabled = usesAlwaysDirectUpdate(extConfig?.config?.plugins?.CapacitorUpdater)
   const interactive = canPromptInteractively({ silent })
@@ -1682,6 +1701,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
   }
 
   const { appid, path } = await getAppIdAndPath(preAppid, options, extConfig.config, interactive)
+  const manifestKey = manifestSigningKey(manifestPin, process.env.CAPGO_ML_DSA_KEY_FILE, path)
   if (options.verbose)
     log.info(`[Verbose] App ID: ${appid}, Build path: ${path}`)
 
@@ -1803,7 +1823,12 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     log.info(`[Verbose] Checking if version ${bundle} already exists...`)
 
   // Enable interactive mode only when TTY is available
-  const versionExistsResult = await checkVersionExists(apikey, appid, bundle, options.versionExistsOk, interactive, options)
+  const versionExistsResult = await checkVersionExists(apikey, appid, bundle, {
+    versionExistsOk: options.versionExistsOk,
+    interactive,
+    apiHost: options.apiHost,
+    pinned: !!manifestKey,
+  })
 
   if (options.verbose)
     log.info(`[Verbose] Version exists check: ${versionExistsResult ? (typeof versionExistsResult === 'string' ? `retry with ${versionExistsResult}` : 'yes (skipping)') : 'no (continuing)'}`)
@@ -1864,8 +1889,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       for (const channel of channels.slice(0, MAX_TARGETS_AHEAD))
         targetsAhead.set(channel, readTargetAhead(client, appid, channel, ended))
     }
-    const shouldCheckChecksum = !options.ignoreChecksumCheck && rolloutPercentageBps == null && !options.rolloutAdvance
-    if (shouldCheckChecksum) {
+    if (shouldCheckZipChecksum(options, rolloutPercentageBps, !!manifestKey)) {
       if (options.verbose)
         log.info(`[Verbose] Checking for duplicate checksum...`)
       // V4 checksums sign bytes encrypted with a fresh session key: compare the signed plaintext digest instead.
@@ -2052,6 +2076,8 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
         ...(checksumSignatureFormat === 'v4' && { checksumV4PrivateKey: finalKeyData }),
       }
     : undefined
+  if (manifestKey && (!options.delta || s3UploadConfig || options.dryUpload))
+    uploadFail('ML-DSA-65 requires a Capgo delta upload')
   const shouldRequestManifestUpload = !!(options.delta && !options.dryUpload && !s3UploadConfig)
   const manifestUploadAutoEnabled = isManifestUploadAutoEnabled(!!options.userRequestedDelta, shouldUploadFullZip(options))
   if (shouldRequestManifestUpload && manifest.length === 0) {
@@ -2222,26 +2248,31 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       )
     }
 
-    // The zip and the delta files do not need each other: send them together. The zip
-    // stays in front (output, failures), exactly as if the delta files came after it.
+    // A pinned app requires the manifest. Persist it while the staged row can
+    // still be removed and before TUS recovery can cancel a concurrent upload.
+    const zipOrder = zipUploadOrder(options, !!manifestKey)
+    const { tusChunkSize } = options
     let deltaStoppedForZip = false
     let backgroundDelta: BackgroundUpload<Awaited<ReturnType<typeof uploadPartial>>> | undefined
-    if (shouldUploadFullZip(options)) {
+    const uploadZip = async () => {
       if (options.verbose)
         log.info(`[Verbose] Starting full bundle upload to Capgo Cloud...`)
+      uploadTelemetry.uploadParallel = !!backgroundDelta
+      const zipUpload = await uploadBundleToCapgoCloud(apikey, client, appid, bundle, orgId, zipped, options, tusChunkSize, backgroundDelta)
+      deltaStoppedForZip = zipUpload.deltaStopped
+      uploadTelemetry.uploadMethod = zipUpload.method
+      uploadTelemetry.uploadSeconds = zipUpload.seconds
+    }
+    if (zipOrder === 'zip-first') {
       // The plain HTTP PUT has one timeout for the whole zip, so it keeps the uplink for itself.
       // CAPGO_SEQUENTIAL_UPLOAD=1 restores the old order (zip, then delta files) if a network needs it.
       if (options.delta && manifestUploadAuthorization && (options.tus || options.multipart) && !sequentialUploadRequested()) {
         const authorization = manifestUploadAuthorization
         backgroundDelta = startBackgroundUpload(() => uploadDelta(authorization))
       }
-      uploadTelemetry.uploadParallel = !!backgroundDelta
-      const zipUpload = await uploadBundleToCapgoCloud(apikey, client, appid, bundle, orgId, zipped, options, options.tusChunkSize, backgroundDelta)
-      deltaStoppedForZip = zipUpload.deltaStopped
-      uploadTelemetry.uploadMethod = zipUpload.method
-      uploadTelemetry.uploadSeconds = zipUpload.seconds
+      await uploadZip()
     }
-    else if (options.verbose) {
+    else if (zipOrder === 'skip' && options.verbose) {
       log.info(`[Verbose] Skipping full bundle upload (delta-only mode)`)
     }
 
@@ -2264,12 +2295,23 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
           throw new DeltaStoppedForZipError()
         }
         finalManifest = await (backgroundDelta ? backgroundDelta.join() : uploadDelta(manifestUploadAuthorization))
+        if (manifestKey && !finalManifest?.length)
+          uploadFail('Cannot publish an empty ML-DSA-65 manifest')
       }
 
       if (options.verbose && finalManifest)
         log.info(`[Verbose] Delta upload complete with ${finalManifest.length} files`)
     }
     catch (err) {
+      if (manifestKey) {
+        try {
+          await deletedFailedVersion(apikey, appid, bundle, options)
+        }
+        catch (cleanupError) {
+          log.error(`Cleanup of the incomplete version failed (${formatError(cleanupError)}). Delete bundle ${bundle} manually before retrying.`)
+        }
+        throw err
+      }
       if (err instanceof ManifestUploadAbandonError) {
         const abandonScope = resolveManifestUploadAbandonScope(err, manifestUploadAutoEnabled)
         if (abandonScope === 'manifest') {
@@ -2306,14 +2348,13 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     finally {
       await manifestPayloadCache?.dispose()
     }
-    uploadTelemetry.uploadTotalSeconds = Number(((performance.now() - uploadStartedAt) / 1000).toFixed(2))
 
     if (finalManifest?.length) {
       if (options.verbose)
         log.info(`[Verbose] Writing ${finalManifest.length} manifest rows via set_manifest...`)
 
       try {
-        await setVersionManifest(apikey, appid, bundle, finalManifest, options)
+        await setVersionManifest(apikey, appid, bundle, finalManifest, options, manifestChecksum(bundle, finalManifest, finalKeyData, manifestKey))
       }
       catch (error) {
         try {
@@ -2328,6 +2369,11 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       if (options.verbose)
         log.info(`[Verbose] Manifest rows written (sizes filled by backend from R2)`)
     }
+
+    if (zipOrder === 'manifest-first')
+      await uploadZip()
+
+    uploadTelemetry.uploadTotalSeconds = Number(((performance.now() - uploadStartedAt) / 1000).toFixed(2))
 
     // Keep jsonb null — legacy CLIs still upload via app_versions.manifest.
     versionData.storage_provider = 'r2'

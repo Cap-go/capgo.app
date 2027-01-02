@@ -22,6 +22,16 @@ const manifest = [{
 }]
 
 describe('update response shaping', () => {
+  it('only includes a global checksum with a manifest and leaves the ZIP checksum intact', () => {
+    const version = { ...appVersion, manifest_checksum: 'a'.repeat(64) }
+    expect(resToVersion('9.0.0', 'url', version, manifest)).toMatchObject({
+      manifest_checksum: version.manifest_checksum,
+      checksum: appVersion.checksum,
+    })
+    expect(resToVersion('9.0.0', 'url', version, [])).not.toHaveProperty('manifest_checksum')
+    expect(resToVersion('9.0.0', 'url', appVersion, manifest)).not.toHaveProperty('manifest_checksum')
+  })
+
   it.concurrent('uses simple plugin versions for manifest and metadata thresholds', () => {
     expect(resToVersion('8.34.9', 'https://bundle.zip', appVersion, manifest, true)).toMatchObject({
       manifest,

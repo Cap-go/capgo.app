@@ -37,6 +37,13 @@ describe('manifest path encoding', () => {
       s3_path: s3Path,
     }], 'device-id')
 
+    const checksummed = getManifestUrl(context as any, 123, [{
+      file_name: fileName,
+      file_hash: 'hash',
+      s3_path: s3Path,
+    }], 'device-id', true)
+    expect(checksummed[0].file_name).toBe(fileName)
+    expect(checksummed[0].download_url).toBe(manifest[0].download_url)
     expect(manifest[0].file_name).toBe(expectedFileName)
     expect(manifest[0].download_url).toContain(s3Path)
   })

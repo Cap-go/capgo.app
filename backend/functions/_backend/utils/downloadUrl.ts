@@ -42,7 +42,7 @@ export async function getBundleUrl(
   return downloadUrl
 }
 
-export function getManifestUrl(c: Context, versionId: number, manifest: { file_name?: string | null, file_hash?: string | null, s3_path?: string | null }[] | null, deviceId: string): ManifestEntry[] {
+export function getManifestUrl(c: Context, versionId: number, manifest: { file_name?: string | null, file_hash?: string | null, s3_path?: string | null }[] | null, deviceId: string, preserveFileNames = false): ManifestEntry[] {
   if (!manifest) {
     return []
   }
@@ -57,7 +57,7 @@ export function getManifestUrl(c: Context, versionId: number, manifest: { file_n
         return null
 
       return {
-        file_name: normalizeLegacyEncodedManifestFileName(entry.file_name, entry.s3_path),
+        file_name: preserveFileNames ? entry.file_name ?? null : normalizeLegacyEncodedManifestFileName(entry.file_name, entry.s3_path),
         file_hash: entry.file_hash,
         download_url: `${url.protocol}//${url.host}/${finalPath}/${entry.s3_path}?key=${signKey}&device_id=${deviceId}`,
       }

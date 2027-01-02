@@ -77,6 +77,7 @@ export function resToVersion(plugin_version: string, signedURL: string, version:
     session_key: string
     checksum: string | null
     manifest?: ManifestEntry[]
+    manifest_checksum?: string
     link?: string | null
     comment?: string | null
   } = {
@@ -85,8 +86,11 @@ export function resToVersion(plugin_version: string, signedURL: string, version:
     session_key: version.session_key ?? '',
     checksum: version.checksum,
   }
-  if (manifest.length > 0 && support.manifest)
+  if (manifest.length > 0 && support.manifest) {
     res.manifest = manifest
+    if (version.manifest_checksum)
+      res.manifest_checksum = version.manifest_checksum
+  }
   if (expose_metadata && support.metadata) {
     if (version.link)
       res.link = version.link

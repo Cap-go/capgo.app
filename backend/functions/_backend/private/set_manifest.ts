@@ -5,7 +5,7 @@ import { Hono } from 'hono/tiny'
 import { BRES, parseBody, quickError, simpleError } from '../utils/hono.ts'
 import { middlewareKey } from '../utils/hono_middleware.ts'
 import { cloudlog } from '../utils/logging.ts'
-import { MAX_FILE_HASH_LENGTH, MAX_FILE_NAME_LENGTH, MAX_MANIFEST_ENTRIES, MAX_S3_PATH_LENGTH } from '../utils/manifest_limits.ts'
+import { MAX_FILE_HASH_LENGTH, MAX_FILE_NAME_LENGTH, MAX_MANIFEST_ENTRIES, MAX_S3_PATH_LENGTH, validManifestChecksum } from '../utils/manifest_limits.ts'
 import { persistVersionManifestEntries } from '../utils/manifest_persist.ts'
 import { getManifestReceiptBucket, verifyManifestSizeReceiptFacts } from '../utils/manifest_size_receipt.ts'
 import { checkPermission } from '../utils/rbac.ts'
@@ -14,13 +14,14 @@ import { apikeyPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { getEnv } from '../utils/utils.ts'
 import { requirePreviewVersionOwnership } from '../utils/preview_version_ownership.ts'
 import { appByAppId } from '../utils/shared_queries/lookups.ts'
-import { checkVersionManifestExists, findSetManifestVersion } from './queries.generated.ts'
+import { checkVersionManifestExists, findSetManifestVersion, getDownloadBundle } from './queries.generated.ts'
 import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 interface DataSetManifest {
   app_id: string
   name: string
   manifest?: ManifestPersistEntry[]
+  manifest_checksum?: string
 }
 
 // Same shape as the PostgREST `.single()` error.
@@ -103,6 +104,9 @@ app.post('/', middlewareKey(), billingGate, async (c) => {
     })
   }
 
+  if (body.manifest_checksum !== undefined && !validManifestChecksum(body.manifest_checksum))
+    return quickError(400, 'error_manifest_checksum_invalid', 'Invalid manifest checksum')
+
   const receiptMode = body.manifest.some(entry => entry.file_size_receipt != null)
   let trustFileSizes = false
   if (receiptMode) {
@@ -113,6 +117,19 @@ app.post('/', middlewareKey(), billingGate, async (c) => {
       return quickError(400, 'error_manifest_size_receipt_invalid', 'Manifest size receipt verification failed')
     body.manifest = body.manifest.map((entry, index) => ({ ...entry, file_size: receiptFacts[index].size }))
     trustFileSizes = true
+  }
+
+  // Read back the committed value, including on retries where an earlier
+  // request may have stored a different manifest. Legacy uploads need no read.
+  const signatureReceipt = async () => {
+    const checksum = body.manifest_checksum
+    if (!checksum?.startsWith('mldsa65:'))
+      return {}
+    const stored = await withRlsContext(c, apikeyPrincipal(c, capgkey), client => getDownloadBundle.run(client, {
+      appId: body.app_id,
+      versionId: version.id,
+    }))
+    return { manifest_checksum: stored?.manifest_checksum === checksum ? checksum : undefined }
   }
 
   // After storage_provider flips to r2, only idempotent retries are allowed.
@@ -134,7 +151,7 @@ app.post('/', middlewareKey(), billingGate, async (c) => {
         storage_provider: version.storage_provider,
       })
     }
-    return c.json({ ...BRES, inserted: 0, alreadyPresent: true })
+    return c.json({ ...BRES, ...await signatureReceipt(), inserted: 0, alreadyPresent: true })
   }
 
   if (version.storage_provider !== 'r2-direct') {
@@ -148,7 +165,7 @@ app.post('/', middlewareKey(), billingGate, async (c) => {
       c,
       { id: version.id, app_id: version.app_id },
       body.manifest,
-      { s3PathPrefix, trustFileSizes },
+      { s3PathPrefix, trustFileSizes, manifestChecksum: body.manifest_checksum },
     )
 
     cloudlog({
@@ -162,6 +179,7 @@ app.post('/', middlewareKey(), billingGate, async (c) => {
 
     return c.json({
       ...BRES,
+      ...await signatureReceipt(),
       inserted: result.inserted,
       alreadyPresent: result.alreadyPresent,
     })

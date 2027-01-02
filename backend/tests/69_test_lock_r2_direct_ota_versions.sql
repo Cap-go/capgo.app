@@ -7,7 +7,7 @@
 -- Metadata assertion below uses 1.0.0-in-progress after checksum lock.
 BEGIN;
 
-SELECT plan(12);
+SELECT plan(15);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('r2_direct_upload_lock_owner', 'r2_direct_upload_lock_owner@test.local');
@@ -179,6 +179,14 @@ SELECT throws_ok(
 
 SELECT lives_ok(
   $sql$
+    UPDATE public.app_versions SET manifest_checksum = repeat('a', 64)
+    WHERE app_id = 'com.test.r2direct.upload.lock' AND name = '1.0.0-staged'
+  $sql$,
+  'staged r2-direct can write the manifest checksum before finalization'
+);
+
+SELECT lives_ok(
+  $sql$
     UPDATE public.app_versions
     SET
       storage_provider = 'r2',
@@ -187,6 +195,26 @@ SELECT lives_ok(
       AND name = '1.0.0-staged'
   $sql$,
   'staged r2-direct can finalize to r2'
+);
+
+SELECT throws_ok(
+  $sql$
+    UPDATE public.app_versions SET manifest_checksum = repeat('b', 64)
+    WHERE app_id = 'com.test.r2direct.upload.lock' AND name = '1.0.0-staged'
+  $sql$,
+  'P0001',
+  'bundle_already_ready: Bundle content cannot be changed after upload is complete. Upload a new bundle instead.',
+  'finalized bundle rejects replacing its manifest checksum'
+);
+
+SELECT throws_ok(
+  $sql$
+    UPDATE public.app_versions SET manifest_checksum = NULL
+    WHERE app_id = 'com.test.r2direct.upload.lock' AND name = '1.0.0-staged'
+  $sql$,
+  'P0001',
+  'bundle_already_ready: Bundle content cannot be changed after upload is complete. Upload a new bundle instead.',
+  'finalized bundle rejects clearing its manifest checksum'
 );
 
 SELECT lives_ok(

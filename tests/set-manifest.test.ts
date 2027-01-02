@@ -76,6 +76,7 @@ describe('[POST] /private/set_manifest', () => {
     const body = {
       app_id: APP_ID,
       name: BUNDLE_NAME,
+      manifest_checksum: `mldsa65:${'a'.repeat(64)}:${'A'.repeat(4412)}`,
       manifest: manifestEntries(version.owner_org),
     }
 
@@ -92,6 +93,7 @@ describe('[POST] /private/set_manifest', () => {
     expect(response.status).toBe(200)
     const json = await response.json() as { status: string, inserted: number, alreadyPresent: boolean }
     expect(json.status).toBe('ok')
+    expect(json).toHaveProperty('manifest_checksum', body.manifest_checksum)
     expect(json.inserted).toBe(2)
     expect(json.alreadyPresent).toBe(false)
 
@@ -125,12 +127,13 @@ describe('[POST] /private/set_manifest', () => {
 
     const { data: appVersion } = await getSupabaseClient()
       .from('app_versions')
-      .select('manifest, manifest_count')
+      .select('manifest, manifest_count, manifest_checksum')
       .eq('id', version.id)
       .single()
 
     expect(appVersion?.manifest).toBeNull()
     expect(appVersion?.manifest_count).toBe(2)
+    expect(appVersion?.manifest_checksum).toBe(body.manifest_checksum)
 
     // Idempotent retry
     const retry = await fetchTestRequest(getEndpointUrl('/private/set_manifest'), {
@@ -144,8 +147,17 @@ describe('[POST] /private/set_manifest', () => {
     })
     expect(retry.status).toBe(200)
     const retryJson = await retry.json() as { inserted: number, alreadyPresent: boolean }
+    expect(retryJson).toHaveProperty('manifest_checksum', body.manifest_checksum)
     expect(retryJson.alreadyPresent).toBe(true)
     expect(retryJson.inserted).toBe(0)
+
+    const changed = await fetchTestRequest(getEndpointUrl('/private/set_manifest'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': APIKEY_TEST_ALL },
+      body: JSON.stringify({ ...body, manifest_checksum: body.manifest_checksum.replace('aaaa', 'bbbb') }),
+    })
+    expect(changed.status).toBe(200)
+    expect(await changed.json()).not.toHaveProperty('manifest_checksum')
   })
 
   it('stores receipt-verified sizes without queueing R2 lookups', async () => {

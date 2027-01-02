@@ -5400,6 +5400,7 @@ BEGIN
       AND NEW.r2_path IS NOT DISTINCT FROM OLD.r2_path
       AND NEW.external_url IS NOT DISTINCT FROM OLD.external_url
       AND NEW.checksum IS NOT DISTINCT FROM OLD.checksum
+      AND NEW.manifest_checksum IS NOT DISTINCT FROM OLD.manifest_checksum
     THEN
       RETURN NEW;
     END IF;
@@ -5425,6 +5426,7 @@ BEGIN
         OR NEW.r2_path IS DISTINCT FROM OLD.r2_path
         OR NEW.external_url IS DISTINCT FROM OLD.external_url
         OR NEW.checksum IS DISTINCT FROM OLD.checksum
+        OR NEW.manifest_checksum IS DISTINCT FROM OLD.manifest_checksum
         OR (NEW.manifest IS DISTINCT FROM OLD.manifest AND NEW.manifest IS NOT NULL)
         OR (
           NEW.manifest IS NULL
@@ -5467,7 +5469,7 @@ BEGIN
       RAISE EXCEPTION '%', r2_direct_manifest_err;
     END IF;
 
-    -- GHSA-5rg9-rhwj-wj76: CLI/TUS creates r2-direct rows with checksum before
+    -- CLI/TUS creates r2-direct rows with checksum before
     -- finalize. Lock identity fields after first set (checksum/session_key/
     -- key_id); still allow r2_path writes and the one-shot finalize
     -- (r2-direct -> r2). Blank-checksum in-progress rows stay writable for
@@ -5534,6 +5536,7 @@ BEGIN
     AND NEW.r2_path IS NOT DISTINCT FROM OLD.r2_path
     AND NEW.external_url IS NOT DISTINCT FROM OLD.external_url
     AND NEW.checksum IS NOT DISTINCT FROM OLD.checksum
+    AND NEW.manifest_checksum IS NOT DISTINCT FROM OLD.manifest_checksum
     AND NEW.native_packages IS NOT DISTINCT FROM OLD.native_packages
     AND (
       NEW.manifest IS NOT DISTINCT FROM OLD.manifest
@@ -16569,7 +16572,8 @@ CREATE TABLE IF NOT EXISTS "public"."app_versions" (
     "key_id" character varying(20),
     "cli_version" character varying,
     "deleted_at" timestamp with time zone,
-    "created_by_apikey_rbac_id" "uuid"
+    "created_by_apikey_rbac_id" "uuid",
+    "manifest_checksum" "text"
 )
 WITH ("autovacuum_vacuum_scale_factor"='0.05', "autovacuum_analyze_scale_factor"='0.02');
 
@@ -40057,7 +40061,7 @@ CREATE OR REPLACE TRIGGER "audit_app_versions_trigger" AFTER INSERT OR DELETE ON
 
 
 
-CREATE OR REPLACE TRIGGER "audit_app_versions_update_trigger" AFTER UPDATE ON "public"."app_versions" FOR EACH ROW WHEN ((("old"."id" IS DISTINCT FROM "new"."id") OR ("old"."created_at" IS DISTINCT FROM "new"."created_at") OR (("old"."app_id")::"text" IS DISTINCT FROM ("new"."app_id")::"text") OR (("old"."name")::"text" IS DISTINCT FROM ("new"."name")::"text") OR ("old"."deleted" IS DISTINCT FROM "new"."deleted") OR (("old"."external_url")::"text" IS DISTINCT FROM ("new"."external_url")::"text") OR (("old"."checksum")::"text" IS DISTINCT FROM ("new"."checksum")::"text") OR (("old"."session_key")::"text" IS DISTINCT FROM ("new"."session_key")::"text") OR (("old"."min_update_version")::"text" IS DISTINCT FROM ("new"."min_update_version")::"text") OR ("old"."native_packages" IS DISTINCT FROM "new"."native_packages") OR ("old"."owner_org" IS DISTINCT FROM "new"."owner_org") OR ("old"."user_id" IS DISTINCT FROM "new"."user_id") OR ("old"."link" IS DISTINCT FROM "new"."link") OR ("old"."comment" IS DISTINCT FROM "new"."comment") OR (("old"."key_id")::"text" IS DISTINCT FROM ("new"."key_id")::"text") OR (("old"."cli_version")::"text" IS DISTINCT FROM ("new"."cli_version")::"text") OR ("old"."deleted_at" IS DISTINCT FROM "new"."deleted_at") OR ("old"."created_by_apikey_rbac_id" IS DISTINCT FROM "new"."created_by_apikey_rbac_id"))) EXECUTE FUNCTION "public"."audit_log_trigger"();
+CREATE OR REPLACE TRIGGER "audit_app_versions_update_trigger" AFTER UPDATE ON "public"."app_versions" FOR EACH ROW WHEN ((("old"."id" IS DISTINCT FROM "new"."id") OR ("old"."created_at" IS DISTINCT FROM "new"."created_at") OR (("old"."app_id")::"text" IS DISTINCT FROM ("new"."app_id")::"text") OR (("old"."name")::"text" IS DISTINCT FROM ("new"."name")::"text") OR ("old"."deleted" IS DISTINCT FROM "new"."deleted") OR (("old"."external_url")::"text" IS DISTINCT FROM ("new"."external_url")::"text") OR (("old"."checksum")::"text" IS DISTINCT FROM ("new"."checksum")::"text") OR ("old"."manifest_checksum" IS DISTINCT FROM "new"."manifest_checksum") OR (("old"."session_key")::"text" IS DISTINCT FROM ("new"."session_key")::"text") OR (("old"."min_update_version")::"text" IS DISTINCT FROM ("new"."min_update_version")::"text") OR ("old"."native_packages" IS DISTINCT FROM "new"."native_packages") OR ("old"."owner_org" IS DISTINCT FROM "new"."owner_org") OR ("old"."user_id" IS DISTINCT FROM "new"."user_id") OR ("old"."link" IS DISTINCT FROM "new"."link") OR ("old"."comment" IS DISTINCT FROM "new"."comment") OR (("old"."key_id")::"text" IS DISTINCT FROM ("new"."key_id")::"text") OR (("old"."cli_version")::"text" IS DISTINCT FROM ("new"."cli_version")::"text") OR ("old"."deleted_at" IS DISTINCT FROM "new"."deleted_at") OR ("old"."created_by_apikey_rbac_id" IS DISTINCT FROM "new"."created_by_apikey_rbac_id"))) EXECUTE FUNCTION "public"."audit_log_trigger"();
 
 
 
@@ -40217,7 +40221,7 @@ CREATE OR REPLACE TRIGGER "enforce_channel_version_promotion_permission" BEFORE 
 
 
 
-CREATE OR REPLACE TRIGGER "enforce_encrypted_bundle_trigger" BEFORE INSERT OR UPDATE OF "name", "app_id", "session_key", "key_id", "storage_provider", "r2_path", "external_url", "checksum", "manifest", "native_packages" ON "public"."app_versions" FOR EACH ROW EXECUTE FUNCTION "public"."check_encrypted_bundle_on_insert"();
+CREATE OR REPLACE TRIGGER "enforce_encrypted_bundle_trigger" BEFORE INSERT OR UPDATE OF "name", "app_id", "session_key", "key_id", "storage_provider", "r2_path", "external_url", "checksum", "manifest_checksum", "manifest", "native_packages" ON "public"."app_versions" FOR EACH ROW EXECUTE FUNCTION "public"."check_encrypted_bundle_on_insert"();
 
 
 

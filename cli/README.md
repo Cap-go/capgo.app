@@ -19,6 +19,12 @@ and cloud builds from your terminal or CI.
 
 Open-source CLI for Capacitor live updates.
 
+## Post-quantum manifest signing
+
+For pinned uploads use Node 26 or Node 24.15+ on the 24.x line. The runtime must support ML-DSA-65 and raw public key export. Unpinned uploads retain the usual CLI runtime requirements.
+
+Set `plugins.CapacitorUpdater.manifestPublicKey` to the base64 raw public key and point `CAPGO_ML_DSA_KEY_FILE` at the matching private PEM outside the web directory. Use a new bundle version for each upload. For pinned apps, `--version-exists-ok` cannot skip an existing version because the lookup does not confirm its signature. The backend must confirm the stored signature before the CLI publishes the bundle. Pinned uploads require delta delivery and assign all selected channels even if ZIP contents match, so a change of signing key takes effect.
+
 ## Why Capgo CLI?
 
 Shipping live updates should not require clicking through a dashboard for every

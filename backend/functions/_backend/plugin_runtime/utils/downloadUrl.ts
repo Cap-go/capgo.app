@@ -130,8 +130,28 @@ export async function getBundleUrl(
   return downloadUrl
 }
 
+function manifestUrlParts(c: Context, versionId: number, deviceId: string, grant: string | null, gatedBase: URL | null, includeDeviceId: boolean) {
+  if (gatedBase) {
+    const gatedQuery: Record<string, string> = includeDeviceId
+      ? { key: String(versionId), device_id: deviceId }
+      : { key: String(versionId) }
+    return {
+      basePrefix: `${gatedBase.origin}${gatedBase.pathname}`,
+      querySuffix: buildGatedQuerySuffix(gatedQuery, grant),
+      gatedQuery,
+    }
+  }
+
+  const url = new URL(c.req.url)
+  return {
+    basePrefix: `${url.protocol}//${url.host}/${BASE_PATH}/`,
+    querySuffix: includeDeviceId ? `?key=${versionId}&device_id=${deviceId}` : `?key=${versionId}`,
+    gatedQuery: null,
+  }
+}
+
 /** `grant`: servingDownloadGrant(c), resolved by the caller (enforcing builds). */
-export function getManifestUrl(c: Context, versionId: number, manifest: { file_name?: string | null, file_hash?: string | null, s3_path?: string | null }[] | null, deviceId: string, grant: string | null = null): ManifestEntry[] {
+export function getManifestUrl(c: Context, versionId: number, manifest: { file_name?: string | null, file_hash?: string | null, s3_path?: string | null }[] | null, deviceId: string, grant: string | null = null, preserveFileNames = false): ManifestEntry[] {
   if (!manifest) {
     return []
   }
@@ -141,26 +161,7 @@ export function getManifestUrl(c: Context, versionId: number, manifest: { file_n
   const gatedBase = servingRegionReaderEpoch ? enforcingDownloadBase(c) : null
   const includeDeviceId = !usesZoneBandwidth(c)
   try {
-    const signKey = versionId
-    let basePrefix: string
-    let querySuffix: string
-    let gatedQuery: Record<string, string> | null = null
-
-    if (gatedBase) {
-      basePrefix = `${gatedBase.origin}${gatedBase.pathname}`
-      gatedQuery = includeDeviceId
-        ? { key: String(signKey), device_id: deviceId }
-        : { key: String(signKey) }
-      querySuffix = buildGatedQuerySuffix(gatedQuery, grant)
-    }
-    else {
-      const url = new URL(c.req.url)
-      basePrefix = `${url.protocol}//${url.host}/${BASE_PATH}/`
-      querySuffix = includeDeviceId
-        ? `?key=${signKey}&device_id=${deviceId}`
-        : `?key=${signKey}`
-    }
-
+    const { basePrefix, querySuffix, gatedQuery } = manifestUrlParts(c, versionId, deviceId, grant, gatedBase, includeDeviceId)
     const entries: ManifestEntry[] = []
     for (let i = 0; i < manifest.length; i++) {
       const entry = manifest[i]!
@@ -175,7 +176,7 @@ export function getManifestUrl(c: Context, versionId: number, manifest: { file_n
         : `${basePrefix}${s3Path}${querySuffix}`
 
       entries.push({
-        file_name: normalizeLegacyEncodedManifestFileName(entry.file_name, s3Path),
+        file_name: preserveFileNames ? entry.file_name ?? null : normalizeLegacyEncodedManifestFileName(entry.file_name, s3Path),
         file_hash: entry.file_hash as string | null,
         download_url: downloadUrl,
       })
