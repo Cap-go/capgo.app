@@ -8,8 +8,8 @@ import { clearSimulatorSessions, forgetSimulator, rememberSimulator, runningSimu
 import { openNativeSimulator, openSimulator, simulatorViewer, simulatorVisible, toggleSimulatorViewer } from '../src/services/simulatorViewer'
 
 const getSession = vi.hoisted(() => vi.fn(async () => ({ data: { session: null as { access_token: string } | null } })))
+vi.mock('~/services/consoleApiHost', () => ({ getConsoleApiHost: () => 'https://api.example.com' }))
 vi.mock('~/services/console', () => ({
-  getConsoleApiHost: () => 'https://api.example.com',
   useConsole: () => ({ auth: { getSession } }),
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -92,9 +92,7 @@ describe('simulator viewer', () => {
   ])('dismisses the viewer on $trigger with HTTP $status and preserves stoppable sessions', async ({ trigger, status, tracked }) => {
     vi.useFakeTimers()
     getSession.mockResolvedValue({ data: { session: { access_token: 'fixture' } } })
-    const lookup = vi.fn()
-      .mockRejectedValueOnce(new TypeError('offline'))
-      .mockResolvedValueOnce(Response.json(status === 402 ? { error: 'payment_required' } : { data: { status: 'stopped' } }, { status }))
+    const lookup = vi.fn().mockRejectedValue(new TypeError('offline'))
     vi.stubGlobal('fetch', lookup)
     rememberSimulator('app', { id: 'expired', url })
     openNativeSimulator('app', 'expired', url)
@@ -107,14 +105,44 @@ describe('simulator viewer', () => {
     }))
     app.mount(document.createElement('div'))
     try {
-      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(1000)
       expect(lookup).toHaveBeenCalledWith('https://api.example.com/private/simulator/expired?app_id=app', expect.any(Object))
       expect(simulatorViewer.value?.id).toBe('expired')
+      lookup.mockResolvedValueOnce(Response.json(status === 402 ? { error: 'payment_required' } : { data: { status: 'stopped' } }, { status }))
       if (trigger === 'reopen')
         toggleSimulatorViewer()
       await vi.advanceTimersByTimeAsync(trigger === 'timer' ? 30_000 : 0)
       expect(simulatorViewer.value).toBeUndefined()
       expect(runningSimulators('app')).toEqual(tracked ? [{ id: 'expired', url }] : [])
+    }
+    finally {
+      app.unmount()
+    }
+  })
+
+  it('tolerates replica lag but closes a persistently missing session', async () => {
+    vi.useFakeTimers()
+    getSession.mockResolvedValue({ data: { session: { access_token: 'fixture' } } })
+    const lookup = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: 'not_found' }, { status: 400 }))
+      .mockResolvedValueOnce(Response.json({ data: { status: 'starting' } }))
+      .mockResolvedValueOnce(Response.json({ data: { status: 'in-progress' } }))
+      .mockResolvedValueOnce(Response.json({ error: 'not_found' }, { status: 404 }))
+    vi.stubGlobal('fetch', lookup)
+    openNativeSimulator('app', 'fresh', url)
+    const app = createApp(defineComponent({
+      setup() {
+        useSimulatorViewerStatus()
+        return () => null
+      },
+    }))
+    app.mount(document.createElement('div'))
+    try {
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(lookup).toHaveBeenCalledTimes(3)
+      expect(simulatorVisible.value).toBe(true)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(simulatorViewer.value).toBeUndefined()
     }
     finally {
       app.unmount()

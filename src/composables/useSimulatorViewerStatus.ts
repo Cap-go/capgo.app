@@ -1,13 +1,16 @@
 import { useDocumentVisibility, useIntervalFn } from '@vueuse/core'
 import { onBeforeUnmount, watch } from 'vue'
-import { getConsoleApiHost, useConsole } from '~/services/console'
-import { forgetSimulator, sessionRemainsAfterLookup } from '~/services/simulatorSessions'
+import { invokeCapgoApi } from '~/services/capgoApi'
+import { FunctionsHttpError } from '~/services/consoleClient'
+import { forgetSimulator } from '~/services/simulatorSessions'
 import { dismissSimulatorViewer, simulatorViewer, simulatorVisible } from '~/services/simulatorViewer'
 
 // The dashboard viewer can outlive the session list or launch from a saved build without it.
 export function useSimulatorViewerStatus() {
   const visibility = useDocumentVisibility()
-  const capgo = useConsole()
+  // Session creation writes to the primary. A replica can initially return
+  // not_found or the reservation made before the device started.
+  const allowMissingUntil = Date.now() + 60_000
   let pending: AbortController | undefined
 
   async function check() {
@@ -18,25 +21,26 @@ export function useSimulatorViewerStatus() {
     pending = controller
     const timeout = setTimeout(() => controller.abort(), 10_000)
     try {
-      const remains = await sessionRemainsAfterLookup(async () => {
-        const { data } = await capgo.auth.getSession()
-        const token = data.session?.access_token
-        if (!token || controller.signal.aborted || simulatorViewer.value !== viewer)
-          return { httpStatus: 401 }
-        const response = await fetch(`${getConsoleApiHost()}/private/simulator/${encodeURIComponent(viewer.id)}?app_id=${encodeURIComponent(viewer.appId)}`, {
-          headers: { authorization: `Bearer ${token}` },
-          signal: controller.signal,
-        })
-        // Billing can block detail reads while the session is still running and stoppable.
-        if (response.status === 402 && !controller.signal.aborted && simulatorViewer.value === viewer)
-          dismissSimulatorViewer(viewer.id)
-        if (!response.ok)
-          return { httpStatus: response.status }
-        const payload = await response.json() as { data?: { status?: string } }
-        return { httpStatus: response.status, sessionStatus: payload.data?.status }
+      const path = `private/simulator/${encodeURIComponent(viewer.id)}?app_id=${encodeURIComponent(viewer.appId)}`
+      const { data, error } = await invokeCapgoApi<{ data?: { status?: string } }>(path, {
+        method: 'GET',
+        signal: controller.signal,
       })
-      if (!remains && !controller.signal.aborted && simulatorViewer.value === viewer)
+      if (controller.signal.aborted || simulatorViewer.value !== viewer)
+        return
+      const status = error instanceof FunctionsHttpError ? error.context.status : undefined
+      // Billing can block detail reads while the session is still running and stoppable.
+      if (status === 402) {
+        dismissSimulatorViewer(viewer.id)
+        return
+      }
+      const missing = status === 400 || status === 404
+      const state = data?.data?.status
+      if (state === 'stopped' || state === 'errored' || (missing && Date.now() >= allowMissingUntil))
         forgetSimulator(viewer.appId, viewer.id)
+    }
+    catch {
+      // A transient auth or transport failure leaves the viewer for the next check.
     }
     finally {
       clearTimeout(timeout)
