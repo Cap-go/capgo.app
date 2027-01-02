@@ -140,7 +140,7 @@ BEGIN
     -- Force demo app to have the given plan
     UPDATE stripe_info set product_id=plan.stripe_id where customer_id='cus_Q38uE91NP8Ufqc';
     UPDATE daily_mau set mau=floor((plan.mau - 1) / mau_count) where app_id='com.demo.app'; 
-    UPDATE daily_bandwidth set bandwidth=floor((plan.bandwidth - convert_gb_to_bytes(0.5)) / bandwidth_count) where app_id='com.demo.app'; 
+    UPDATE daily_bandwidth set bandwidth=floor((plan.bandwidth - (0.5 * 1024 * 1024 * 1024)) / bandwidth_count) where app_id='com.demo.app'; 
 
     TRUNCATE TABLE "public"."app_metrics_cache";
     SELECT * from get_plan_usage_percent_detailed('046a36ac-e03c-4590-9257-bd6c9dba9ee8') limit 1 into usage;
@@ -200,7 +200,7 @@ BEGIN
     --  Now let's make sure that the user is over the limit
     --
     UPDATE daily_mau set mau=floor((plan.mau - 1) / mau_count) * 1.5 where app_id='com.demo.app'; 
-    UPDATE daily_bandwidth set bandwidth=floor((plan.bandwidth - convert_gb_to_bytes(0.5)) / bandwidth_count) * 1.5 where app_id='com.demo.app'; 
+    UPDATE daily_bandwidth set bandwidth=floor((plan.bandwidth - (0.5 * 1024 * 1024 * 1024)) / bandwidth_count) * 1.5 where app_id='com.demo.app'; 
 
     TRUNCATE TABLE "public"."app_metrics_cache";
     SELECT * from get_plan_usage_percent_detailed('046a36ac-e03c-4590-9257-bd6c9dba9ee8') limit 1 into usage;

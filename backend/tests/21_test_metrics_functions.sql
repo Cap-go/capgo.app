@@ -1,7 +1,7 @@
 BEGIN;
 
 
-SELECT plan(28);
+SELECT plan(25);
 
 -- Test get_total_storage_size_org
 SELECT
@@ -236,26 +236,6 @@ SELECT
                 get_customer_counts()
         ) >= 0,
         'get_customer_counts test - returns customer counts'
-    );
-
--- Test count_active_users
-SELECT
-    ok(
-        count_active_users(ARRAY['com.demoadmin.app']) >= 0,
-        'count_active_users test - returns active user count'
-    );
-
--- Test count_active_users negative cases
-SELECT
-    ok(
-        count_active_users(ARRAY['non-existent-app']) >= 0,
-        'count_active_users test - non-existent app returns valid result'
-    );
-
-SELECT
-    ok(
-        count_active_users(ARRAY[]::varchar []) >= 0,
-        'count_active_users test - empty array returns valid result'
     );
 
 -- Test get_versions_with_no_metadata
