@@ -1,7 +1,6 @@
 import { format, tryParse } from '@std/semver'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import snippet from '../cloudflare_workers/snippet/index.js'
-import { pluginStateBucket } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { PROVIDER_INFRA_ASNS } from '../backend/functions/_backend/plugin_runtime/utils/providerAsns.ts'
 import { snippetDeviceHash } from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { decodeSnippetEdgeStat } from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
@@ -108,23 +107,10 @@ function installFetch(workerFetch: (...args: any[]) => unknown) {
   vi.stubGlobal('fetch', async (input: Request | string, ...args: unknown[]) => workerFetch(input, ...args))
 }
 
-/** A device id whose KV cohort bucket (share 5000) matches. */
-function deviceInKvCohort(inCohort: boolean, skip = 0) {
-  for (let i = 100; ; i++) {
-    const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
-    if ((pluginStateBucket(APP_ID, id) < 5000) === inCohort && skip-- <= 0)
-      return id
-  }
-}
-
-describe('cloudflare snippet edge answers per KV cohort', () => {
+describe('cloudflare snippet KV fills', () => {
   let cache: Cache
-  const kvFill = fillHeader({ v: 4, kv: true, ks: 5000, e: 'updates', n: '1.2.3', k: null, cs: true, tags: 'capgo-updates-com.edge.app,capgo-plugin-state-com.edge.app' })
-  const dbFill = fillHeader({ ks: 5000, e: 'updates', n: '1.2.3', k: null, cs: true })
-  const KV_DEVICE = deviceInKvCohort(true)
-  const KV_DEVICE_2 = deviceInKvCohort(true, 1)
-  const DB_DEVICE = deviceInKvCohort(false)
-  const DB_DEVICE_2 = deviceInKvCohort(false, 1)
+  const fill = { e: 'updates', n: '1.2.3', k: null, cs: true }
+  const shared = { 'X-Plugin-State': 'kv', 'X-Plugin-State-Shared': '1' }
 
   beforeEach(() => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -137,125 +123,49 @@ describe('cloudflare snippet edge answers per KV cohort', () => {
     vi.restoreAllMocks()
   })
 
-  function workerAnswer(fill: string, kv: boolean) {
-    return vi.fn(async () => new Response(JSON.stringify(NO_NEW_BODY), {
+  function workerAnswer(extra: Record<string, unknown>, headers: Record<string, string>) {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(NO_NEW_BODY), {
       status: 200,
-      headers: { 'Content-Type': 'application/json', 'X-Capgo-Edge-Fill': fill, ...(kv ? { 'X-Plugin-State': 'kv' } : {}) },
+      headers: { 'Content-Type': 'application/json', 'X-Capgo-Edge-Fill': fillHeader({ ...fill, ...extra }), ...headers },
     }))
+    installFetch(fetchMock)
+    return fetchMock
   }
 
-  it('never serves a DB answer to the KV cohort and stays within 3 subrequests on /updates', async () => {
-    // A database answer tells the snippet the KV share.
-    installFetch(workerAnswer(dbFill, false))
-    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: DB_DEVICE_2 })))
-    const fetchMock = workerAnswer(kvFill, true)
-    installFetch(fetchMock)
-    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: KV_DEVICE })))
+  // `ks: 0` is what workers from before the cohort removal send.
+  it.each([{}, { ks: 0 }])('learns a shared KV answer (%o)', async (extra) => {
+    const fetchMock = workerAnswer(extra, shared)
+    await snippet.fetch(buildRequest('/updates', updatesBody()))
+    const answer = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID })))
+    expect(answer.headers.get('X-Capgo-Edge')).toBe('answer')
     expect(fetchMock).toHaveBeenCalledTimes(1)
-
-    // On Business (3 subrequests), partial-KV /updates skips the 2nd cache lookup
-    // and falls through to the worker without ever serving the DB answer.
-    cache.match.mockClear()
-    cache.put.mockClear()
-    fetchMock.mockClear()
-    const cohort = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: KV_DEVICE_2 })))
-    expect(cohort.headers.get('X-Capgo-Edge')).toBeNull()
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
-
-    // The database answer purged: its devices never fall back to the KV one.
-    for (const key of [...cache.store.keys()].filter(key => key.includes('/edge-v4/')))
-      cache.store.delete(key)
-    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: DB_DEVICE })))
-    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('never serves a database answer to the KV cohort', async () => {
-    const fetchMock = workerAnswer(dbFill, false)
-    installFetch(fetchMock)
-    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: DB_DEVICE })))
-    const other = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: DB_DEVICE_2 })))
-    expect(other.headers.get('X-Capgo-Edge')).toBe('answer')
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-
-    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: KV_DEVICE })))
+  it.each<[Record<string, unknown>, Record<string, string>]>([
+    [{ v: 4, kv: true, ks: 5000 }, { 'X-Plugin-State': 'kv' }],
+    [{ v: 4 }, shared],
+    [{ ks: 5000 }, {}],
+    [{}, { 'X-Plugin-State': 'kv' }],
+    [{}, { 'X-Plugin-State': 'kv-escaped' }],
+  ])('never stores the fill %o sent with %o', async (extra, headers) => {
+    const fetchMock = workerAnswer(extra, headers)
+    const first = await snippet.fetch(buildRequest('/updates', updatesBody()))
+    expect(first.headers.get('X-Capgo-Edge-Fill')).toBeNull()
+    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID })))
     expect(fetchMock).toHaveBeenCalledTimes(2)
-  })
-
-  it('keeps each cohort under its own key and purge tags, within the subrequest budget', async () => {
-    installFetch(workerAnswer(dbFill, false))
-    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: DB_DEVICE })))
-    const fetchMock = workerAnswer(kvFill, true)
-    installFetch(fetchMock)
-    const kvTeach = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: KV_DEVICE })))
-    expect(kvTeach.headers.get('X-Capgo-Edge-Fill')).toBeNull()
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-
-    const tagsOf = (part: string) => [...cache.store.entries()].filter(([key]) => key.includes(part)).map(([, response]) => response.headers.get('Cache-Tag') ?? '')
-    // Under the 3-subrequest Business budget, unread v4 partial-KV fills are skipped
-    // (never stored and never written into the database slot).
-    expect(tagsOf('/edge-v4-kv/')).toEqual([])
-    expect(tagsOf('/edge-v4/').join(',')).not.toContain('capgo-plugin-state-com.edge.app')
-
-    // Database /updates device hits in 2 lookups (app entry + IP limit);
-    // partial-KV /updates skips the unreadable 2nd entry lookup and calls the worker within 3 subrequests.
-    cache.match.mockClear()
-    cache.put.mockClear()
-    fetchMock.mockClear()
-    const dbAnswer = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: DB_DEVICE_2 })))
-    expect(dbAnswer.headers.get('X-Capgo-Edge')).toBe('answer')
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(cache.match).toHaveBeenCalledTimes(2)
     expect(cache.put).not.toHaveBeenCalled()
-    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
-
-    cache.match.mockClear()
-    cache.put.mockClear()
-    fetchMock.mockClear()
-    const kvUpdatesAnswer = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: KV_DEVICE_2 })))
-    expect(kvUpdatesAnswer.headers.get('X-Capgo-Edge')).toBeNull()
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(cache.match).toHaveBeenCalledTimes(1)
-    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(3)
-
-    // On /stats, partial-KV skips the 2nd lookup so unanswerable events (e.g. `set`)
-    // forward once within 3 subrequests and answerable events hit via the fill-free 1-lookup path.
-    // Use action: 'set' on the teaching calls so entry.miss sampling never bypasses the worker.
-    const dbStatsFill = fillHeader({ ks: 5000, e: 'stats', actions: ['install'] })
-    const kvStatsFill = fillHeader({ v: 4, kv: true, ks: 5000, e: 'stats', actions: ['install'], tags: 'capgo-updates-com.edge.app,capgo-plugin-state-com.edge.app' })
-    installFetch(workerAnswer(dbStatsFill, false))
-    await snippet.fetch(buildRequest('/stats', statsEvent({ device_id: DB_DEVICE, action: 'set' })))
-    cache.match.mockClear()
-    cache.put.mockClear()
-    const statsDirectFetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify(NO_NEW_BODY), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json', 'X-Capgo-Edge-Fill': kvStatsFill, 'X-Plugin-State': 'kv' },
-    }))
-    installFetch(statsDirectFetch)
-    const kvStatsPass = await snippet.fetch(buildRequest('/stats', statsEvent({ device_id: KV_DEVICE, action: 'set' })))
-    expect(kvStatsPass.status).toBe(200)
-    expect(statsDirectFetch.mock.calls.map(([input]) => input instanceof Request ? input.url : String(input))).toEqual(['https://plugin.capgo.app/stats'])
-    expect(cache.match).toHaveBeenCalledTimes(1)
-    expect(subrequests(cache, statsDirectFetch)).toBeLessThanOrEqual(3)
-    expect([...cache.store.keys()].some(key => key.includes('/edge-v4-kv/') && key.includes('/stats/'))).toBe(false)
-
-    cache.match.mockClear()
-    cache.put.mockClear()
-    statsDirectFetch.mockClear()
-    const kvStatsHit = await snippet.fetch(buildRequest('/stats', statsEvent({ device_id: KV_DEVICE_2, action: 'ping' })))
-    expect(kvStatsHit.headers.get('X-Capgo-Edge')).toBe('answer')
-    expect(statsDirectFetch).not.toHaveBeenCalled()
-    expect(cache.match).toHaveBeenCalledTimes(1)
-    expect(cache.put).not.toHaveBeenCalled()
-    expect(subrequests(cache, statsDirectFetch)).toBeLessThanOrEqual(3)
   })
 
-  it('refuses a KV canary response that carries a database fill', async () => {
-    const fetchMock = workerAnswer(dbFill, true)
-    installFetch(fetchMock)
-    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: DB_DEVICE })))
-    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: DB_DEVICE_2 })))
+  it('replaces an entry an older snippet stored for one KV cohort', async () => {
+    const fetchMock = workerAnswer({}, shared)
+    await snippet.fetch(buildRequest('/updates', updatesBody()))
+    const [key, stored] = [...cache.store.entries()][0]
+    const doc = await stored.json() as { fill: Record<string, unknown> }
+    cache.store.set(key, new Response(JSON.stringify({ fill: { ...doc.fill, ks: 5000 } }), { headers: stored.headers }))
+    await snippet.fetch(buildRequest('/updates', updatesBody()))
     expect(fetchMock).toHaveBeenCalledTimes(2)
+    const answer = await snippet.fetch(buildRequest('/updates', updatesBody()))
+    expect(answer.headers.get('X-Capgo-Edge')).toBe('answer')
   })
 })
 

@@ -33,10 +33,10 @@
  *
  *   bun run snippet-edge-channel-self:set on
  *
- * Plugin-state reads and timing are regional controls and require explicit
- * environments. Keep them out of shared bulk env files:
+ * Plugin-state reads (on | off, the kill switch) and timing (also N%) require
+ * explicit environments. Keep them out of shared bulk env files:
  *
- *   bun run plugin-state:set 0.1% prod_eu --dry-run
+ *   bun run plugin-state:set off prod_eu --dry-run
  *   bun run plugin-state:timing 1% prod_eu --dry-run
  *   bun scripts/set-updates-edge-cache.ts --check-bulk-env=path/to/shared.env
  *
@@ -64,10 +64,13 @@ export function resolveSecretName(args: string[]) {
   return matched
 }
 
-export function normalizeEdgeCacheValue(raw: string): string | null {
+export function normalizeEdgeCacheValue(raw: string, secret?: string): string | null {
   const value = raw.trim().toLowerCase()
   if (value === 'on' || value === 'off')
     return value
+  // The progressive KV rollout is over.
+  if (secret === 'PLUGIN_STATE_KV')
+    return null
   const percent = Number.parseFloat(value.replace(/%$/, ''))
   if (!/^\d+(?:\.\d+)?%?$/.test(value) || !Number.isFinite(percent) || percent < 0 || percent > 100)
     return null
@@ -84,7 +87,7 @@ export function normalizeEdgeCacheValue(raw: string): string | null {
 
 export function resolveTargetEnvs(requested: string[], available: string[], secret: typeof SECRET_NAMES[number] = 'UPDATES_EDGE_CACHE') {
   if (requested.length === 0 && secret.startsWith('PLUGIN_STATE_'))
-    throw new Error(`${secret} requires explicit plugin environment(s); a canary must not default to every production region`)
+    throw new Error(`${secret} requires explicit plugin environment(s); it must not default to every production region`)
   if (requested.length === 0)
     return available.filter(env => env.startsWith('prod_'))
   const unknown = requested.filter(env => !available.includes(env))
@@ -151,9 +154,9 @@ async function main() {
     return
   }
   const [rawValue, ...requestedEnvs] = args.filter(arg => arg !== '--dry-run' && !arg.startsWith('--secret='))
-  const value = rawValue ? normalizeEdgeCacheValue(rawValue) : null
+  const value = rawValue ? normalizeEdgeCacheValue(rawValue, SECRET_NAME) : null
   if (!value) {
-    console.error(`Usage: bun scripts/set-updates-edge-cache.ts <off|on|N%> [env ...] [--dry-run] [--secret=${SECRET_NAMES.join('|')}]`)
+    console.error(`Usage: bun scripts/set-updates-edge-cache.ts <off|on${SECRET_NAME === 'PLUGIN_STATE_KV' ? '' : '|N%'}> [env ...] [--dry-run] [--secret=${SECRET_NAMES.join('|')}]`)
     process.exit(1)
   }
 

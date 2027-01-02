@@ -6,7 +6,7 @@ describe('updates-edge-cache:set', () => {
   it('sets the edge cache switch unless the snippet answers switch is named', () => {
     expect(resolveSecretName(['1%'])).toBe('UPDATES_EDGE_CACHE')
     expect(resolveSecretName(['--secret=SNIPPET_EDGE_ANSWER', '1%'])).toBe('SNIPPET_EDGE_ANSWER')
-    expect(resolveSecretName(['--secret=PLUGIN_STATE_KV', '0.1%', 'prod_eu'])).toBe('PLUGIN_STATE_KV')
+    expect(resolveSecretName(['--secret=PLUGIN_STATE_KV', 'off', 'prod_eu'])).toBe('PLUGIN_STATE_KV')
     expect(() => resolveSecretName(['--secret=JWT_SECRET'])).toThrow()
   })
 
@@ -23,6 +23,9 @@ describe('updates-edge-cache:set', () => {
     expect(normalizeEdgeCacheValue('0.01%')).toBe('0.01%')
     expect(normalizeEdgeCacheValue('12.345%')).toBe('12.35%')
     expect(normalizeEdgeCacheValue('yes')).toBeNull()
+    expect(normalizeEdgeCacheValue('off', 'PLUGIN_STATE_KV')).toBe('off')
+    expect(normalizeEdgeCacheValue('1%', 'PLUGIN_STATE_KV')).toBeNull()
+    expect(normalizeEdgeCacheValue('1%', 'PLUGIN_STATE_TIMING')).toBe('1%')
   })
 
   it('targets every prod plugin env by default and rejects unknown envs', async () => {

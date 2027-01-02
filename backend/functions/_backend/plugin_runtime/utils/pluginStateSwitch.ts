@@ -4,7 +4,8 @@ import { getEnv } from './utils.ts'
 /**
  * Rollout switch of the KV plugin state (pluginState.ts), without its
  * readers, so the edge cache and pg.ts can consult it without an import
- * cycle. `PLUGIN_STATE_KV` = off | on | N% of devices.
+ * cycle. `PLUGIN_STATE_KV` = off | on. A percentage left from the rollout is
+ * still accepted (N% of devices).
  */
 
 type AnyContext = Context<any>
@@ -33,16 +34,6 @@ export function pluginStateBucket(appId: string, deviceId: string) {
 }
 
 /**
- * Longest snippet fill from a non-shared (canary) KV answer.
- *
- * Shared authoritative KV answers (`isPluginStateShared`) use the normal fill
- * TTL: every publication durably purges `pluginStateAppCacheTag(appId)` and
- * cold fills reconcile against strongly consistent R2 (`reconcileDocument` in
- * pluginState.ts). Partial/non-authoritative canary fills stay tightly bounded.
- */
-export const PLUGIN_STATE_FILL_MAX_TTL_SECONDS = 30
-
-/**
  * Published deletions are trusted and full-KV regions share snippet edge
  * answers by default (opt out with `PLUGIN_STATE_KV_AUTHORITATIVE=false`).
  */
@@ -52,7 +43,7 @@ export function isPluginStateAuthoritative(c: AnyContext) {
 
 /**
  * KV answers may be shared with every device: authoritative AND every device
- * reads KV. A partial share keeps the database cohort on its own answers.
+ * reads KV. Any other KV setting teaches the snippet no edge answers.
  */
 export function isPluginStateShared(c: AnyContext) {
   return isPluginStateAuthoritative(c) && pluginStateShareBps(c) >= 10_000
@@ -60,8 +51,7 @@ export function isPluginStateShared(c: AnyContext) {
 
 /**
  * Share of devices this worker serves from KV, in basis points (0 without the
- * PLUGIN_STATE binding). The snippet uses it to keep each cohort on its own
- * edge answers (snippetEdgeAnswer.ts).
+ * PLUGIN_STATE binding).
  */
 export function pluginStateShareBps(c: AnyContext) {
   if (!(c.env as { PLUGIN_STATE?: unknown } | undefined)?.PLUGIN_STATE)

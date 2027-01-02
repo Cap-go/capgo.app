@@ -104,30 +104,11 @@ day.
 The optional [near worker](plugin-near-worker.md) reads the same documents in the
 data center each device reaches, under the same tags and lifetime.
 
-## Snippet edge answers per cohort
+## Snippet edge answers
 
-KV answers teach the snippet too, so the canary skips the Worker like the
-database cohort does. Every fill carries `ks`, the Worker's KV share
-(`PLUGIN_STATE_KV`, 0 without the binding). A KV canary answer is a version 4
-fill with `kv: true`; older snippets reject version 4, so they never share it.
-Each cohort has its own snippet entry: the database answer under
-`/__internal__/edge-v4/...`, the KV answer under `/__internal__/edge-v4-kv/...`.
-The snippet computes the Worker's `pluginStateBucket` for the device with the
-database answer's `ks`: devices outside the share use the database answer, and
-only devices inside it read the KV entry (one more cache read, no Worker
-call). Without a database answer in that data center the KV cohort reaches the
-Worker; at 100% use `PLUGIN_STATE_KV_AUTHORITATIVE` (below). Entries are never
-merged, so a purge of one cohort cannot be undone by the other's fill. A KV
-fill carries the plugin-state tag, so a publication evicts only the KV entry;
-canary (non-shared) KV fills last at most 30 seconds
-(`PLUGIN_STATE_FILL_MAX_TTL_SECONDS`). Database purges evict both entries
-through the app tags.
-
-A KV-marked Worker response may only fill the KV entry, and the snippet still
-refuses on-prem/plan-response learning from it. KV answers become shared only
-when both conditions hold: `PLUGIN_STATE_KV_AUTHORITATIVE` is not `false`
-(default `true`) and `PLUGIN_STATE_KV` is at 100% (`on`). Authoritative mode
-with a partial share keeps the cohort split. Shared fills are ordinary answers (`ks: 0`, tagged with both
+KV answers teach the snippet when both conditions hold: `PLUGIN_STATE_KV` is
+`on` and `PLUGIN_STATE_KV_AUTHORITATIVE` is not `false` (default `true`).
+Shared fills are ordinary answers (tagged with both
 `capgo-plugin-state-<app>` and `capgo-plugin-state-<app>:snippet`, normal fill
 TTL — including v6 override-exclusion fills, since every `channel_devices`
 write republishes the app doc and purges the plugin-state tags). Every
@@ -139,6 +120,13 @@ pure KV responses (`X-Plugin-State: kv`, never `kv-escaped`) with
 `X-Plugin-State-Shared: 1`, so the snippet learns on-prem/plan answers again,
 tagged with both plugin-state tags and cached for the response's
 `Cache-Control` TTL.
+
+The per-cohort answers of the progressive rollout (version 4 fills) are
+removed. The Worker still accepts a percentage left in `PLUGIN_STATE_KV` and
+serves that share of devices from KV, but in that state, and with
+`PLUGIN_STATE_KV_AUTHORITATIVE=false`, it teaches the snippet no edge answers.
+The snippet never learns from a KV response without `X-Plugin-State-Shared`,
+and ignores fills an older Worker scoped to one cohort.
 
 Read failures, invalid documents, missing bundle-name keys, and missing manifest
 keys use the existing replica path, including in authoritative app mode.
@@ -369,15 +357,15 @@ region's data center and result.
 | Setting                           | Scope                 | Default and purpose                                                                                                                                            |
 | --------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `CAPGO_PLUGIN_STATE_SYNC_ENABLED` | `private.settings`    | Disabled. Set to `true` to enqueue changes and run backfill.                                                                                                   |
-| `PLUGIN_STATE_KV`                 | Plugin Worker runtime | Off. Accepts `off`, `on`, or a percentage such as `1%`. Sampling is stable by app and device across endpoints.                                                 |
-| `PLUGIN_STATE_KV_AUTHORITATIVE`   | Plugin Worker runtime | True. Trusts published app-deletion pointers and lets full-KV (`on`) regions share snippet edge answers. Unpublished app pointers always use replicas. Set `false` to opt out during a canary/rollout. |
+| `PLUGIN_STATE_KV`                 | Plugin Worker runtime | Off. Accepts `off` (kill switch) or `on`. A percentage left from the rollout still works, without snippet edge answers. |
+| `PLUGIN_STATE_KV_AUTHORITATIVE`   | Plugin Worker runtime | True. Trusts published app-deletion pointers and lets full-KV (`on`) regions share snippet edge answers. Unpublished app pointers always use replicas. Set `false` to opt out. |
 | `PLUGIN_STATE_KV_STRICT`          | Plugin Worker runtime | False. Tests enable it to reject database reads that escape a KV session.                                                                                      |
-| `PLUGIN_STATE_TIMING`             | Plugin Worker runtime | Off. Accepts the same percentage syntax and samples both response paths.                                                                                       |
+| `PLUGIN_STATE_TIMING`             | Plugin Worker runtime | Off. Accepts `off`, `on`, or a percentage such as `1%`, and samples both response paths.                                                                                       |
 
-Set read/timing shares with the internal per-environment commands:
+Set reads and the timing share with the internal per-environment commands:
 
 ```sh
-bun run plugin-state:set 0.1% prod_eu --dry-run
+bun run plugin-state:set on prod_eu --dry-run
 bun run plugin-state:timing 1% prod_eu --dry-run
 ```
 
@@ -385,10 +373,9 @@ Remove `--dry-run` only during an authorized rollout. Both commands require
 explicit environment names: they never default to all production regions.
 Keep `PLUGIN_STATE_KV`, its authoritative/strict settings, and
 `PLUGIN_STATE_TIMING` out of the shared `.env.prod`. The production plugin bulk
-upload commands reject those keys rather than overwriting regional canaries.
-The strict flag remains false outside tests; leave authoritative mode false
-during rollout. Requests without a device ID use the DB path under a percentage
-share rather than sampling an entire app as one device.
+upload commands reject those keys rather than overwriting these settings.
+The strict flag remains false outside tests. Requests without a device ID use
+the DB path under a leftover percentage share.
 
 Both the `PLUGIN_STATE` KV namespace and the `PLUGIN_STATE_POINTERS` R2 bucket
 must match between API and plugin workers in each environment. The pointer
@@ -579,6 +566,9 @@ work without replacing higher-generation pointers.
 
 ## Progressive rollout
 
+Production finished this rollout on 2026-12-02. `plugin-state:set` now accepts
+only `on` and `off`; the percentage steps below describe how it was run.
+
 1. Verify matching namespace and pointer-bucket bindings. Deploy the snippet's
    KV learning guard first, then the migration and API/plugin workers with
    `PLUGIN_STATE_KV=off`. Verify the API understands the isolated purge scope
@@ -658,7 +648,7 @@ requiring an unbounded scan of all historical manifest files.
 
 Verify live and deleted versions, forced-override removals and manifest
 changes made during the pause, plus cache purges and the failed-work archive,
-before restarting a small read cohort. Budget recovery from historical key
+before turning reads back on. Budget recovery from historical key
 count and measured throughput; it can be expensive. An explicitly recorded
 failed key can be repaired in place when there was no untracked gap, but that
 does not justify reusing the old namespace after an unknown set of changes.
