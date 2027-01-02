@@ -43,7 +43,7 @@ function merges(runs: unknown[], from = 'v2.99.0', to = 'v2.100.0', firstFrom = 
     filename,
     patch: `@@ -1 +1 @@\n-image: supabase/gotrue:${i ? from : firstFrom}\n+image: supabase/gotrue:${to}`,
   }))
-  const env = { ...process.env, RUNS: JSON.stringify({ workflow_runs: runs }), FILES: JSON.stringify(files) }
+  const env = { ...process.env, REPO: 'o/r', RUNS: JSON.stringify({ workflow_runs: runs }), FILES: JSON.stringify(files) }
   return execFileSync('bash', ['-c', `${stubGh}\n${gate}`], { env, encoding: 'utf8' }).includes('Merged #7')
 }
 
