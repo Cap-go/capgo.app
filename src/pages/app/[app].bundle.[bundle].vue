@@ -334,15 +334,14 @@ async function handleChannelLink(chan: Database['public']['Tables']['channels'][
     const names = await readChannelBundleNames(chan, bundle.id)
     if (!names)
       return
-    let compatibility: ChannelChangeCompatibility | null
+    let compatibility: ChannelChangeCompatibility | null = null
+    let compatibilityFailed = false
     try {
       compatibility = await bundleChannelCompatibility(bundle.app_id, chan.name, bundle.id, (bundle.native_packages as any) ?? [], names.versionId)
     }
     catch (error) {
-      // Never skip the native package warning because the check itself failed.
       console.error('Cannot check native package compatibility', error)
-      toast.error(t('channel-impact-compat-check-failed'))
-      return
+      compatibilityFailed = true
     }
     const result = await confirmChannelChange({
       appId: bundle.app_id,
@@ -353,6 +352,7 @@ async function handleChannelLink(chan: Database['public']['Tables']['channels'][
       currentBundleName: names.currentBundleName,
       stopsRolloutTarget: names.rolloutTargetName,
       compatibility,
+      compatibilityFailed,
     })
     if (!result.confirmed) {
       if (result.next === 'view-dependencies' && compatibility)

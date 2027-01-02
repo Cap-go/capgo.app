@@ -135,6 +135,7 @@ describe('POST /private/channel_impact', () => {
     const body = await response.json() as any
     expect(response.status, JSON.stringify(body)).toBe(200)
     expect(body.previous_bundle).toMatchObject({ name: '1.9.3' })
+    expect(body.population_unavailable).toBe(false)
     const [previous, builtin] = body.impacts
     expect(previous.target.name).toBe('1.9.3')
     expect(previous.receive).toBe(9)
@@ -142,6 +143,14 @@ describe('POST /private/channel_impact', () => {
     expect(builtin.target.kind).toBe('builtin')
     expect(builtin.outcomes.revert_to_builtin).toBe(9)
     expect(builtin.outcomes.already_on_target).toBe(3)
+  })
+
+  // The console only reads this error code as "no history".
+  it('answers no_previous_bundle for a channel without history', async () => {
+    await executeSQL('DELETE FROM public.deploy_history WHERE channel_id = $1', [betaChannelId])
+    const response = await postImpact({ app_id: APPNAME, channel_id: betaChannelId, targets: [{ kind: 'previous' }] })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ error: 'no_previous_bundle' })
   })
 
   it('estimates the first wave of a progressive rollout', async () => {

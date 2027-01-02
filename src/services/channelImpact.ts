@@ -86,6 +86,8 @@ export interface ChannelImpactResponse {
   overrides_truncated: boolean
   legacy_self_assignment_devices: number
   samples_included: boolean
+  /** The device population could not be read: `impacts` is empty. */
+  population_unavailable?: boolean
   impacts: ChannelImpactResult[]
   generated_at: string
 }
@@ -146,7 +148,7 @@ function cacheKey(userId: string, request: ChannelImpactRequest) {
 }
 
 export class ChannelImpactError extends Error {
-  constructor(public status: number) {
+  constructor(public status: number, public code?: string) {
     super(`channel impact request failed (${status})`)
     this.name = 'ChannelImpactError'
   }
@@ -167,8 +169,10 @@ async function requestChannelImpact(token: string, request: ChannelImpactRequest
       rollout_percentage_bps: request.rolloutPercentageBps,
     }),
   })
-  if (!response.ok)
-    throw new ChannelImpactError(response.status)
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: string } | null
+    throw new ChannelImpactError(response.status, body?.error)
+  }
   return await response.json() as ChannelImpactResponse
 }
 
@@ -207,10 +211,14 @@ export async function fetchChannelImpact(request: ChannelImpactRequest, options:
   const promise = requestChannelImpact(session.access_token, request)
   cache.set(key, { at: now, promise })
   // A failed request must not be served from the cache.
-  promise.catch(() => {
+  const evict = () => {
     if (cache.get(key)?.promise === promise)
       cache.delete(key)
-  })
+  }
+  promise.then((response) => {
+    if (response.population_unavailable)
+      evict()
+  }, evict)
   return promise
 }
 

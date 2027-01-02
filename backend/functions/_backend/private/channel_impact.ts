@@ -112,6 +112,8 @@ export interface ChannelImpactResponse {
    */
   legacy_self_assignment_devices: number
   samples_included: boolean
+  /** The device population could not be read: `impacts` is empty, the channel and `previous_bundle` are still valid. */
+  population_unavailable: boolean
   impacts: ChannelImpactResult[]
   generated_at: string
 }
@@ -200,14 +202,14 @@ function channelConfig(row: ChannelRow): ChannelImpactChannelConfig {
 export function buildChannelImpactResponse(
   appId: string,
   row: ChannelRow,
-  population: ChannelDevicePopulation,
+  population: ChannelDevicePopulation | null,
   targets: RequestedTarget[],
   options: { mode?: 'stable' | 'rollout', rolloutPercentageBps?: number, includeSamples: boolean, now?: Date },
 ): ChannelImpactResponse {
   const config = channelConfig(row)
   const rolloutBps = options.rolloutPercentageBps ?? row.rollout_percentage_bps ?? 0
-  const impacts = targets.map((requested) => {
-    const target = resolveTarget(row, requested)
+  const resolved = targets.map(requested => resolveTarget(row, requested))
+  const impacts = !population ? [] : resolved.map((target) => {
     const summary = summarizeChannelImpact(population.groups, config, target)
     return {
       ...summary,
@@ -237,11 +239,12 @@ export function buildChannelImpactResponse(
     },
     previous_bundle: bundleRef(row.previous_bundle),
     window_days: CHANNEL_IMPACT_WINDOW_DAYS,
-    total_devices: population.total_devices,
-    truncated: population.truncated,
-    overrides_truncated: !!population.overrides_truncated,
-    legacy_self_assignment_devices: row.app_allows_self_assignment ? countLegacySelfAssignmentDevices(population.groups) : 0,
+    total_devices: population?.total_devices ?? 0,
+    truncated: !!population?.truncated,
+    overrides_truncated: !!population?.overrides_truncated,
+    legacy_self_assignment_devices: row.app_allows_self_assignment && population ? countLegacySelfAssignmentDevices(population.groups) : 0,
     samples_included: options.includeSamples,
+    population_unavailable: !population,
     impacts,
     generated_at: (options.now ?? new Date()).toISOString(),
   }
@@ -274,7 +277,11 @@ app.post('/', middlewareAuth, billingGate, async (c) => {
     throw quickError(404, 'channel_not_found', 'Channel not found', { app_id: body.app_id, channel_id: body.channel_id })
 
   try {
-    const population = await readPopulation(c, body.app_id, { id: Number(row.id), name: row.name })
+    // The preview is optional: without device counts, still answer with the rollback target.
+    const population = await readPopulation(c, body.app_id, { id: Number(row.id), name: row.name }).catch((error: unknown) => {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading channel device population', error: serializeError(error) })
+      return null
+    })
     return c.json(buildChannelImpactResponse(body.app_id, row, population, body.targets, {
       mode: body.mode,
       rolloutPercentageBps: body.rollout_percentage_bps,

@@ -72,15 +72,15 @@ export async function confirmAndRollbackChannel(options: {
     return false
   }
   // An older bundle can need native packages the channel's current bundle does
-  // not ship: warn like setting a bundle does, and never skip the check.
-  let compatibility: ChannelChangeCompatibility | null
+  // not ship: warn like setting a bundle does, also when the check fails.
+  let compatibility: ChannelChangeCompatibility | null = null
+  let compatibilityFailed = false
   try {
     compatibility = await readBundleChannelCompatibility(options.appId, context.channelName, options.bundle.id, context.versionId)
   }
   catch (error) {
     console.error('Cannot check native package compatibility', error)
-    toast.error(t('channel-impact-compat-check-failed'))
-    return false
+    compatibilityFailed = true
   }
   if (!options.stillSameChannel())
     return false
@@ -97,6 +97,7 @@ export async function confirmAndRollbackChannel(options: {
     title: t('rollback-to-version'),
     confirmText: t('rollback'),
     compatibility,
+    compatibilityFailed,
   })
   if (!result.confirmed) {
     if (result.next === 'view-dependencies' && result.dependenciesPath)

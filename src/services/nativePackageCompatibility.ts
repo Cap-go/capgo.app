@@ -125,8 +125,8 @@ export async function checkCompatibilityNativePackages(appId: string, channel: s
 /**
  * Names of the bundle's native packages that the channel's current bundle does
  * not satisfy; empty when everything matches or there is nothing to compare.
- * Throws when the channel cannot be read: callers must stop the change rather
- * than skip the compatibility warning.
+ * Throws when the channel cannot be read: callers warn that the check failed
+ * rather than skip the compatibility warning silently.
  */
 export async function findIncompatibleNativePackages(appId: string, channel: string, nativePackages: ConsoleNativePackage[]): Promise<string[]> {
   const { finalCompatibility, localDependencies } = await checkCompatibilityNativePackages(appId, channel, nativePackages)
