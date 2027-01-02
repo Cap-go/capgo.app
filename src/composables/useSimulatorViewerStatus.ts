@@ -16,7 +16,8 @@ export function useSimulatorViewerStatus() {
       return
     const controller = new AbortController()
     pending = controller
-    const timeout = setTimeout(() => controller.abort(), 10_000)
+    // Allow the host its 30-second lookup plus time for settlement and transport.
+    const timeout = setTimeout(() => controller.abort(), 45_000)
     try {
       const path = `private/simulator/${encodeURIComponent(viewer.id)}?app_id=${encodeURIComponent(viewer.appId)}`
       const { data, error } = await invokeCapgoApi<{ data?: { status?: string } }>(path, {

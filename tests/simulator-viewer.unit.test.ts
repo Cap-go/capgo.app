@@ -146,6 +146,35 @@ describe('simulator viewer', () => {
     }
   })
 
+  it('accepts a slow stopped response without overlapping the next poll', async () => {
+    vi.useFakeTimers()
+    getSession.mockResolvedValue({ data: { session: { access_token: 'fixture' } } })
+    const lookup = vi.fn(() => new Promise<Response>((resolve) => {
+      setTimeout(() => resolve(Response.json({ data: { status: 'stopped' } })), 32_000)
+    }))
+    vi.stubGlobal('fetch', lookup)
+    rememberSimulator('app', { id: 'slow', url })
+    openNativeSimulator('app', 'slow', url)
+    const app = createApp(defineComponent({
+      setup() {
+        useSimulatorViewerStatus()
+        return () => null
+      },
+    }))
+    app.mount(document.createElement('div'))
+    try {
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(lookup).toHaveBeenCalledOnce()
+      expect(simulatorVisible.value).toBe(true)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(simulatorViewer.value).toBeUndefined()
+      expect(runningSimulators('app')).toEqual([])
+    }
+    finally {
+      app.unmount()
+    }
+  })
+
   it('tolerates replica lag but closes a persistently missing session', async () => {
     vi.useFakeTimers()
     getSession.mockResolvedValue({ data: { session: { access_token: 'fixture' } } })
