@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import { ALLOWED_STATS_ACTIONS } from '../plugins/stats_actions.ts'
-import { isPluginStateServed, isPluginStateShared, PLUGIN_STATE_FILL_MAX_TTL_SECONDS, pluginStateShareBps } from './pluginStateSwitch.ts'
+import { isPluginStateServed, isPluginStateShared, pluginStateShareBps } from './pluginStateSwitch.ts'
 import { PROVIDER_INFRA_ASNS } from './providerAsns.ts'
 import { edgeCacheTtlForReplicaLag } from './replicaFreshness.ts'
 import { pluginStateAppCacheTag, pluginStateSnippetAppCacheTag, updatesAppCacheTag, updatesVersionsCacheTag } from './updatesCacheTag.ts'
@@ -100,15 +100,14 @@ export function snippetDeviceHash(appId: string, deviceId: string) {
  * ones: v6 with their hashes (and a 60s cap on the DB path, where a new
  * override that does not cross zero emits no DB purge; shared KV fills keep
  * their full TTL because every `channel_devices` write republishes the app
- * doc and purges `pluginStateAppCacheTag`). null: none can be given (a KV
- * canary cohort keeps its v4 fill, too many overrides).
+ * doc and purges `pluginStateAppCacheTag`). null: too many overrides.
  */
 function withExcludedDevices<T extends SnippetFillBase>(fill: T, appId: string, excludedDevices: string[] | undefined, keepTtl = false): T | null {
   // undefined: the app has no override. On the DB path an empty list still gets
   // the short TTL: channel_device_count was above zero, so no purge comes with the next one.
   if (excludedDevices === undefined)
     return fill
-  if (fill.kv || excludedDevices.length > SNIPPET_EDGE_MAX_EXCLUDED_DEVICES)
+  if (excludedDevices.length > SNIPPET_EDGE_MAX_EXCLUDED_DEVICES)
     return null
   return {
     ...fill,
@@ -129,29 +128,20 @@ interface SnippetFillBase {
   /**
    * 3 when `pa` is set: snippets older than the provider network check
    * reject it, so they never answer an app that blocks provider IPs.
-   * 4: answer of the KV canary cohort (`kv`); older snippets reject it, so
-   * they never share it with the database cohort.
+   * 4: retired (KV canary answers).
    * 5: `already_on_builtin` answer (`b`), with or without `pa`; older
    * snippets reject it, so they never give it by bundle name.
    * 6: answer of an app with a few device overrides (`xd`), with or without
    * `pa` / `b`; older snippets reject it, so they never give it to an
    * overridden device.
    * 7: auto-update strategy block (`bl`), with or without `pa` / `xd`, never
-   * `kv` or `b`; older snippets reject it, so they never store it.
-   * 8: /channel_self get answer, with or without `pa`, never `kv`, `b`, `xd`
+   * `b`; older snippets reject it, so they never store it.
+   * 8: /channel_self get answer, with or without `pa`, never `b`, `xd`
    * or `bl`; older snippets reject it, so they never store it.
    * 9: /updates positive offer + up-to-date fill (`of`), with or without
-   * `pa` / `xd`, never `kv`, `b`, `bl` or `sb`.
+   * `pa` / `xd`, never `b`, `bl` or `sb`.
    */
-  v: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
-  /**
-   * Share of devices the worker serves from KV (PLUGIN_STATE_KV), basis
-   * points. The snippet gives a database answer only to devices outside it
-   * and a `kv` answer only to devices inside it (same bucket as the worker).
-   */
-  ks: number
-  /** Answer read from the KV plugin state during its canary. */
-  kv?: true
+  v: 2 | 3 | 5 | 6 | 7 | 8 | 9
   /** Share of devices the snippet answers, in basis points. */
   bps: number
   ttl: number
@@ -323,11 +313,11 @@ export function getSnippetEdgeAnswerTtlSeconds(c: Context) {
 }
 
 async function fillBase(c: Context, appId: string, blockProviderInfraRequests: boolean, planValidUntil: number | null, replicaSource?: string | null): Promise<SnippetFillBase | null> {
-  // KV answers teach the snippet too. During the canary they are stored as
-  // the cohort's own answer (v4 `kv`), never given to database devices.
+  // One answer serves every device, so KV must be off or shared. A leftover
+  // partial share, or KV that is not authoritative, teaches nothing.
   const kvServed = isPluginStateServed(c)
-  const shared = isPluginStateShared(c)
-  const kvCanary = kvServed && !shared
+  if (!isPluginStateShared(c) && (kvServed || pluginStateShareBps(c) > 0))
+    return null
   // A replayed request has no snippet in front of it.
   if (getSnippetEdgeReplay(c))
     return null
@@ -346,14 +336,7 @@ async function fillBase(c: Context, appId: string, blockProviderInfraRequests: b
   // Shared authoritative KV answers come from the primary-synced plugin state
   // (reconciled against R2 on fill and purged via pluginStateAppCacheTag on
   // every publication), not a read replica, so they keep the normal fill TTL.
-  // Partial/non-authoritative KV canary fills stay tightly bounded.
-  let ttl: number
-  if (!kvServed)
-    ttl = await edgeCacheTtlForReplicaLag(c, planTtl, replicaSource ?? undefined)
-  else if (kvCanary)
-    ttl = Math.min(planTtl, PLUGIN_STATE_FILL_MAX_TTL_SECONDS)
-  else
-    ttl = planTtl
+  const ttl = kvServed ? planTtl : await edgeCacheTtlForReplicaLag(c, planTtl, replicaSource ?? undefined)
   // Both scopes: the answer depends on the channel (main tag) and on the
   // served bundle row (versions tag: deleted, key_id). A KV answer also
   // leaves with its snapshot (plugin_state initial purge) and with its
@@ -366,8 +349,6 @@ async function fillBase(c: Context, appId: string, blockProviderInfraRequests: b
     v: 2,
     bps,
     ttl,
-    // Shared (authoritative at 100%): one answer serves every device.
-    ks: shared ? 0 : pluginStateShareBps(c),
     tags: tags.join(','),
   }
   // The snippet cannot look the IP up: it answers only devices outside the
@@ -375,10 +356,6 @@ async function fillBase(c: Context, appId: string, blockProviderInfraRequests: b
   if (blockProviderInfraRequests) {
     base.v = 3
     base.pa = PROVIDER_INFRA_ASNS
-  }
-  if (kvCanary) {
-    base.v = 4
-    base.kv = true
   }
   return base
 }
@@ -399,7 +376,7 @@ export async function setSnippetUpdatesFill(c: Context, appId: string, answer: S
   const base = await fillBase(c, appId, opts.blockProviderInfraRequests, answer.planValidUntil, opts.replicaSource)
   if (!base)
     return
-  const sharedKv = isPluginStateServed(c) && isPluginStateShared(c)
+  const sharedKv = isPluginStateServed(c)
   const fill = withExcludedDevices<SnippetUpdatesFill>({
     ...base,
     e: 'updates',
@@ -416,14 +393,13 @@ export async function setSnippetUpdatesFill(c: Context, appId: string, answer: S
  * Call right before returning `already_on_builtin`, under the same contract
  * as setSnippetUpdatesFill (`answer` is its read-cache payload, the channel
  * serving `builtin`). `rule`: the channel switches the device just passed;
- * the snippet checks them against each device's is_prod / is_emulator. A KV
- * canary answer teaches nothing here: only v4 fills stay with that cohort.
+ * the snippet checks them against each device's is_prod / is_emulator.
  */
 export async function setSnippetBuiltinFill(c: Context, appId: string, answer: SnippetUpdatesAnswer, opts: { blockProviderInfraRequests: boolean, legacyChannelSelfStore: boolean, rule: SnippetBuiltinRule, excludedDevices?: string[] }) {
   const base = await fillBase(c, appId, opts.blockProviderInfraRequests, answer.planValidUntil)
-  if (!base || base.kv)
+  if (!base)
     return
-  const sharedKv = isPluginStateServed(c) && isPluginStateShared(c)
+  const sharedKv = isPluginStateServed(c)
   const fill = withExcludedDevices<SnippetUpdatesFill>({
     ...base,
     v: 5,
@@ -443,13 +419,12 @@ export async function setSnippetBuiltinFill(c: Context, appId: string, answer: S
  * is its payload, the channel's bundle) and without a paused rollout version
  * (the rollout path depends on the device's version_name). `rule`: the values
  * of this request the answer depends on; the snippet keys the answer on them.
- * A KV canary answer teaches nothing here: only v4 fills stay with that cohort.
  */
 export async function setSnippetBlockedFill(c: Context, appId: string, answer: SnippetUpdatesAnswer, opts: { blockProviderInfraRequests: boolean, legacyChannelSelfStore: boolean, rule: SnippetBlockedRule, excludedDevices?: string[] }) {
   const base = await fillBase(c, appId, opts.blockProviderInfraRequests, answer.planValidUntil)
-  if (!base || base.kv)
+  if (!base)
     return
-  const sharedKv = isPluginStateServed(c) && isPluginStateShared(c)
+  const sharedKv = isPluginStateServed(c)
   const fill = withExcludedDevices<SnippetUpdatesFill>({
     ...base,
     v: 7,
@@ -485,9 +460,9 @@ export async function setSnippetOfferFill(
   if (offerBps <= 0)
     return
   const base = await fillBase(c, appId, opts.blockProviderInfraRequests, answer.planValidUntil, opts.replicaSource)
-  if (!base || base.kv)
+  if (!base)
     return
-  const sharedKv = isPluginStateServed(c) && isPluginStateShared(c)
+  const sharedKv = isPluginStateServed(c)
   const fill = withExcludedDevices<SnippetUpdatesFill>({
     ...base,
     v: 9,
@@ -538,18 +513,16 @@ export function getSnippetEdgeChannelSelfBps(c: Context) {
  * body and only depends on the app being a cloud app with a valid plan (not
  * LIMITED_APPS), which the purge tags cover. Provider infrastructure blocking
  * only applies to `/updates` (preventing store reviewers from receiving OTA
- * bundles), so `/channel_self` fills never restrict provider ASNs. Every
- * device reads it alike, so no KV cohort (`ks` 0) and a KV canary answer
- * teaches nothing.
+ * bundles), so `/channel_self` fills never restrict provider ASNs.
  */
 export async function setSnippetChannelSelfFill(c: Context, appId: string, opts: { planValidUntil: number | null }) {
   const channelSelfBps = getSnippetEdgeChannelSelfBps(c)
   if (channelSelfBps <= 0)
     return
   const base = await fillBase(c, appId, false, opts.planValidUntil)
-  if (!base || base.kv)
+  if (!base)
     return
-  setFillHeader(c, { ...base, v: 8, ks: 0, bps: Math.min(base.bps, channelSelfBps), e: 'channel_self' })
+  setFillHeader(c, { ...base, v: 8, bps: Math.min(base.bps, channelSelfBps), e: 'channel_self' })
 }
 
 /** Replayed answers older than this skip device state: a newer live write may exist. */

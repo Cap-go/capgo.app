@@ -205,14 +205,6 @@ function getEdgeCacheKey(hostname, appId, endpoint, method, variant) {
   return `https://${hostname}/__internal__/edge-v4/${encodeURIComponent(appId)}/${endpoint}/${method}${variant ? `/${variant}` : ''}`
 }
 
-/**
- * KV canary answers live under their own key, so neither cohort's purge or
- * fill touches the other's answer.
- */
-function kvEdgeCacheKey(edgeKey) {
-  return edgeKey.replace('/__internal__/edge-v4/', '/__internal__/edge-v4-kv/')
-}
-
 function offerEdgeCacheKey(edgeKey, versionName, pkg) {
   return `${edgeKey.replace('/__internal__/edge-v4/', '/__internal__/edge-v4-offer/')}/v${encodeURIComponent(versionName)}/${pkg}`
 }
@@ -686,7 +678,7 @@ function extractAppIdFromRequest(request, url, body) {
 
 // --- Edge answers ---------------------------------------------------------
 
-/** Shared 32-bit FNV-1a hash used by edge sampling, KV cohorting, and device hashes. */
+/** Shared 32-bit FNV-1a hash used by edge sampling and device hashes. */
 function fnv1a(input) {
   let hash = 0x811C9DC5
   for (const char of input) {
@@ -701,29 +693,9 @@ function edgeBucket(appId, deviceId) {
   return fnv1a(`${appId}:${deviceId}`) % 10000
 }
 
-/** Same FNV-1a bucket as the worker's pluginStateBucket (KV canary cohort). */
-function pluginStateBucket(appId, deviceId) {
-  return fnv1a(`plugin-state:${appId}:${deviceId}`) % 10000
-}
-
-/** The worker serves this device from KV (fill.ks: its KV share). */
-function isKvCohort(fill, appId, deviceId) {
-  const share = isNum(fill?.ks) ? fill.ks : 0
-  if (share >= 10000)
-    return true
-  return share > 0 && isStr(deviceId) && deviceId !== '' && pluginStateBucket(appId, deviceId.toLowerCase()) < share
-}
-
-/**
- * Answer for this device: the KV canary answer (kvFill, own key) to its
- * cohort, the database answer (fill) to the other devices. Never one for the other.
- */
-function edgeFillFor(doc, appId, deviceId) {
-  if (isPlainObject(doc.kvFill) && isKvCohort(doc.kvFill, appId, deviceId))
-    return doc.kvFill
-  if (isPlainObject(doc.fill) && !isKvCohort(doc.fill, appId, deviceId))
-    return doc.fill
-  return null
+/** Answer for every device. `ks` > 0: stored by an older worker during a partial KV rollout. */
+function edgeFillFor(doc) {
+  return isPlainObject(doc.fill) && !doc.fill.ks ? doc.fill : null
 }
 
 function isPlainObject(value) {
@@ -823,7 +795,7 @@ function isBlockedDevice(body, fill) {
 function isBlockedLookup(request, appId, mainFill, body) {
   return isPlainObject(mainFill)
     && mainFill.sb === true
-    && mainFill.e === 'updates' && mainFill.kv !== true && mainFill.b === undefined
+    && mainFill.e === 'updates' && !mainFill.ks && mainFill.b === undefined
     && isStr(mainFill.n) && mainFill.n !== 'builtin'
     && isBlockedCandidate(body)
     && (body.version_name === 'builtin' ? body.version_build : body.version_name) !== mainFill.n
@@ -1029,8 +1001,8 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
   if (!EDGE_ANSWERS_ENABLED || !EDGE_ANSWER_PATHS.has(url.pathname) || request.headers.has('Origin') || rawBody.length > MAX_EDGE_STAT_BODY_BYTES || !APP_ID_RE.test(appId))
     return null
   const events = Array.isArray(body) ? body : [body]
-  const fill = edgeFillFor(doc, appId, events[0]?.device_id)
-  if (endpoint === 'updates' && isProviderNetwork(request, fill ?? doc.fill ?? doc.kvFill))
+  const fill = edgeFillFor(doc)
+  if (endpoint === 'updates' && isProviderNetwork(request, fill ?? doc.fill))
     return null
 
   if (endpoint === 'updates') {
@@ -1105,15 +1077,15 @@ function parseEdgeFill(value, endpoint) {
   try {
     const f = JSON.parse(decodeURIComponent(value))
     // v3 carries the provider networks (pa) the snippet must leave to the worker.
-    // v4: KV canary answer (kv: true), stored apart from the database one.
-    // v5: already_on_builtin answer (b: channel switches), pa optional, never kv.
-    // v6: /updates answer of an app with a few overrides (xd), pa and b optional, never kv.
-    // v7: /updates auto-update strategy block (bl), pa and xd optional, never kv or b.
-    // v8: PUT /channel_self answer, never kv, b, xd or bl.
-    // v9: /updates positive offer + up-to-date fill (of), pa and xd optional, never kv, b, bl or sb.
+    // v4: retired KV canary answer.
+    // v5: already_on_builtin answer (b: channel switches), pa optional.
+    // v6: /updates answer of an app with a few overrides (xd), pa and b optional.
+    // v7: /updates auto-update strategy block (bl), pa and xd optional, never b.
+    // v8: PUT /channel_self answer, never b, xd or bl.
+    // v9: /updates positive offer + up-to-date fill (of), pa and xd optional, never b, bl or sb.
     if (!isPlainObject(f) || !Number.isInteger(f.v) || f.v < 2 || f.v > 9 || f.e !== endpoint || !isStr(f.tags))
       return null
-    if ((f.v === 2 && f.pa !== undefined) || (f.v === 3 && f.pa === undefined) || ((f.v === 4) !== (f.kv === true)))
+    if ((f.v === 2 && f.pa !== undefined) || (f.v === 3 && f.pa === undefined) || f.v === 4 || f.kv === true)
       return null
     if (f.b === undefined ? f.v === 5 : (f.v !== 5 && f.v !== 6) || endpoint !== 'updates' || f.n !== 'builtin' || !isBuiltinRule(f.b))
       return null
@@ -1129,7 +1101,8 @@ function parseEdgeFill(value, endpoint) {
     // older snippets ignore it.
     if (f.sb !== undefined && (f.sb !== true || endpoint !== 'updates' || f.bl !== undefined || f.b !== undefined || f.v === 9))
       return null
-    if (f.ks !== undefined && (!isNum(f.ks) || f.ks < 0 || f.ks > 10000))
+    // Older workers send `ks`; above 0 it belonged to one KV rollout cohort.
+    if (f.ks !== undefined && f.ks !== 0)
       return null
     if (f.pa !== undefined && (!Array.isArray(f.pa) || f.pa.length > MAX_EDGE_PROVIDER_ASNS || !f.pa.every(Number.isInteger)))
       return null
@@ -1137,7 +1110,7 @@ function parseEdgeFill(value, endpoint) {
       return null
     if (endpoint === 'updates' && (!isStr(f.n) || !isBool(f.cs) || (f.k !== null && !isStr(f.k))))
       return null
-    if (f.of !== undefined && (endpoint !== 'updates' || f.kv === true || !isOfferRule(f.of, f.n, f.k)))
+    if (f.of !== undefined && (endpoint !== 'updates' || !isOfferRule(f.of, f.n, f.k)))
       return null
     if (endpoint === 'stats' && (!Array.isArray(f.actions) || f.actions.length > MAX_EDGE_ACTIONS || !f.actions.every(isStr)))
       return null
@@ -1153,11 +1126,10 @@ async function storeEdgeFill(budget, edgeKey, appId, endpoint, fill, responseTex
   const entry = { ...fill, exp: Date.now() + fill.ttl * 1000 }
   if (endpoint === 'updates' && responseText !== undefined)
     entry.r = responseText
-  const key = fill.kv === true ? kvEdgeCacheKey(edgeKey) : edgeKey
   const response = new Response(JSON.stringify({ fill: entry }), {
     headers: { [CT]: JSON_CT, [CC]: `public, max-age=${fill.ttl}`, [CTAG]: fill.tags, [EDGE_KIND_HEADER]: 'answers' },
   })
-  if (await cachePut(budget, key, response))
+  if (await cachePut(budget, edgeKey, response))
     console.log(`Edge answer SET for ${appId}/${endpoint}`)
 }
 
@@ -1191,14 +1163,14 @@ function sameOptionalList(a, b) {
 }
 
 function isRedundantEdgeFillWrite(existing, fill, endpoint) {
-  if (!isPlainObject(existing) || !isNum(existing.exp) || existing.exp - Date.now() <= fill.ttl * 500 || existing.e !== endpoint)
+  if (!isPlainObject(existing) || existing.ks || !isNum(existing.exp) || existing.exp - Date.now() <= fill.ttl * 500 || existing.e !== endpoint)
     return false
   // Do not let a plain up-to-date fill overwrite a live v9 offer fill for the same version.
   if (endpoint === 'updates' && existing.v === 9 && isPlainObject(existing.of) && fill.v !== 9 && !fill.sb && !fill.b && !fill.bl
-    && ['bps', 'ks', 'kv', 'tags', 'n', 'k', 'cs'].every(k => existing[k] === fill[k])
+    && ['bps', 'tags', 'n', 'k', 'cs'].every(k => existing[k] === fill[k])
     && sameOptionalList(existing.pa, fill.pa) && sameOptionalList(existing.xd, fill.xd))
     return true
-  return ['v', 'bps', 'ks', 'kv', 'tags', 'n', 'k', 'cs', 'sb'].every(k => existing[k] === fill[k])
+  return ['v', 'bps', 'tags', 'n', 'k', 'cs', 'sb'].every(k => existing[k] === fill[k])
     && sameOptionalList(existing.pa, fill.pa)
     && sameOptionalList(existing.xd, fill.xd)
     && (endpoint !== 'updates' || fill.v === 9 || isStr(existing.r))
@@ -1209,7 +1181,7 @@ function isRedundantEdgeFillWrite(existing, fill, endpoint) {
 }
 
 async function maybeStoreInvalidHint(budget, response, headers, invalidHeader, ctx) {
-  if (!EDGE_ANSWERS_ENABLED || !ctx.invalidKey || !invalidHeader || !ctx.edgeKey || !ctx.canCache || ctx.kvCanary || response.status !== 400)
+  if (!EDGE_ANSWERS_ENABLED || !ctx.invalidKey || !invalidHeader || !ctx.edgeKey || !ctx.canCache || response.status !== 400)
     return null
   const hint = parseInvalidHint(invalidHeader)
   if (!hint || !canSpend(budget))
@@ -1233,13 +1205,8 @@ async function maybeStoreEdgeFillHint(budget, response, headers, fillHeader, ctx
   let fillKey = ctx.edgeKey
   if (fill?.v === 7)
     fillKey = MAX_SUBREQUESTS >= 4 && ctx.blocked?.key && isBlockedDevice(ctx.blocked.body, fill) ? ctx.blocked.key : null
-  // A KV canary answer may only fill the cohort's own slot, and only it may.
-  if (!fill || !fillKey || (fill.kv === true) !== ctx.kvCanary)
+  if (!fill || !fillKey)
     return null
-  // Partial-KV fills (v4) are never read under the 3-subrequest Business budget;
-  // skip storing them while still stripping X-Capgo-Edge-Fill cleanly.
-  if (fill.v === 4 && MAX_SUBREQUESTS < 4)
-    return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
   const matchedExisting = fill.v === 7 ? ctx.blocked?.existingFill : ctx.existingFill
   const metaRedundant = isRedundantEdgeFillWrite(matchedExisting, fill, ctx.endpoint)
   if (fill.v === 9) {
@@ -1373,7 +1340,6 @@ export default {
     // Entry of this device's v7 answer (blockedEdgeCacheKey), or null.
     let blockedKey = null
     let existingMainFill = null
-    let existingKvFill = null
     let existingBlockedFill = null
     let offerBodyMissed = false
 
@@ -1406,25 +1372,11 @@ export default {
             return Response.json({ error: 'serving_region_blocked', message: 'Requests from this region are blocked' }, { status: 403 })
         }
       }
-      // The KV cohort's answer only for its devices, as the database
-      // answer's share (ks) says: other devices spend no subrequest. Without
-      // a database answer here, the KV cohort reaches the worker (at 100%
-      // KV, PLUGIN_STATE_KV_AUTHORITATIVE shares the answers instead).
       const answerPath = method === 'POST' && EDGE_ANSWERS_ENABLED && EDGE_ANSWER_PATHS.has(url.pathname)
       const mainFill = isPlainObject(entry.document) ? entry.document.fill : null
-      const deviceId = Array.isArray(body) ? body[0]?.device_id : body?.device_id
-      const kvRead = answerPath && isPlainObject(mainFill) && isKvCohort(mainFill, appId, deviceId)
-      // Partial-KV /updates needs 4 subrequests (app entry, KV entry, IP limit, worker reserve)
-      // and /stats answers without reading fill; skip the 2nd lookup on both.
-      const kvReadReserve = endpoint === 'updates' ? 2 : 1
-      const kvEntry = kvRead && endpoint !== 'stats' && canSpend(budget, 1, kvReadReserve)
-        ? await readEdgeCache(budget, kvEdgeCacheKey(edgeKey))
-        : {}
-      const kvDoc = isPlainObject(kvEntry.document) ? kvEntry.document : null
       existingMainFill = mainFill
-      existingKvFill = kvDoc?.fill ?? null
-      const edgeDoc = isPlainObject(entry.document) || kvDoc
-        ? { fill: entry.document?.fill, kvFill: kvDoc?.fill, kvRead, edgeKey }
+      const edgeDoc = isPlainObject(entry.document)
+        ? { fill: entry.document.fill, edgeKey }
         : null
       if (entry.response) {
         console.log(`Edge cache HIT (${entry.kind}) for ${appId}/${endpoint}/${method}`)
@@ -1440,7 +1392,7 @@ export default {
           return answer
         // Off the channel's bundle: the worker may have taught this native
         // version's block. Leaves the worker fetch and the fill store.
-        if (blockedKey && answerPath && !kvRead && isBlockedLookup(request, appId, mainFill, body) && canSpend(budget, 1, 2)) {
+        if (blockedKey && answerPath && isBlockedLookup(request, appId, mainFill, body) && canSpend(budget, 1, 2)) {
           const blockedEntry = await readEdgeCache(budget, blockedKey)
           const blockedFill = isPlainObject(blockedEntry.document) ? blockedEntry.document.fill : null
           existingBlockedFill = blockedFill
@@ -1490,12 +1442,12 @@ export default {
       if (response.status >= 500)
         return stripEdgeHintHeaders(response)
 
-      // A KV canary response must not seed any cache shared with DB/control
-      // devices. Keep rate-limit hints, but never learn its app-wide answers.
-      // X-Plugin-State-Shared: KV is authoritative (every device reads it).
-      const kvCanary = !!response.headers.get('X-Plugin-State')?.startsWith('kv') && response.headers.get('X-Plugin-State-Shared') !== '1'
-      // A restricted answer never seeds an app-wide edge answer.
-      const canCacheWorkerAnswer = !response.headers.has(SERVING_REGIONS_HEADER) && !kvCanary
+      // A KV response without X-Plugin-State-Shared (kv-escaped, or KV not
+      // authoritative at 100%) must not seed any shared cache. Keep rate-limit
+      // hints, but never learn its app-wide answers.
+      // A restricted answer never seeds an app-wide edge answer either.
+      const canCacheWorkerAnswer = !response.headers.has(SERVING_REGIONS_HEADER)
+        && (!response.headers.get('X-Plugin-State')?.startsWith('kv') || response.headers.get('X-Plugin-State-Shared') === '1')
 
       // Check if this is an on-prem or plan-upgrade response that should be cached.
       // Only 429 responses and HTTP 200 /stats responses (legacy { isOnprem: true } or
@@ -1538,11 +1490,10 @@ export default {
           edgeKey,
           appId,
           endpoint,
-          canCache: !response.headers.has(SERVING_REGIONS_HEADER),
-          kvCanary,
+          canCache: canCacheWorkerAnswer,
           invalidKey: invalidVariant !== null,
           blocked: blockedKey ? { key: blockedKey, body, existingFill: existingBlockedFill } : null,
-          existingFill: kvCanary ? existingKvFill : existingMainFill,
+          existingFill: existingMainFill,
           offerBodyMissed,
         })
       }

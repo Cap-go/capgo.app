@@ -75,7 +75,7 @@ app.use('*', async (c, next) => {
       c.res.headers.set('X-Plugin-State-Shared', '1')
     }
     catch {
-      // Immutable response: the snippet keeps treating it as a canary answer.
+      // Immutable response: the snippet does not learn from it.
     }
   }
 })
