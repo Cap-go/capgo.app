@@ -442,8 +442,8 @@ describe('MCP tool capgo_migrate_appflow', () => {
         ])
       })
 
-      // Production was skipped before POST; Staging and Beta used create_only: true
-      expect(apiState.channelPosts.map(p => p.channel)).toEqual(['Staging', 'Beta'])
+      // The worker pool preserves result order above, but concurrent POSTs can arrive in either order.
+      expect(apiState.channelPosts.map(p => p.channel).sort()).toEqual(['Beta', 'Staging'])
       expect(apiState.channelPosts.every(p => p.create_only === true)).toBe(true)
     }
     finally {
