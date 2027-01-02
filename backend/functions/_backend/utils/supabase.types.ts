@@ -5761,10 +5761,6 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: string[]
       }
-      backfill_missing_storage_lifetimes: {
-        Args: Record<PropertyKey, never>
-        Returns: number
-      }
       begin_app_storage_cleanup_pass: {
         Args: {
           p_app_id: string
@@ -6090,10 +6086,6 @@ export type Database = {
           permission_key?: string
         }
         Returns: boolean
-      }
-      close_orphaned_storage_lifetimes: {
-        Args: Record<PropertyKey, never>
-        Returns: number
       }
       commit_plugin_state_inventory: {
         Args: {
@@ -7001,10 +6993,6 @@ export type Database = {
           org_id: string
         }[]
       }
-      get_total_app_storage_size_orgs: {
-        Args: { app_id: string; org_id: string }
-        Returns: number
-      }
       get_total_metrics:
         | {
             Args: Record<PropertyKey, never>
@@ -7045,7 +7033,6 @@ export type Database = {
               uninstall: number
             }[]
           }
-      get_total_storage_size_org: { Args: { org_id: string }; Returns: number }
       get_update_daily_counts: {
         Args: { p_app_ids: string[]; p_end: string; p_start: string }
         Returns: {

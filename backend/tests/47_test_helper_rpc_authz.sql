@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(20);
+SELECT plan(16);
 
 SELECT tests.authenticate_as('test_admin');
 
@@ -23,18 +23,6 @@ SELECT
         is_paying_and_good_plan_org('22dbad8a-b885-4309-9b3b-a09f8460fb6d'),
         true,
         'is_paying_and_good_plan_org - authorized org admin can read billing status'
-    );
-
-SELECT
-    ok(
-        get_total_storage_size_org('22dbad8a-b885-4309-9b3b-a09f8460fb6d') > 0,
-        'get_total_storage_size_org - authorized org admin can read storage'
-    );
-
-SELECT
-    ok(
-        get_total_app_storage_size_orgs('22dbad8a-b885-4309-9b3b-a09f8460fb6d', 'com.demoadmin.app') > 0,
-        'get_total_app_storage_size_orgs - authorized org admin can read app storage'
     );
 
 SELECT
@@ -123,13 +111,6 @@ SELECT
 
 SELECT
     is(
-        get_total_storage_size_org('22dbad8a-b885-4309-9b3b-a09f8460fb6d'),
-        0::double precision,
-        'get_total_storage_size_org - foreign org user gets zero'
-    );
-
-SELECT
-    is(
         is_member_of_org(
             tests.get_supabase_uid('test_admin'),
             '22dbad8a-b885-4309-9b3b-a09f8460fb6d'
@@ -145,13 +126,6 @@ SELECT
         is_paying_and_good_plan_org('22dbad8a-b885-4309-9b3b-a09f8460fb6d'),
         false,
         'is_paying_and_good_plan_org - anonymous call is non-disclosing'
-    );
-
-SELECT
-    is(
-        get_total_app_storage_size_orgs('22dbad8a-b885-4309-9b3b-a09f8460fb6d', 'com.demoadmin.app'),
-        0::double precision,
-        'get_total_app_storage_size_orgs - anonymous call is non-disclosing'
     );
 
 SELECT

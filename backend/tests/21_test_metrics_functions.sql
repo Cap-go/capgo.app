@@ -1,53 +1,7 @@
 BEGIN;
 
 
-SELECT plan(28);
-
--- Test get_total_storage_size_org
-SELECT
-    ok(
-        get_total_storage_size_org('22dbad8a-b885-4309-9b3b-a09f8460fb6d') >= 0,
-        'get_total_storage_size_org test - returns storage size'
-    );
-
--- Test get_total_storage_size_org negative case
-SELECT
-    is(
-        get_total_storage_size_org('00000000-0000-0000-0000-000000000000'),
-        0::double precision,
-        'get_total_storage_size_org test - non-existent org returns zero'
-    );
-
--- Test get_total_app_storage_size_orgs
-SELECT
-    ok(
-        get_total_app_storage_size_orgs(
-            '22dbad8a-b885-4309-9b3b-a09f8460fb6d',
-            'com.demoadmin.app'
-        ) >= 0,
-        'get_total_app_storage_size_orgs test - returns app storage size'
-    );
-
--- Test get_total_app_storage_size_orgs negative cases
-SELECT
-    is(
-        get_total_app_storage_size_orgs(
-            '00000000-0000-0000-0000-000000000000',
-            'com.demoadmin.app'
-        ),
-        0::double precision,
-        'get_total_app_storage_size_orgs test - non-existent org returns zero'
-    );
-
-SELECT
-    is(
-        get_total_app_storage_size_orgs(
-            '22dbad8a-b885-4309-9b3b-a09f8460fb6d',
-            'non-existent-app'
-        ),
-        0::double precision,
-        'get_total_app_storage_size_orgs test - non-existent app returns zero'
-    );
+SELECT plan(23);
 
 -- Test get_plan_usage_percent_detailed without dates
 SELECT
