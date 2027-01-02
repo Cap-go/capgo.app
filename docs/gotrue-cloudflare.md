@@ -40,9 +40,13 @@ and `Self-host images`.
 
 The `main` ruleset requires one approval and no status checks, so Renovate cannot merge by
 itself. `.github/workflows/merge_gotrue_update.yml` squash-merges a same-major update once
-those three workflows pass and no other pull request workflow has failed. It only merges a
-diff that changes nothing but the three tags. To hold an update, convert the PR to draft or
-add any label. Major updates arrive on `renovate/major-gotrue` and wait for a manual merge.
+those three workflows pass, no other pull request workflow has failed, and DeepSec is
+neither pending nor failed. It only merges a diff that changes nothing but the three tags.
+Upstream GoTrue migrations ship with these updates: CI applies them first, on the `auth_cf`
+layout in `Self-host end-to-end` and `Self-host images`.
+
+To hold an update, convert the PR to draft or add any label. After lifting a hold, run the
+workflow by hand. Major updates arrive on `renovate/major-gotrue` and wait for a manual merge.
 
 ## Secrets: `internal/cloudflare_gotrue_auth/.env.prod`
 

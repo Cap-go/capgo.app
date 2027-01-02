@@ -9,10 +9,13 @@ on:
       - Run tests
       - Self-host end-to-end
       - Self-host images
+      - DeepSec
     branches:
       - renovate/gotrue
     types:
       - completed
+  # Re-checks the open update after a hold is lifted or another workflow is re-run.
+  workflow_dispatch:
 
 permissions: {}
 
@@ -24,9 +27,10 @@ jobs:
   merge:
     name: Merge after CI
     if: >-
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -35,21 +39,32 @@ jobs:
           # GITHUB_TOKEN merges would not start the release workflow.
           GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
           REPO: ${{ github.repository }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           skip() { echo "Not merging: $1"; exit 0; }
 
-          # Latest run of each pull request workflow for this commit.
-          runs=$(gh api "repos/$REPO/actions/runs?event=pull_request&head_sha=$SHA&per_page=100" \
-            --jq '[.workflow_runs | group_by(.path)[] | max_by(.id)]')
+          find_pr() {
+            gh pr list -R "$REPO" --base main --head renovate/gotrue \
+              --json number,author,headRefOid,isDraft,isCrossRepository,labels,reviewDecision \
+              | jq -r '.[] | select(.author.login == "app/renovate" and (.isDraft or .isCrossRepository | not)
+                and (.labels | length) == 0 and .reviewDecision != "CHANGES_REQUESTED") | "\(.number) \(.headRefOid)"'
+          }
+          found=$(find_pr)
+          [ -n "$found" ] || skip "no mergeable Renovate PR"
+          read -r pr sha <<<"$found"
+
+          # Latest run of each pull request workflow for this commit. DeepSec runs on
+          # pull_request_target; a startup_failure there means it scanned nothing.
+          runs=$(gh api "repos/$REPO/actions/runs?head_sha=$sha&per_page=100" \
+            --jq '[.workflow_runs | map(select(.event == "pull_request" or .event == "pull_request_target")) | group_by(.path)[] | max_by(.id)]')
           jq -e '
             ([.[] | select(.conclusion == "success") | .path]) as $passed
             | all("tests", "selfhost_e2e", "selfhost_images"; ".github/workflows/\(.).yml" | IN($passed[]))
-            and all(.[]; .conclusion != "failure" and .conclusion != "timed_out")
+            and all(.[]; (.conclusion | IN("failure", "timed_out") | not)
+              and (.event != "pull_request_target" or (.conclusion | IN("success", "skipped", "startup_failure"))))
           ' <<<"$runs" >/dev/null || skip "CI has not passed yet"
 
-          gh api "repos/$REPO/compare/main...$SHA" --jq '.files' | jq -e '
+          gh api "repos/$REPO/compare/main...$sha" --jq '.files' | jq -e '
             def line($sign): [.patch | split("\n")[] | select(startswith($sign)) | .[1:]] | if length == 1 then .[0] else error("diff") end;
             def version: capture("supabase/gotrue:v(?<v>[0-9]+\\.[0-9]+\\.[0-9]+)") | .v;
             def shape: sub("gotrue:v[0-9.]+"; "gotrue:");
@@ -60,12 +75,7 @@ jobs:
               and ([.[].new | version] | unique | length) == 1)
           ' >/dev/null || skip "not a same-major GoTrue update of all three files"
 
-          pr=$(gh pr list -R "$REPO" --base main --head renovate/gotrue \
-            --json number,author,headRefOid,isDraft,isCrossRepository,labels,reviewDecision \
-            | jq -r --arg sha "$SHA" '.[] | select(.author.login == "app/renovate" and .headRefOid == $sha
-              and (.isDraft or .isCrossRepository | not) and (.labels | length) == 0
-              and .reviewDecision != "CHANGES_REQUESTED") | .number')
-          [ -n "$pr" ] || skip "no mergeable Renovate PR for this commit"
+          [ "$(find_pr)" = "$found" ] || skip "the PR changed during the checks"
 
-          gh api -X PUT "repos/$REPO/pulls/$pr/merge" -f merge_method=squash -f sha="$SHA" >/dev/null
+          gh api -X PUT "repos/$REPO/pulls/$pr/merge" -f merge_method=squash -f sha="$sha" >/dev/null
           echo "Merged #$pr"
