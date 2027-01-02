@@ -2078,7 +2078,7 @@ export async function setVersionManifest(
     manifest,
     manifest_checksum: manifestChecksum,
   }
-  const res = await invokeCapgoCliApiResultWithRetry(() => invokeCapgoCliApi('private/set_manifest', {
+  const res = await invokeCapgoCliApiResultWithRetry(() => invokeCapgoCliApi<{ manifest_checksum?: string }>('private/set_manifest', {
     apikey,
     body: data,
     apiHost: options?.apiHost,
@@ -2091,6 +2091,8 @@ export async function setVersionManifest(
     }
     throw new Error(res.error.message)
   }
+  if (manifestChecksum?.startsWith('mldsa65:') && res.data?.manifest_checksum !== manifestChecksum)
+    throw new Error('Backend did not confirm the ML-DSA-65 manifest signature. Check backend support before publishing this bundle.')
 }
 
 type SendEventPayload = TrackOptions & { nonPersonTags?: Record<string, unknown> } & (

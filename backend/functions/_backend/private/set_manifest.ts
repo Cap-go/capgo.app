@@ -14,7 +14,7 @@ import { apikeyPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { getEnv } from '../utils/utils.ts'
 import { requirePreviewVersionOwnership } from '../utils/preview_version_ownership.ts'
 import { appByAppId } from '../utils/shared_queries/lookups.ts'
-import { checkVersionManifestExists, findSetManifestVersion } from './queries.generated.ts'
+import { checkVersionManifestExists, findSetManifestVersion, getDownloadBundle } from './queries.generated.ts'
 import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 interface DataSetManifest {
@@ -119,6 +119,19 @@ app.post('/', middlewareKey(), billingGate, async (c) => {
     trustFileSizes = true
   }
 
+  // Read back the committed value, including on retries where an earlier
+  // request may have stored a different manifest. Legacy uploads need no read.
+  const signatureReceipt = async () => {
+    const checksum = body.manifest_checksum
+    if (!checksum?.startsWith('mldsa65:'))
+      return {}
+    const stored = await withRlsContext(c, apikeyPrincipal(c, capgkey), client => getDownloadBundle.run(client, {
+      appId: body.app_id,
+      versionId: version.id,
+    }))
+    return { manifest_checksum: stored?.manifest_checksum === checksum ? checksum : undefined }
+  }
+
   // After storage_provider flips to r2, only idempotent retries are allowed.
   if (version.storage_provider === 'r2') {
     let hasExistingEntries = false
@@ -138,7 +151,7 @@ app.post('/', middlewareKey(), billingGate, async (c) => {
         storage_provider: version.storage_provider,
       })
     }
-    return c.json({ ...BRES, inserted: 0, alreadyPresent: true })
+    return c.json({ ...BRES, ...await signatureReceipt(), inserted: 0, alreadyPresent: true })
   }
 
   if (version.storage_provider !== 'r2-direct') {
@@ -166,6 +179,7 @@ app.post('/', middlewareKey(), billingGate, async (c) => {
 
     return c.json({
       ...BRES,
+      ...await signatureReceipt(),
       inserted: result.inserted,
       alreadyPresent: result.alreadyPresent,
     })

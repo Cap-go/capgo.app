@@ -19,6 +19,7 @@ import {
 } from '../../src/bundle/upload'
 import { runMigrateAppflow } from '../../src/migrate/appflow'
 import { sendUpdateNotificationsForChannels } from '../../src/notifications/send-update'
+import { setVersionManifest } from '../../src/utils'
 
 const tempDirs: string[] = []
 
@@ -525,4 +526,16 @@ it('keeps required manifests out of cancellable ZIP recovery', () => {
   expect(zipUploadOrder({ tus: true } as OptionsUpload, true)).toBe('manifest-first')
   expect(zipUploadOrder({ tus: true } as OptionsUpload, false)).toBe('zip-first')
   expect(zipUploadOrder({ deltaOnly: true } as OptionsUpload, true)).toBe('skip')
+})
+
+it('requires the exact signature receipt only for pinned uploads', async () => {
+  const signed = `mldsa65:${'a'.repeat(64)}:${'A'.repeat(4412)}`
+  const send = (checksum: string, receipt?: string) => withFetch(
+    (async () => jsonResponse({ status: 'ok', manifest_checksum: receipt })) as typeof fetch,
+    () => setVersionManifest('api-key', 'app', '1.0.0', [], { apiHost: 'https://api.example.test' }, checksum),
+  )
+  await expect(send(signed)).rejects.toThrow('did not confirm')
+  await expect(send(signed, 'different')).rejects.toThrow('did not confirm')
+  await expect(send(signed, signed)).resolves.toBeUndefined()
+  await expect(send('a'.repeat(64))).resolves.toBeUndefined()
 })
