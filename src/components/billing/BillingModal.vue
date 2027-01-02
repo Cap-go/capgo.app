@@ -68,28 +68,36 @@ function onWindowKeydown(event: KeyboardEvent) {
 
 let active = false
 
-function syncVisibility(open: boolean) {
-  if (open === active)
-    return
-  active = open
-  if (open) {
-    previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    setBillingModalOpen(true)
-    window.addEventListener('keydown', onWindowKeydown)
-    void nextTick(() => {
-      if (active)
-        box.value?.focus()
-    })
-    return
+function syncVisibility(open: boolean, floating = false) {
+  const modal = open && !floating
+  if (modal !== active) {
+    active = modal
+    if (modal) {
+      window.addEventListener('keydown', onWindowKeydown)
+      if (!box.value?.contains(document.activeElement)) {
+        previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+        void nextTick(() => {
+          if (active && !box.value?.contains(document.activeElement))
+            box.value?.focus()
+        })
+      }
+    }
+    else {
+      window.removeEventListener('keydown', onWindowKeydown)
+    }
+    setBillingModalOpen(modal)
   }
-  window.removeEventListener('keydown', onWindowKeydown)
-  setBillingModalOpen(false)
-  previouslyFocused?.focus()
-  previouslyFocused = null
+  // Resizing keeps the same controls mounted. Only return focus on close.
+  if (!open) {
+    const focused = document.activeElement
+    if (!focused || focused === document.body || box.value?.contains(focused))
+      previouslyFocused?.focus()
+    previouslyFocused = null
+  }
 }
 
-onMounted(() => syncVisibility(props.open && !props.floating))
-watch(() => props.open && !props.floating, syncVisibility, { flush: 'post' })
+onMounted(() => syncVisibility(props.open, props.floating))
+watch(() => [props.open, props.floating] as const, ([open, floating]) => syncVisibility(open, floating), { flush: 'post' })
 onBeforeUnmount(() => syncVisibility(false))
 </script>
 
