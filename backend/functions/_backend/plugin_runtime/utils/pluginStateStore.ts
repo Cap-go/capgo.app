@@ -16,24 +16,11 @@ const NON_EU_PLUGIN_ENV_RE = /^capgo_plugin-(?:na|sa|oc|as|hk|jp|af|me)-/
  * plugin workers cross the ocean to WEUR R2 on cache misses, so give them 300 ms.
  */
 export function r2PointerTimeoutMs(c?: Context): number {
-  if (isNearWorker(c))
-    return LATE_READ_TIMEOUT_MS
   const contextEnvName = (c?.env as { ENV_NAME?: unknown } | undefined)?.ENV_NAME
   const envName = typeof contextEnvName === 'string' ? contextEnvName : (c ? getEnv(c, 'ENV_NAME') : '')
   return NON_EU_PLUGIN_ENV_RE.test(envName) ? NON_EU_R2_POINTER_TIMEOUT_MS : R2_POINTER_TIMEOUT_MS
 }
 export const KV_VALUE_TIMEOUT_MS = 50
-/** Front worker that races the EU worker (cloudflare_workers/plugin/near.ts). */
-export const PLUGIN_NEAR_ENV_NAME = 'capgo_plugin-near-prod'
-
-/**
- * The near worker never makes a device wait for these reads (the EU worker is
- * already answering), so it lets them finish: one cold request then fills
- * every document it needs instead of stopping at the first one.
- */
-function isNearWorker(c?: Context): boolean {
-  return (c?.env as { ENV_NAME?: unknown } | undefined)?.ENV_NAME === PLUGIN_NEAR_ENV_NAME
-}
 /** Background budget of each provider read that missed its request deadline. */
 export const LATE_READ_TIMEOUT_MS = 2000
 /**
@@ -459,7 +446,7 @@ export async function readPublishedPluginState(
             metrics.kv_value_timeouts++
           onLate?.(lateDeadline(read, 'published value').then(evictStalePointerIfMissing), sampledSince)
           reject(new PluginStateMiss('published value timed out'))
-        }, isNearWorker(c) ? LATE_READ_TIMEOUT_MS : KV_VALUE_TIMEOUT_MS)
+        }, KV_VALUE_TIMEOUT_MS)
       }),
     ])
   }

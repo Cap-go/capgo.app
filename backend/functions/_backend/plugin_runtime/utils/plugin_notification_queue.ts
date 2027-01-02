@@ -2,7 +2,6 @@ import type { Context } from 'hono'
 import type { EmailPreferenceKey, NotificationAudience } from './org_email_notifications.ts'
 import { CacheHelper } from './cache.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
-import { isAnswerOnly } from './supabase_write_guard.ts'
 
 export const PLUGIN_NOTIFICATION_QUEUE_PREFIX = 'plugin:notif:v1:'
 export const PLUGIN_NOTIFICATION_THROTTLE_PREFIX = 'plugin:notif:throttle:v1:'
@@ -162,8 +161,6 @@ export async function isPluginOrgMembersNotificationQueuedOrThrottled(
 }
 
 async function enqueuePluginNotification(c: Context, item: PluginNotificationQueueInput): Promise<boolean> {
-  if (isAnswerOnly(c))
-    return false
   const store = getStore(c)
   if (!store) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Plugin notification KV queue missing', type: item.type, eventName: item.eventName, orgId: item.orgId })

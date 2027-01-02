@@ -117,27 +117,6 @@ export const modes = {
       SNIPPET_EDGE_STATS_REPLAY: bindings.queue({ name: 'capgo-snippet-edge-stats-replay' }),
     },
   },
-  // Optional worker in front of prod_eu (near.ts, docs/plugin-near-worker.md).
-  // No placement, so it runs where the device connects, and on purpose no
-  // domain or route: deploying it moves no traffic. Its name does not start
-  // with prod_, so the plugin-wide secret scripts never pick it up.
-  near_prod: {
-    ...base,
-    name: 'capgo_plugin-near-prod',
-    entrypoint: './near.ts',
-    logpush: false,
-    observability: { enabled: true, headSamplingRate: 0.001, issues: { enabled: true } },
-    env: {
-      PLUGIN_EU: bindings.worker({ worker: 'capgo_plugin-eu-prod' }),
-      PLUGIN_STATE: prodEu.env.PLUGIN_STATE,
-      PLUGIN_STATE_POINTERS: prodEu.env.PLUGIN_STATE_POINTERS,
-      // Its own outcome counts, never device stats.
-      PLUGIN_NEAR_RESULTS: bindings.analyticsEngineDataset({ name: 'plugin_near_results' }),
-      ENV_NAME: bindings.text('capgo_plugin-near-prod'),
-      FILES_BANDWIDTH_ZONE_TAGS: prodEu.env.FILES_BANDWIDTH_ZONE_TAGS,
-      PLUGIN_FILE_DOWNLOAD_BASE_URL: prodEu.env.PLUGIN_FILE_DOWNLOAD_BASE_URL,
-    },
-  },
   preprod: {
     ...base,
     name: 'capgo_plugin-eu-preprod',
