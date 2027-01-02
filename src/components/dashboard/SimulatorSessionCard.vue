@@ -5,9 +5,9 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Spinner from '~/components/Spinner.vue'
 import IconPlay from '~/icons/play.svg?component'
+import { openNativeSimulator } from '~/services/simulatorViewer'
 import { getConsoleApiHost, useConsole } from '../../services/console'
 import { applySimulatorList, forgetSimulator, noteSimulatorStartError, rememberSimulator, runningSimulators, sessionRemainsAfterLookup, simulatorConfigured, simulatorEpoch } from '../../services/simulatorSessions'
-import { openNativeSimulator } from '~/services/simulatorViewer'
 import SimulatorSessionTable from './SimulatorSessionTable.vue'
 
 const props = defineProps<{ appId: string }>()
