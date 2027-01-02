@@ -25,7 +25,7 @@ function start(event: PointerEvent) {
 }
 
 function drag(event: PointerEvent) {
-  if (!pointer || pointer.id !== event.pointerId)
+  if (pointer?.id !== event.pointerId)
     return
   if (!moved && Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 6)
     return

@@ -247,6 +247,17 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisible)
 })
 
+function handleStartedSession(appId: string, epoch: number, session?: { id?: string, url?: string }) {
+  const { id, url = '' } = session ?? {}
+  if (id)
+    rememberSimulator(appId, { id, url }, epoch)
+  if (unmounted || appId !== props.appId)
+    return
+  if (id && url)
+    openNativeSimulator(id, url)
+  refresh(true)
+}
+
 async function start(platform: 'ios' | 'android') {
   const appId = props.appId
   const epoch = simulatorEpoch()
@@ -274,14 +285,7 @@ async function start(platform: 'ios' | 'android') {
       }
       throw new Error(payload?.message || payload?.error || t('simulator-did-not-start'))
     }
-    const id = payload?.data?.id
-    if (id)
-      rememberSimulator(appId, { id, url: payload.data?.url || '' }, epoch)
-    if (!unmounted && appId === props.appId) {
-      if (id && payload?.data?.url)
-        openNativeSimulator(id, payload.data.url)
-      refresh(true)
-    }
+    handleStartedSession(appId, epoch, payload?.data)
   }
   catch (cause) {
     if (!unmounted && appId === props.appId && epoch === simulatorEpoch())
