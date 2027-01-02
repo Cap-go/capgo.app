@@ -105,6 +105,15 @@ describe('queue_health helpers', () => {
     expect(intervals.has('ignored')).toBe(false)
   })
 
+  it.concurrent('allows paced email batches to drain but still bounds unread time', () => {
+    const drainSeconds = Math.ceil(500 / 4) * 10
+    const staleSeconds = resolveNeverReadStaleSeconds(10, thresholds, 'cron_email')
+    expect(staleSeconds).toBeGreaterThan(drainSeconds)
+    expect(staleSeconds).toBe(3600)
+    expect(resolveNeverReadStaleSeconds(10, thresholds, 'cron_stat_app')).toBe(300)
+    expect(resolveNeverReadStaleSeconds(7200, thresholds, 'cron_email')).toBe(21600)
+  })
+
   it.concurrent('resolves never-read stale threshold from cron interval with a floor', () => {
     expect(resolveNeverReadStaleSeconds(null, thresholds)).toBe(DEFAULT_NEVER_READ_STALE_SECONDS)
     expect(resolveNeverReadStaleSeconds(10, thresholds)).toBe(MIN_NEVER_READ_STALE_SECONDS)
