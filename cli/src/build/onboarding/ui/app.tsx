@@ -2314,8 +2314,8 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
   // ─── Engine-driven create-new effect driver (ink-thin-wrapper, Stage 2) ─────
   // Route the create-new credential PROVISIONING effects through the shared iOS
   // engine's `runIosEffect` instead of the hand-rolled per-step bodies in the
-  // useEffect above. The FLOW lives in the engine (ios/flow.ts, e2e-tested via
-  // test/test-ios-e2e.mjs); the RENDERING stays ink (the same ios-* step
+  // useEffect above. The FLOW lives in the engine (ios/flow.ts);
+  // the RENDERING stays ink (the same ios-* step
   // components). This mirrors the android engine-driver (android/ui/app.tsx) and
   // the headless e2e driver: build a single iosDeps wiring the REAL apple-api /
   // csr helpers (adapted from their JWT-token call shape to the engine's
@@ -2660,8 +2660,8 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
   // Route the IMPORT credential EFFECT steps (IOS_ENGINE_IMPORT_EFFECT_STEPS)
   // through the shared engine's `runIosEffect` instead of the hand-rolled per-step
   // bodies that used to live in the big bespoke effect above. The FLOW lives in
-  // the engine (ios/flow.ts, e2e-tested via test/test-ios-import-*.mjs +
-  // test-ios-e2e.mjs); the RENDERING stays ink (the same ImportScanningStep /
+  // the engine (ios/flow.ts);
+  // the RENDERING stays ink (the same ImportScanningStep /
   // ImportPickIdentityStep / … components). Mirrors the create-new effect driver:
   // build the import deps wiring the REAL macos-signing / apple-api helpers
   // (token-adapted via getFreshToken; the classify pre-binds the single team-wide

@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import * as os from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeEach, expect, mock, test } from 'bun:test'
+import { isolateEnv } from './isolate-env.mjs'
 
 // The credentials path is resolved at import time, so the home directory is mocked first.
 const testHome = mkdtempSync(join(os.tmpdir(), 'capgo-test-'))
@@ -46,6 +47,7 @@ const credKeys = [
   'CAPGO_IOS_AUTOMATIC_RELEASE',
 ]
 
+isolateEnv(Object.fromEntries(credKeys.map(key => [key, undefined])))
 beforeEach(() => {
   for (const key of credKeys)
     delete process.env[key]

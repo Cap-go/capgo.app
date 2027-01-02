@@ -6,19 +6,18 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'bun:test'
+import { isolateEnv } from './isolate-env.mjs'
 
 const SAVED_KEY = 'capgo_00000000-0000-4000-8000-00000000aaaa'
 const EXPLICIT_KEY = 'capgo_00000000-0000-4000-8000-00000000bbbb'
-process.env.CAPGO_TOKEN = SAVED_KEY
 const UNTRUSTED_ORIGIN = 'https://untrusted.example'
-process.env.CAPGO_API_HOST = UNTRUSTED_ORIGIN
 
 function requestOrigin(url) {
   return new URL(url).origin
 }
 
 const requests = []
-globalThis.fetch = async (input, init = {}) => {
+isolateEnv({ CAPGO_TOKEN: SAVED_KEY, CAPGO_API_HOST: UNTRUSTED_ORIGIN }, async (input, init = {}) => {
   const url = String(input)
   const headers = new Headers(init.headers)
   requests.push({ url, capgkey: headers.get('capgkey') })
@@ -26,7 +25,7 @@ globalThis.fetch = async (input, init = {}) => {
     ? { hostApi: new URL(url).origin }
     : { id: '11111111-1111-4111-8111-111111111111', deduplicated: false, repeatCount: 1 }
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
-}
+})
 
 const { postDocFeedbackApi } = await import('../src/docs/feedback.ts')
 const base = { page: '/docs/cli/reference/mcp/', message: 'host trust test' }

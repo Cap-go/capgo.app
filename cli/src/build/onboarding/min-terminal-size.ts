@@ -8,10 +8,10 @@
 // adaptive "dense" fallback entirely and always render the full, comfortable
 // form.
 //
-// These numbers are not guessed — they are produced by the VT size-search
-// harness (test/find-min-onboarding-size.mjs), which renders EVERY static step
+// These numbers are not guessed — they were produced by a VT size-search
+// harness, which rendered EVERY static step
 // in its comfortable form (worst-case content) plus the completed-steps log,
-// through a real terminal emulator (@xterm/headless), and reports the tallest
+// through a real terminal emulator (@xterm/headless), and reported the tallest
 // PER PLATFORM:
 //
 //   iOS     width 80 → 38 rows   (tallest: api-key-instructions)
@@ -24,9 +24,6 @@
 //
 // Width is fixed at 80 (the classic default) so the row floor is deterministic;
 // narrower terminals wrap text taller, which would raise the row requirement.
-// The matching test (test/test-onboarding-min-size.mjs) re-runs the harness and
-// FAILS if any static step grows past ITS platform's floor at MIN_COLS, so these
-// numbers can never silently drift from reality.
 //
 // Dynamic / unbounded content is NOT part of this floor — it scrolls or cuts, so
 // it never forces a resize: the completed-steps log (cuts to a summary line), the
@@ -39,7 +36,7 @@ export const MIN_COLS = 80
 export const IOS_MIN_ROWS = 38
 export const ANDROID_MIN_ROWS = 49
 
-// Conservative default for platform-agnostic callers (the generic MinSizeGate /
+// Conservative default for platform-agnostic callers (the
 // TerminalTooSmallPrompt default): the LARGER floor, so a gate with no platform
 // context never under-reserves. Computed (not aliased to ANDROID_MIN_ROWS) so it
 // stays correct if the per-platform floors are ever reordered.

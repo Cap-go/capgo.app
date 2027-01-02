@@ -9,7 +9,7 @@
 // Adaptive spacing — each body renders its COMFORTABLE form by default (the
 // original design: bordered Alert banners where applicable + decorative
 // <Newline/> blank-line spacing + full multi-line copy + un-capped lists). The
-// 16-row frame contract (see ui/components.tsx + test/helpers/frame-fit.mjs) is
+// 16-row frame contract (see ui/components.tsx) is
 // a FLOOR we must survive on short terminals, not a cap on every terminal: when
 // the parent measures that the comfortable body can't fit the viewport it flips
 // the sticky `dense` signal and threads `dense={true}` here, collapsing each

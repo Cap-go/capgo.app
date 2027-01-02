@@ -8,17 +8,15 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
 import AdmZip from 'adm-zip'
-import { test as t, afterAll } from 'bun:test'
+import { test as t } from 'bun:test'
+import { isolateEnv } from './isolate-env.mjs'
 
-process.env.CAPGO_DISABLE_TELEMETRY = 'true'
-process.env.CAPGO_TOKEN = ''
 // Any network call is a failure for an offline packer.
-const realFetch = globalThis.fetch
 let fetchCalls = 0
-globalThis.fetch = async (...args) => {
+isolateEnv({ CAPGO_DISABLE_TELEMETRY: 'true', CAPGO_TOKEN: '' }, async (...args) => {
   fetchCalls++
   throw new Error(`unexpected network call: ${String(args[0])}`)
-}
+})
 
 const { createRSA, decryptChecksumV3, decryptChecksumV4, decryptSource } = await import('../src/api/crypto.ts')
 const { getChecksum } = await import('../src/checksum.ts')
@@ -247,8 +245,4 @@ t('bundle zip --delta-pack without key uses plain sha256 hashes', async () => {
 
 t('offline packers made no network call', () => {
   assert.equal(fetchCalls, 0)
-})
-
-afterAll(() => {
-  globalThis.fetch = realFetch
 })

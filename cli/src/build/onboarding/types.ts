@@ -295,14 +295,14 @@ export interface OnboardingProgress extends TailProgress {
    * silently adopts the authoritative Release bundle id and the remote
    * `verify-app` step owns the bundle-id invariant (see `iosBundleIdOverride`).
    * Kept in the type only so older progress files keep parsing; resume IGNORES
-   * it (see test-ios-confirm-app-id.mjs).
+   * it.
    */
   appIdConfirmed?: boolean
   /**
    * LEGACY (engine-era confirm-app-id gate, removed by PR #2397). The router
    * target the removed `confirm-app-id` step would have returned to. No code
    * reads it anymore; resume IGNORES it so a stale value can never park the
-   * wizard on a step that no longer renders (see test-ios-confirm-app-id.mjs).
+   * wizard on a step that no longer renders.
    */
   pendingAppIdNext?: OnboardingStep
   /**

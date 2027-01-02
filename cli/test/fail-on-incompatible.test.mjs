@@ -91,6 +91,9 @@ const completeS3Options = {
 }
 
 for (const deltaFlag of ['delta', 'deltaOnly', 'partial', 'partialOnly']) {
+  test(`${deltaFlag} together with S3 options is rejected`, () => {
+    assert.throws(() => checkValidOptions({ ...completeS3Options, [deltaFlag]: true }), /with S3 upload options/)
+  })
 }
 
 test('explicit delta with S3 options is still rejected on a re-check (userRequestedDelta true)', () => {

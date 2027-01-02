@@ -5,7 +5,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { capturePosthogException, getInstallId } from '../src/posthog.ts'
 import { test } from 'bun:test'
+import { isolateEnv } from './isolate-env.mjs'
 import { deriveApiOperation, getApiCallSource, withApiCallSource } from '../src/analytics/api-perf.ts'
+
+isolateEnv({
+  CAPGO_CLI_POSTHOG_API_KEY: 'posthog-key',
+  CAPGO_CLI_POSTHOG_API_HOST: 'https://eu.i.posthog.com/i/v0/e',
+  CAPGO_DISABLE_POSTHOG: undefined,
+  CAPGO_DISABLE_TELEMETRY: undefined,
+})
 
 test('telemetry redacts secrets and escapes markup', async () => {
   const redacted = await renderRedactedTerminalText([
@@ -45,10 +53,6 @@ test('telemetry redacts secrets and escapes markup', async () => {
     bodies.push(JSON.parse(init.body))
     return new Response('', { status: 200 })
   }
-  process.env.CAPGO_CLI_POSTHOG_API_KEY = 'posthog-key'
-  process.env.CAPGO_CLI_POSTHOG_API_HOST = 'https://eu.i.posthog.com/i/v0/e'
-  delete process.env.CAPGO_DISABLE_POSTHOG
-  delete process.env.CAPGO_DISABLE_TELEMETRY
   try {
     await capturePosthogException({
       error: new Error(`Cannot upload ${process.cwd()}/bundle.zip for test@example.com app com.example.secret --token abc123`),
