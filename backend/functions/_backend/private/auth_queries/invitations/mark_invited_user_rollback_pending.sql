@@ -1,0 +1,1 @@
+SELECT public.mark_invited_user_rollback_pending(:userId::uuid) AS mark_invited_user_rollback_pending

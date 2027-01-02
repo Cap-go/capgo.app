@@ -6,7 +6,6 @@ const {
   closeClientMock,
   cloudlogMock,
   createUserMock,
-  deleteUserMock,
   gotrueAuthMock,
   getPgClientMock,
   signInMock,
@@ -16,7 +15,6 @@ const {
   closeClientMock: vi.fn(),
   cloudlogMock: vi.fn(),
   createUserMock: vi.fn(),
-  deleteUserMock: vi.fn(),
   gotrueAuthMock: vi.fn(),
   getPgClientMock: vi.fn(),
   signInMock: vi.fn(),
@@ -75,12 +73,17 @@ function buildPgClient(options: {
   acceptStatuses?: string[]
   existingUserId?: string
   invitationConsumed?: boolean
+  invitationGoneAtClaim?: boolean
   invitationCancelledAtRollback?: boolean
   adoptedElsewhere?: boolean
+  claimedUserId?: string
+  failingQuery?: string
 } = {}) {
   const acceptStatuses = options.acceptStatuses ?? ['OK']
   let callCount = 0
   const querySpy = vi.fn(async (query: string, _values?: readonly unknown[]) => {
+    if (options.failingQuery && query.includes(options.failingQuery))
+      throw new Error('database unavailable')
     if (query.includes('accept_tmp_user_invitation')) {
       if (options.acceptError)
         throw options.acceptError
@@ -90,14 +93,22 @@ function buildPgClient(options: {
     }
     if (query.includes('lock_rbac_orgs'))
       return { rows: [{ lock_rbac_orgs: null }], rowCount: 1 }
+    if (query.includes('lock_invited_user_rollback'))
+      return { rows: [{ lock_invited_user_rollback: 'NONE' }], rowCount: 1 }
+    if (query.includes('mark_invited_user_rollback_pending'))
+      return { rows: [{ mark_invited_user_rollback_pending: '44444444-4444-4444-8444-444444444444' }], rowCount: 1 }
+    if (query.includes('delete_rolled_back_invited_user'))
+      return { rows: [{ delete_rolled_back_invited_user: 'DELETED' }], rowCount: 1 }
     if (query.includes('AS adopted'))
       return { rows: [{ adopted: options.adoptedElsewhere ?? false }] }
     if (query.includes('FROM public.users') && query.includes('FOR UPDATE') && !query.includes('tmp_users'))
       return { rows: [{ id: FUTURE_USER_ID }], rowCount: 1 }
     if (query.includes('DELETE FROM'))
       return { rows: [], rowCount: 1 }
+    if (query.includes('claimed.future_uuid AS user_id'))
+      return { rows: options.invitationGoneAtClaim ? [] : [{ user_id: options.claimedUserId ?? FUTURE_USER_ID }], rowCount: options.invitationGoneAtClaim ? 0 : 1 }
     if (query.includes('FROM public.tmp_users')) {
-      const isPendingLock = query.includes('future_uuid') && query.includes('FOR UPDATE')
+      const isPendingLock = query.includes('FOR UPDATE')
       if (isPendingLock && options.invitationConsumed)
         return { rows: [] }
       if (isPendingLock && options.invitationCancelledAtRollback) {
@@ -138,7 +149,13 @@ function buildPgClient(options: {
 
 const adminClient = {
   createUser: createUserMock,
-  deleteUser: deleteUserMock,
+}
+
+// The user IDs whose GoTrue account the handler asked Postgres to delete.
+function accountDeletions(pg: ReturnType<typeof buildPgClient>) {
+  return pg.querySpy.mock.calls
+    .filter(([query]) => query.includes('delete_rolled_back_invited_user'))
+    .map(([, values]) => values?.[0])
 }
 
 function acceptRequest(extraBody: Record<string, unknown> = {}, country?: string) {
@@ -251,7 +268,7 @@ describe('magic-link invitation acceptance telemetry', () => {
 
     expect(response.status).toBe(200)
     expect(pg.querySpy).toHaveBeenCalledWith(expect.stringContaining('country'), expect.arrayContaining(['BR']))
-    expect(deleteUserMock).not.toHaveBeenCalled()
+    expect(accountDeletions(pg)).toEqual([])
     expect(captureInvitationEventMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       accountState: 'created',
       event: 'organization_membership_invitation_accepted',
@@ -312,26 +329,28 @@ describe('magic-link invitation acceptance telemetry', () => {
   })
 
   it('maps privilege escalation errors to HTTP 403', async () => {
-    getPgClientMock.mockResolvedValue(buildPgClient({
+    const pg = buildPgClient({
       acceptError: new Error('Admins cannot elevate privileges!'),
       existingUserId: EXISTING_USER_ID,
-    }))
+    })
+    getPgClientMock.mockResolvedValue(pg)
     signInAsExistingUser()
 
     const response = await acceptRequest()
 
     expect(response.status).toBe(403)
-    expect(deleteUserMock).not.toHaveBeenCalled()
+    expect(accountDeletions(pg)).toEqual([])
   })
 
   it('rolls back a newly created user when acceptance is rejected in Postgres', async () => {
-    getPgClientMock.mockResolvedValue(buildPgClient({ acceptStatuses: ['INVITER_NOT_FOUND'] }))
+    const pg = buildPgClient({ acceptStatuses: ['INVITER_NOT_FOUND'] })
+    getPgClientMock.mockResolvedValue(pg)
     createUserMock.mockResolvedValue({ data: { user: { id: FUTURE_USER_ID } }, error: null })
 
     const response = await acceptRequest()
 
     expect(response.status).toBe(403)
-    expect(deleteUserMock).toHaveBeenCalledWith(FUTURE_USER_ID)
+    expect(accountDeletions(pg)).toEqual([FUTURE_USER_ID])
   })
 
   it('rolls back a newly created user when the invitation was cancelled before rollback', async () => {
@@ -342,7 +361,7 @@ describe('magic-link invitation acceptance telemetry', () => {
     const response = await acceptRequest()
 
     expect(response.status).toBe(403)
-    expect(deleteUserMock).toHaveBeenCalledWith(FUTURE_USER_ID)
+    expect(accountDeletions(pg)).toEqual([FUTURE_USER_ID])
     const statements = pg.querySpy.mock.calls.map(([query]) => query)
     expect(statements.some(query => query.includes('FROM public.tmp_users') && query.includes('FOR UPDATE'))).toBe(true)
     expect(statements.some(query => query.includes('DELETE FROM'))).toBe(true)
@@ -356,7 +375,7 @@ describe('magic-link invitation acceptance telemetry', () => {
     const response = await acceptRequest()
 
     expect(response.status).toBe(403)
-    expect(deleteUserMock).not.toHaveBeenCalled()
+    expect(accountDeletions(pg)).toEqual([])
     const statements = pg.querySpy.mock.calls.map(([query]) => query)
     expect(statements.some(query => query.includes('FOR UPDATE'))).toBe(true)
     expect(statements.some(query => query.includes('DELETE FROM'))).toBe(false)
@@ -370,7 +389,7 @@ describe('magic-link invitation acceptance telemetry', () => {
     const response = await acceptRequest()
 
     expect(response.status).toBe(403)
-    expect(deleteUserMock).not.toHaveBeenCalled()
+    expect(accountDeletions(pg)).toEqual([])
     const statements = pg.querySpy.mock.calls.map(([query]) => query)
     const lockIndex = statements.findIndex(query => /FROM public\.users\s+WHERE id = \$1\s+FOR UPDATE/.test(query))
     const adoptedIndex = statements.findIndex(query => query.includes('AS adopted'))
@@ -393,6 +412,234 @@ describe('magic-link invitation acceptance telemetry', () => {
     }))
     expect(captureInvitationEventMock).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       event: 'organization_membership_invitation_accepted',
+    }))
+  })
+  it('blocks concurrent invite adoption while the rollback has not deleted the GoTrue account yet', async () => {
+    const authUsers = new Set<string>()
+    const publicUsers = new Set<string>()
+    const orgMemberships = new Set<string>()
+    const pendingRollbacks = new Map<string, string>()
+    let invitationPending = true
+
+    let signalDeleteStarted!: () => void
+    const deleteStarted = new Promise<void>((resolve) => {
+      signalDeleteStarted = resolve
+    })
+    let releaseDelete!: () => void
+    const deleteCanFinish = new Promise<void>((resolve) => {
+      releaseDelete = resolve
+    })
+
+    const sharedQuerySpy = vi.fn(async (query: string, values?: readonly unknown[]) => {
+      if (query.includes('lock_rbac_orgs'))
+        return { rows: [{ lock_rbac_orgs: null }], rowCount: 1 }
+      if (query.includes('lock_invited_user_rollback')) {
+        const userId = String(values?.[0] ?? '')
+        return {
+          rows: [{ lock_invited_user_rollback: pendingRollbacks.has(userId) ? 'PENDING' : 'NONE' }],
+          rowCount: 1,
+        }
+      }
+      if (query.includes('mark_invited_user_rollback_pending')) {
+        const userId = String(values?.[0] ?? '')
+        pendingRollbacks.set(userId, '44444444-4444-4444-8444-444444444444')
+        return { rows: [{ mark_invited_user_rollback_pending: '44444444-4444-4444-8444-444444444444' }], rowCount: 1 }
+      }
+      if (query.includes('delete_rolled_back_invited_user')) {
+        const userId = String(values?.[0] ?? '')
+        signalDeleteStarted()
+        await deleteCanFinish
+        if (pendingRollbacks.get(userId) !== values?.[1])
+          return { rows: [{ delete_rolled_back_invited_user: 'EXPIRED' }], rowCount: 1 }
+        pendingRollbacks.delete(userId)
+        // public.users.id references the GoTrue user with ON DELETE CASCADE.
+        authUsers.delete(userId)
+        publicUsers.delete(userId)
+        orgMemberships.delete(userId)
+        return { rows: [{ delete_rolled_back_invited_user: 'DELETED' }], rowCount: 1 }
+      }
+      if (query.includes('accept_tmp_user_invitation')) {
+        const userId = String(values?.[1] ?? '')
+        if (pendingRollbacks.has(userId))
+          return { rows: [{ accept_tmp_user_invitation: 'USER_ROLLBACK_IN_PROGRESS' }] }
+        if (!invitationPending)
+          return { rows: [{ accept_tmp_user_invitation: 'NO_INVITE' }] }
+        if (!publicUsers.has(userId))
+          return { rows: [{ accept_tmp_user_invitation: 'NO_USER' }] }
+        orgMemberships.add(userId)
+        invitationPending = false
+        return { rows: [{ accept_tmp_user_invitation: 'OK' }] }
+      }
+      if (query.includes('AS adopted')) {
+        const userId = String(values?.[0] ?? '')
+        return { rows: [{ adopted: publicUsers.has(userId) && orgMemberships.has(userId) }] }
+      }
+      if (query.includes('FROM public.users') && query.includes('FOR UPDATE') && !query.includes('tmp_users')) {
+        const userId = String(values?.[0] ?? '')
+        return { rows: publicUsers.has(userId) ? [{ id: userId }] : [], rowCount: publicUsers.has(userId) ? 1 : 0 }
+      }
+      if (query.includes('DELETE FROM public.users')) {
+        const userId = String(values?.[0] ?? '')
+        publicUsers.delete(userId)
+        return { rows: [], rowCount: 1 }
+      }
+      if (query.includes('DELETE FROM public.org_users')) {
+        const userId = String(values?.[0] ?? '')
+        orgMemberships.delete(userId)
+        return { rows: [], rowCount: 1 }
+      }
+      if (query.includes('DELETE FROM'))
+        return { rows: [], rowCount: 1 }
+      if (query.includes('claimed.future_uuid AS user_id'))
+        return { rows: [{ user_id: FUTURE_USER_ID }], rowCount: 1 }
+      if (query.includes('FROM public.tmp_users'))
+        return { rows: invitationPending ? [invitation] : [] }
+      if (query.includes('FROM public.orgs'))
+        return { rows: [{ id: ORG_ID, password_policy_config: null }] }
+      if (query.includes('INSERT INTO public.users')) {
+        const userId = String(values?.[0] ?? FUTURE_USER_ID)
+        publicUsers.add(userId)
+        return {
+          rows: [{
+            id: userId,
+            email: invitation.email,
+            first_name: invitation.first_name,
+            last_name: invitation.last_name,
+            country: null,
+            enable_notifications: true,
+            opt_for_newsletters: false,
+            created_via_invite: true,
+          }],
+        }
+      }
+      if (/FROM public\.users\s+\) reylo_query where \(reylo_query\."email" = \$1\)/.test(query))
+        return { rows: publicUsers.has(FUTURE_USER_ID) ? [{ id: FUTURE_USER_ID }] : [] }
+      if (/FROM public\.users\s+\) reylo_query where \(reylo_query\."id" = \$1\)/.test(query)) {
+        const userId = String(values?.[0] ?? '')
+        return { rows: publicUsers.has(userId) ? [{ id: userId }] : [] }
+      }
+      return { rows: [], rowCount: 0 }
+    })
+
+    getPgClientMock.mockImplementation(async () => mockPgClient(sharedQuerySpy))
+
+    createUserMock.mockImplementation(async ({ id }: { id: string }) => {
+      if (authUsers.has(id)) {
+        return {
+          data: { user: null },
+          error: { status: 422, code: 'user_already_exists', message: 'User already registered' },
+        }
+      }
+      authUsers.add(id)
+      return { data: { user: { id } }, error: null }
+    })
+
+    let signInAttempt = 0
+    signInMock.mockImplementation(async () => {
+      signInAttempt += 1
+      if (signInAttempt === 1) {
+        // Request A fails sign-in and triggers rollbackCreatedUser.
+        return { data: { session: null, user: null }, error: { message: 'Temporary sign-in failure' } }
+      }
+      // Request B (concurrent retry) and Request C (post-cleanup retry) succeed at sign-in.
+      return {
+        data: {
+          session: { access_token: 'access-token', refresh_token: 'refresh-token' },
+          user: { id: FUTURE_USER_ID },
+        },
+        error: null,
+      }
+    })
+
+    const requestA = acceptRequest()
+    await deleteStarted
+
+    // Window between the two rollback transactions:
+    // public.users is already gone while auth.users still exists in GoTrue.
+    expect(publicUsers.has(FUTURE_USER_ID)).toBe(false)
+    expect(authUsers.has(FUTURE_USER_ID)).toBe(true)
+
+    // Concurrent retry arrives before the deletion and must not adopt the doomed account.
+    const responseB = await acceptRequest()
+    expect(responseB.status).toBe(409)
+    await expect(responseB.text()).resolves.toContain('Account setup is still being cleaned up')
+    expect(publicUsers.has(FUTURE_USER_ID)).toBe(false)
+    expect(orgMemberships.has(FUTURE_USER_ID)).toBe(false)
+    expect(invitationPending).toBe(true)
+    expect(captureInvitationEventMock).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      event: 'organization_membership_invitation_accepted',
+    }))
+
+    // Let Request A's deletion finish.
+    releaseDelete()
+    const responseA = await requestA
+    expect(responseA.status).toBe(400)
+    expect(authUsers.has(FUTURE_USER_ID)).toBe(false)
+    expect(pendingRollbacks.has(FUTURE_USER_ID)).toBe(false)
+
+    // A fresh retry after the deletion completes succeeds cleanly.
+    const responseC = await acceptRequest()
+    expect(responseC.status).toBe(200)
+    expect(authUsers.has(FUTURE_USER_ID)).toBe(true)
+    expect(publicUsers.has(FUTURE_USER_ID)).toBe(true)
+    expect(orgMemberships.has(FUTURE_USER_ID)).toBe(true)
+    expect(invitationPending).toBe(false)
+  })
+
+  it('rejects existing-user invitation acceptance with 409 when rollback is in progress', async () => {
+    getPgClientMock.mockResolvedValue(buildPgClient({
+      acceptStatuses: ['USER_ROLLBACK_IN_PROGRESS'],
+      existingUserId: EXISTING_USER_ID,
+    }))
+    signInAsExistingUser()
+
+    const response = await acceptRequest()
+
+    expect(response.status).toBe(409)
+    await expect(response.text()).resolves.toContain('Account setup is still being cleaned up')
+    expect(captureInvitationEventMock).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      event: 'organization_membership_invitation_accepted',
+    }))
+  })
+
+  it('does not create an account when the invitation is gone before a user ID is claimed', async () => {
+    getPgClientMock.mockResolvedValue(buildPgClient({ invitationGoneAtClaim: true }))
+
+    const response = await acceptRequest()
+
+    expect(response.status).toBe(404)
+    expect(createUserMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['claim', 'mark_invited_user_rollback_pending'],
+    ['account deletion', 'delete_rolled_back_invited_user'],
+  ])('logs a failed rollback %s without changing the response', async (step, failingQuery) => {
+    getPgClientMock.mockResolvedValue(buildPgClient({ acceptStatuses: ['INVITER_NOT_FOUND'], failingQuery }))
+    createUserMock.mockResolvedValue({ data: { user: { id: FUTURE_USER_ID } }, error: null })
+
+    const response = await acceptRequest()
+
+    expect(response.status).toBe(403)
+    expect(cloudlogMock).toHaveBeenCalledWith(expect.objectContaining({
+      message: `accept_invitation rollback: ${step} failed`,
+      userId: FUTURE_USER_ID,
+    }))
+  })
+
+  it('creates the account with the claimed user ID and reports it when that fails', async () => {
+    const claimedUserId = '7a1f0c52-3a55-4a51-9f0e-0c7f6c1d2e3f'
+    getPgClientMock.mockResolvedValue(buildPgClient({ claimedUserId }))
+    createUserMock.mockResolvedValue({ data: { user: null }, error: { status: 500, code: 'unexpected_failure', message: 'failed' } })
+
+    const response = await acceptRequest()
+
+    expect(response.status).toBe(500)
+    // invitation.future_uuid can be a cached read of an ID that an earlier attempt used.
+    expect(createUserMock).toHaveBeenCalledWith(expect.objectContaining({ id: claimedUserId }))
+    expect(captureInvitationEventMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      event: 'organization_membership_invitation_failed',
+      userId: claimedUserId,
     }))
   })
 })
