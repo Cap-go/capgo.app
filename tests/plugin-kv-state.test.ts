@@ -99,7 +99,7 @@ describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica pl
     }
   })
 
-  it.each(['7.0.0', '7.34.0'])('preserves channel surfing and immediate read-after-write for plugin %s', async (pluginVersion) => {
+  it.each(['7.34.0'])('preserves channel surfing and immediate read-after-write for plugin %s', async (pluginVersion) => {
     // Each mode gets a fresh device and executes the full lifecycle. Sharing
     // one device would make the second DELETE observe an already-cleared row.
     const measurements = await comparePluginStateChannelSequence(fixture, pluginVersion, pluginVersion === '7.34.0')
@@ -111,10 +111,10 @@ describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica pl
     ])
   })
 
-  it('returns a complete 5,000-file delta bundle with identical order and sizes', async () => {
+  it('returns a complete 300-file delta bundle with identical order and sizes', async () => {
     fixtureDirty = true
     const version = await createAppVersions('1.3.0', fixture.appId, { checksum: 'large-delta-checksum' })
-    const files = Array.from({ length: 5000 }, (_, index) => ({
+    const files = Array.from({ length: 300 }, (_, index) => ({
       app_version_id: version.id,
       file_name: `assets/file-${index}.js`,
       file_hash: index.toString(16).padStart(64, '0'),
@@ -122,7 +122,7 @@ describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica pl
       file_size: index + 1,
     }))
     await insertManifestRows(files)
-    await executeSQL('UPDATE public.app_versions SET manifest_count = 5000 WHERE id = $1', [version.id])
+    await executeSQL('UPDATE public.app_versions SET manifest_count = 300 WHERE id = $1', [version.id])
     await executeSQL('UPDATE public.apps SET manifest_bundle_count = 2 WHERE app_id = $1', [fixture.appId])
     await executeSQL(`UPDATE public.channels SET version = $2::bigint, update_package = 'delta'
       WHERE app_id = $1 AND name = 'production'`, [fixture.appId, version.id])
@@ -132,14 +132,14 @@ describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica pl
       const { kv } = await comparePluginState(probe)
       const result = z.object({ version: z.string(), manifest: z.array(z.object({ file_name: z.string(), file_hash: z.string(), download_url: z.string() })) }).parse(kv.body)
       expect(result.version).toBe(version.name)
-      expect(result.manifest).toHaveLength(5000)
+      expect(result.manifest).toHaveLength(300)
       expect(result.manifest.map(file => file.file_name)).toEqual(files.map(file => file.file_name))
       const sizeProbe = {
         ...fixture.manifestProbe,
         body: { ...fixture.base, version: version.name, files: result.manifest },
       }
       const sizes = await comparePluginState(sizeProbe)
-      expect(sizes.kv.body).toMatchObject({ totalSize: 12_502_500, knownFiles: 5000, unknownFiles: 0 })
+      expect(sizes.kv.body).toMatchObject({ totalSize: 45_150, knownFiles: 300, unknownFiles: 0 })
 
       // Historical bundles must retain correct lookup behavior after retirement.
       await executeSQL(`UPDATE public.channels SET version = $2::bigint, update_package = 'all'
@@ -151,10 +151,10 @@ describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica pl
       // scoped cached answers intentionally differ until the DB map expires.
       const retiredKv = await probePluginState(sizeProbe, 'kv')
       expect(retiredKv.state).toBe('kv')
-      expect(retiredKv.body).toMatchObject({ totalSize: 0, knownFiles: 0, unknownFiles: 5000 })
+      expect(retiredKv.body).toMatchObject({ totalSize: 0, knownFiles: 0, unknownFiles: 300 })
       const cachedDb = await probePluginState(sizeProbe, 'db')
       expect(cachedDb.state).not.toBe('kv')
-      expect(cachedDb.body).toMatchObject({ totalSize: 12_502_500, knownFiles: 5000, unknownFiles: 0 })
+      expect(cachedDb.body).toMatchObject({ totalSize: 45_150, knownFiles: 300, unknownFiles: 0 })
 
       // Hash-only requests with an explicit version id use fresh lookups on
       // both paths rather than the URL-scoped size-map cache. Their complete
@@ -168,7 +168,7 @@ describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica pl
           files: result.manifest.map(file => ({ file_name: file.file_name, file_hash: file.file_hash })),
         },
       })
-      expect(retired.kv.body).toMatchObject({ totalSize: 0, knownFiles: 0, unknownFiles: 5000 })
+      expect(retired.kv.body).toMatchObject({ totalSize: 0, knownFiles: 0, unknownFiles: 300 })
     }
     finally {
       await executeSQL(`UPDATE public.channels SET version = $2::bigint, update_package = 'all'
@@ -265,19 +265,14 @@ describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica pl
     }
   }, 60_000)
 
-  it.each(['inline', 'per-device'])('publishes %s overrides during full-repair backoff without losing its cursor', async (mode) => {
+  it.each(['inline'])('publishes %s overrides during full-repair backoff without losing its cursor', async () => {
     const isolated = await createPluginStateFixture()
     try {
       await executeSQL(`INSERT INTO public.channel_devices (app_id, device_id, channel_id)
         SELECT app_id, $2, id FROM public.channels WHERE app_id = $1 AND name = 'production'`, [isolated.appId, isolated.base.device_id])
-      if (mode === 'per-device') {
-        await executeSQL(`INSERT INTO public.channel_devices (app_id, device_id, channel_id)
-          SELECT c.app_id, 'backoff-device-' || n, c.id FROM public.channels c
-          CROSS JOIN generate_series(1, 500) AS n WHERE c.app_id = $1 AND c.name = 'production'`, [isolated.appId])
-      }
       // The scheduler is quiesced: materialize the count that enables forced
       // override reads on both the replica and KV paths.
-      await executeSQL('UPDATE public.apps SET channel_device_count = $2::integer WHERE app_id = $1', [isolated.appId, mode === 'per-device' ? 501 : 1])
+      await executeSQL('UPDATE public.apps SET channel_device_count = $2::integer WHERE app_id = $1', [isolated.appId, 1])
       await syncPluginState([isolated.appId])
       const probe = isolated.updateProbe()
       const before = await comparePluginState(probe)

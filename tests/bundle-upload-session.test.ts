@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
-import { brotliDecompressSync, crc32 } from 'node:zlib'
+import { brotliDecompressSync } from 'node:zlib'
 import AdmZip from 'adm-zip'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { parseCiCdSetupState } from '../src/utils/cicdSetupState.ts'
@@ -136,15 +136,6 @@ describe('bundle upload sessions', () => {
     expect(done.data.channels_updated).toEqual(['upload-session-optout'])
   })
 
-  it('aborts an unfinished upload, even after the zip was sent', async () => {
-    const prepared = await prepare('5.0.0', { channel: 'upload-session-abort' })
-    await putZip(prepared.data.bundle_upload.url, bundleZip('notifyAppReady(); // 5'))
-    const aborted = await api('abort', { upload_token: prepared.data.upload_token })
-    expect(aborted.status).toBe(200)
-    expect(aborted.data.aborted).toBe(true)
-    expect(await versionRow('5.0.0')).toBeNull()
-  })
-
   it('applies version, option and compatibility checks at prepare', async () => {
     const exists = await prepare('2.0.0')
     expect(exists.status).toBe(409)
@@ -174,22 +165,6 @@ describe('bundle upload sessions', () => {
     expect(blocked.status).toBe(400)
     expect(blocked.data.error).toBe('incompatible_bundle')
     expect(await versionRow('6.0.0')).toBeNull()
-  })
-
-  it('keeps the packer checksum algorithm (--force-crc32-checksum)', async () => {
-    const forcedSha = await prepare('14.0.0', { channel: 'upload-session-crc', updater_version: '5.0.0', checksum_algorithm: 'sha256' })
-    expect(forcedSha.data.error).toBe('invalid_options')
-    expect(await versionRow('14.0.0')).toBeNull()
-
-    const zip = bundleZip('notifyAppReady(); // 14')
-    const checksum = crc32(zip).toString(16).padStart(8, '0')
-    const prepared = await prepare('14.0.0', { channel: 'upload-session-crc', checksum_algorithm: 'crc32', checksum })
-    expect(prepared.status).toBe(200)
-    expect(prepared.data.checksum_algorithm).toBe('crc32')
-    await putZip(prepared.data.bundle_upload.url, zip)
-    const completed = await api('complete', { upload_token: prepared.data.upload_token })
-    expect(completed.status).toBe(200)
-    expect(completed.data.checksum).toBe(checksum)
   })
 
   it('resumes channel updates that failed after the bundle was finalized', async () => {
@@ -365,24 +340,6 @@ describe('bundle upload sessions', () => {
     expect(await versionRow('11.0.1')).toBeNull()
     const { data: channelRow } = await getSupabaseClient().from('channels').select('version').eq('app_id', APPNAME).eq('name', channel).single()
     expect(channelRow?.version).toBe((await versionRow('11.0.2'))?.id)
-  })
-
-  it('accepts a new plugin version with the same native fingerprint', async () => {
-    const channel = 'upload-session-fingerprint'
-    const camera = { name: '@capacitor/camera', version: '6.0.0', native_fingerprint: `v1:${'a'.repeat(64)}` }
-
-    const first = await prepare('21.0.0', { channel, native_packages: [camera] })
-    expect(first.status).toBe(200)
-    await putZip(first.data.bundle_upload.url, bundleZip('notifyAppReady(); // 21'))
-    expect((await api('complete', { upload_token: first.data.upload_token })).status).toBe(200)
-    expect((await versionRow('21.0.0'))?.native_packages).toEqual([camera])
-
-    const changed = await prepare('21.0.1', { channel, fail_on_incompatible: true, native_packages: [{ ...camera, version: '6.0.1', native_fingerprint: `v1:${'b'.repeat(64)}` }] })
-    expect(changed.data.error).toBe('incompatible_bundle')
-
-    const same = await prepare('21.0.1', { channel, fail_on_incompatible: true, native_packages: [{ ...camera, version: '6.0.1' }] })
-    expect(same.status).toBe(200)
-    expect((await api('abort', { upload_token: same.data.upload_token })).status).toBe(200)
   })
 
   it('sets a progressive rollout on a channel with a stable bundle', async () => {

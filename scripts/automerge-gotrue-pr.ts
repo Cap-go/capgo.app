@@ -15,9 +15,6 @@ const FETCH_MAX_ATTEMPTS = 3
 const IGNORED_WORKFLOW_PATHS = new Set([
   '.github/workflows/upgrade_gotrue.yml',
 ])
-const ALLOWED_SKIPPED_WORKFLOWS = new Set([
-  '.github/workflows/retry_transient_ci.yml',
-])
 const ALLOWED_NEUTRAL_EXTERNAL_CHECKS = new Set([
   'github-advanced-security:CodeQL',
 ])
@@ -52,9 +49,7 @@ export const REQUIRED_WORKFLOW_JOBS = {
     'Local Postgres provision, pgTAP, SQL lint and SQL tests',
     'Run Cloudflare Workers tests (shard 1/2)',
     'Run Cloudflare Workers tests (shard 2/2)',
-    'Run Playwright E2E tests (shard 1/3)',
-    'Run Playwright E2E tests (shard 2/3)',
-    'Run Playwright E2E tests (shard 3/3)',
+    'Run Playwright E2E tests',
     'Record release test result',
   ],
   '.github/workflows/selfhost_e2e.yml': [
@@ -288,7 +283,8 @@ export function findMatchingDeepSecRuns(
 function isAcceptableWorkflowConclusion(run: WorkflowRunInfo): boolean {
   if (run.conclusion === 'success')
     return true
-  if (run.conclusion === 'skipped' && ALLOWED_SKIPPED_WORKFLOWS.has(run.path))
+  // Opt-in workflow: every job is skipped unless a visual diff was requested.
+  if (run.conclusion === 'skipped' && run.path === '.github/workflows/visual-diff.yml')
     return true
   // deepsec.yml (pull_request_target) currently fails with 0-job startup_failure repo-wide;
   // any real run (jobCount > 0 or unknown) or any other workflow stays blocked.

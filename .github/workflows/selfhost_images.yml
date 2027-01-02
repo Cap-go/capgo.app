@@ -9,7 +9,7 @@ name: Self-host images
 #
 # `changes` picks the images the pull request's files affect (scripts/selfhost-images-scope.ts);
 # only those are built and tested. Each image's test job builds and tests amd64; the matrix
-# builds arm64.
+# builds arm64 when a Dockerfile changes.
 
 on:
   pull_request:
@@ -17,25 +17,21 @@ on:
     paths:
       - .github/workflows/selfhost_images.yml
       - selfhost/**
-      - scripts/**
-      - backend/**
-      - cloudflare_workers/**
-      - cli/src/ai/sse.ts
-      - cli/src/mcp/**
-      - cli/src/key/**
-      - messages/**
-      - src/**
-      - public/**
-      - shared/**
-      - packages/**
-      - index.html
+      - scripts/selfhost-*.ts
+      - scripts/selfhost/**
+      - scripts/local-db.ts
+      - scripts/supabase-worktree-config.ts
+      - scripts/cloudflare.ts
+      - scripts/lib/cloudflare-config.ts
+      - backend/bootstrap.sql
+      - backend/reference/**
+      - backend/migrations/**
+      - cloudflare_workers/*/*.config.ts
+      - cloudflare_workers/plugin/selfhost*.ts
+      - cloudflare_workers/api/assets/invoice/**
       - vite.config.mts
       - configs.json
-      - package.json
       - bun.lock
-      - bunfig.toml
-      - tsconfig*.json
-      - .npmrc
       - patches/**
 
 concurrency:
@@ -61,6 +57,7 @@ jobs:
       proxy: ${{ steps.scope.outputs.proxy }}
       build_matrix: ${{ steps.scope.outputs.build_matrix }}
       any: ${{ steps.scope.outputs.any }}
+      arm64: ${{ steps.scope.outputs.arm64 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -71,8 +68,6 @@ jobs:
           persist-credentials: false
       - name: Setup bun
         run: bash scripts/setup-bun.sh
-      - name: Install scope script dependencies
-        run: bash .github/scripts/install-deploy-helper-deps.sh
       - name: Resolve images in scope
         id: scope
         # bash -eo pipefail: a failing scope script must fail the step, not leave empty outputs.
@@ -219,7 +214,7 @@ jobs:
   # arm64 builds of the images in scope (amd64 comes from each test job). Build only.
   build_arm64:
     needs: changes
-    if: needs.changes.outputs.any == 'true'
+    if: needs.changes.outputs.arm64 == 'true'
     name: Build ${{ matrix.image }} (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30

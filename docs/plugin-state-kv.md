@@ -781,7 +781,7 @@ PLUGIN_STATE_BENCH_OUTPUT=.context/plugin-state-benchmark.json \
   bun run db:with-env -- bun scripts/benchmark-plugin-state.ts
 ```
 
-The existing plugin suite runs against both modes in separate CI jobs. The KV
+The existing plugin suite runs against both modes in CI. The KV
 setup drains committed changes before ordinary assertions and rejects reported
 fallbacks. Dedicated differential tests explicitly select each local path and
 assert identical status and JSON. The local override header is ignored outside

@@ -3,7 +3,6 @@
 @import 'tailwindcss' source(none);
 @source '../../index.html';
 @source '../';
-@source '../../playwright/fixtures';
 /* Classes that only appear inside HTML translation strings in messages/en.json. */
 @source inline('text-blue-500 underline hover:text-blue-600');
 

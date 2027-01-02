@@ -23,30 +23,11 @@ env:
   SUPABASE_WORKTREE_PORT_BASE: '20321'
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
-    outputs:
-      requested: ${{ steps.check.outputs.requested }}
-    steps:
-      - name: Detect visual diff request
-        id: check
-        env:
-          PR_LABELS: ${{ toJson(github.event.pull_request.labels) }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: |
-          requested=false
-          if printf '%s' "$PR_LABELS" | grep -Eq '"name"[[:space:]]*:[[:space:]]*"visual-change"'; then
-            requested=true
-          elif printf '%s' "$PR_BODY" | grep -q '<!-- visual-diff:required -->'; then
-            requested=true
-          fi
-          echo "requested=${requested}" >> "$GITHUB_OUTPUT"
-
   # Builds the console at both revisions (seconds each) and keeps only the routes whose code
   # changed, so a PR that touches one page screenshots that page instead of all of them.
   plan:
-    needs: check
-    if: needs.check.outputs.requested == 'true'
+    # Opt-in only. Gating here spends no runner on other PRs.
+    if: ${{ contains(github.event.pull_request.labels.*.name, 'visual-change') || contains(github.event.pull_request.body, '<!-- visual-diff:required -->') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     name: Plan affected routes
@@ -79,8 +60,8 @@ jobs:
   # Each phase/shard pair runs on its own runner with a fresh stack. Captures took ~9s per
   # route serially; the plan sizes the matrix to the routes that changed.
   capture:
-    needs: [check, plan]
-    if: needs.check.outputs.requested == 'true' && needs.plan.outputs.count != '0'
+    needs: plan
+    if: needs.plan.outputs.count != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     name: Capture ${{ matrix.phase }} screenshots (shard ${{ matrix.shard }}/${{ needs.plan.outputs.shard_total }})
@@ -109,7 +90,16 @@ jobs:
       - name: Install dependencies
         run: bun install
 
+      - name: Cache Playwright browsers
+        id: playwright_browser_cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-visual-diff-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: playwright-browsers-
+
       - name: Install Playwright browser
+        if: steps.playwright_browser_cache.outputs.cache-hit != 'true'
         # scripts/visual-diff.ts launches headless with no `channel`, so only the headless shell is used.
         run: |
           # Match the E2E runners. Chromium only needs Ubuntu packages, and the Microsoft feeds can return 403.
@@ -141,8 +131,8 @@ jobs:
           retention-days: 1
 
   visual-diff:
-    needs: [check, plan, capture]
-    if: ${{ !cancelled() && needs.check.outputs.requested == 'true' }}
+    needs: [plan, capture]
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     name: Generate visual diff report

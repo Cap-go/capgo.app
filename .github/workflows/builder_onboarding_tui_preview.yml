@@ -1,11 +1,7 @@
 name: Builder onboarding TUI preview
 
-# NOTE: this job runs on macos-latest, which can sit QUEUED for a while before a
-# runner picks it up. Combined with cancel-in-progress below, several pushes in
-# quick succession can each cancel the previous push's still-queued run before it
-# starts, so none of them ever attach a check to the PR. If that happens, re-run
-# on the PR head manually: Actions -> "Builder onboarding TUI preview" -> Run
-# workflow -> pr_number=<PR>. Let a single push settle to get a PR-attached run.
+# Manual only: macOS runners often queue for over an hour.
+# Run it with `gh workflow run builder_onboarding_tui_preview.yml --ref <branch>`.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || inputs.pr_number || github.ref_name }}
   cancel-in-progress: true
@@ -17,27 +13,6 @@ on:
         description: "PR number to run. Leave empty when dispatching from the PR branch."
         required: false
         type: string
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
-    paths:
-      - ".github/workflows/builder_onboarding_tui_preview.yml"
-      - ".gitmodules"
-      - "private/cli-mcp-tests"
-      - "cli/src/build/onboarding/**"
-      - "cli/src/build/credentials*.ts"
-      - "cli/src/build/env-render.ts"
-      - "cli/src/build/mobileprovision-parser.ts"
-      - "cli/src/build/platform-paths.ts"
-      - "cli/src/build/request.ts"
-      - "cli/src/build/telemetry.ts"
-      - "cli/src/init/**"
-      - "cli/test/**onboarding**"
-      - "cli/test/**build**"
-      - "tests/*onboarding*.test.ts"
 
 permissions: {}
 

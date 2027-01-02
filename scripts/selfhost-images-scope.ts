@@ -3,10 +3,10 @@
 //   bun scripts/selfhost-images-scope.ts <base sha> <head sha>   the images a pull request's files affect
 //
 // Prints GitHub step outputs: `<key>=true|false` per image and `build_matrix`, the arm64 builds
-// to run. Each image's test job builds amd64 itself, so the matrix only adds arm64.
+// to run. Each image's test job builds amd64 itself; arm64 is built only when a Dockerfile changes.
+// Application code is covered by tests.yml, so only packaging and self-host inputs count here.
 
 import { execFileSync } from 'node:child_process'
-import { deployMatchers } from './deploy-scope.ts'
 
 export interface SelfhostImage {
   /** Step output name and workflow `if:` key. */
@@ -20,7 +20,6 @@ export interface SelfhostImage {
 const sharedMatchers = [
   /^\.github\/workflows\/selfhost_images\.yml$/,
   /^scripts\/selfhost-images-scope\.ts$/,
-  /^scripts\/deploy-scope\.ts$/,
 ]
 
 // What capgo-setup's image and test read: the migrations and the script that applies them.
@@ -45,23 +44,15 @@ export const SELFHOST_IMAGES: readonly SelfhostImage[] = [
     key: 'workers',
     name: 'capgo-workers',
     matchers: [
-      // The api, files and plugin Workers: the same files that trigger their Cloud deploys.
-      ...deployMatchers.api,
-      ...deployMatchers.files,
-      ...deployMatchers.plugins,
-      // Runtime inputs the deploy matchers do not list: the API's auth routes.
-      /^backend\/functions\/_backend\/auth\//,
-      // The image build: lockfile, plugin self-host entry's shared bridge, generator, shim.
+      // Worker configs and bindings, and the self-host plugin entry.
+      /^cloudflare_workers\/(api|files|plugin)\/(cloudflare\.config|wrangler\.config|selfhost[a-z_]*)\.ts$/,
+      // The image build: lockfile, generator, shim.
       /^bun\.lock$/,
       /^patches\//,
-      /^backend\/functions\/shared\//,
       /^selfhost\/capgo-workers\//,
       /^selfhost\/r2-shim\/src\//,
       /^scripts\/selfhost\//,
       /^scripts\/(cloudflare|lib\/cloudflare-config)\.ts$/,
-      // The smoke test prepares its database like capgo-setup, then loads the seed.
-      ...setupMatchers.slice(1),
-      /^backend\/seed\.sql$/,
     ],
   },
   {
@@ -71,24 +62,9 @@ export const SELFHOST_IMAGES: readonly SelfhostImage[] = [
       /^selfhost\/capgo-proxy\//,
       // The invoice font files the Dockerfile copies next to the console.
       /^cloudflare_workers\/api\/assets\/invoice\//,
-      // The console build: what capgo_pr_preview.yml rebuilds the console for, the files
-      // vite.config.mts imports, and what src/ imports from outside src/.
-      /^src\//,
-      /^public\//,
-      /^messages\//,
-      /^index\.html$/,
+      // The console build configuration.
       /^vite\.config\.mts$/,
       /^configs\.json$/,
-      /^scripts\/(utils\.mjs|serving-policy-status-url\.ts|console-security-policy\.ts|console-route-patterns\.ts)$/,
-      /^shared\//,
-      /^packages\//,
-      /^cli\/src\/key\//,
-      /^backend\/functions\/shared\//,
-      /^backend\/functions\/_backend\/utils\//,
-      /^backend\/functions\/_backend\/plugin_runtime\/utils\//,
-      /^(package\.json|bun\.lock|bunfig\.toml|\.npmrc)$/,
-      /^tsconfig(\.[a-z]+)?\.json$/,
-      /^patches\//,
     ],
   },
 ]
@@ -102,14 +78,15 @@ export function imagesForFiles(files: readonly string[]): Set<SelfhostImage['key
     .map(image => image.key))
 }
 
-export function scopeOutputs(keys: ReadonlySet<SelfhostImage['key']>): string[] {
+export function scopeOutputs(keys: ReadonlySet<SelfhostImage['key']>, files: readonly string[]): string[] {
   const include = SELFHOST_IMAGES
-    .filter(image => keys.has(image.key))
+    .filter(image => keys.has(image.key) && files.some(file => file.startsWith(`selfhost/${image.name}/Dockerfile`)))
     .map(image => ({ image: image.name, arch: 'arm64', runner: ARM64_RUNNER }))
   return [
     ...SELFHOST_IMAGES.map(image => `${image.key}=${keys.has(image.key)}`),
     `build_matrix=${JSON.stringify({ include })}`,
-    `any=${include.length > 0}`,
+    `any=${keys.size > 0}`,
+    `arm64=${include.length > 0}`,
   ]
 }
 
@@ -130,7 +107,8 @@ function main(argv: string[]): number {
       console.error('usage: bun scripts/selfhost-images-scope.ts <base sha> <head sha>')
       return 2
     }
-    console.log(scopeOutputs(imagesForFiles(changedFiles(argv[0], argv[1]))).join('\n'))
+    const files = changedFiles(argv[0], argv[1])
+    console.log(scopeOutputs(imagesForFiles(files), files).join('\n'))
     return 0
   }
   catch (error) {

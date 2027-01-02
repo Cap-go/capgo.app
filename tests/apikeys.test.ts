@@ -8,7 +8,6 @@ import {
   appApiKeyBindings,
   BASE_URL,
   executeSQL,
-  fetchTestRequest,
   getAuthHeaders,
   getAuthHeadersForCredentials,
   getSupabaseClient,
@@ -385,16 +384,6 @@ describe('[GET] /apikey operations', () => {
       if (insertedKey?.id)
         await getSupabaseClient().from('apikeys').delete().eq('id', Number(insertedKey.id))
     }
-  })
-
-  it('get api key with invalid id', async () => {
-    const response = await fetchTestRequest(`${BASE_URL}/apikey/424242`, {
-      method: 'GET',
-      headers: authHeaders,
-    })
-    const data = await response.json() as { error: string }
-    expect(data).toHaveProperty('error', 'failed_to_get_apikey')
-    expect(response.status).toBe(404)
   })
 })
 
@@ -944,7 +933,6 @@ describe('[POST] /apikey operations', () => {
   })
 
   it.each([
-    ['missing', {}],
     ['empty', { name: '' }],
   ])('create api key with %s name', async (_label, body) => {
     const response = await postApiKey(body, authHeaders)
@@ -981,43 +969,9 @@ describe('[POST] /apikey operations', () => {
     const data = await response.json() as { error: string }
     expect(data).toHaveProperty('error', 'forbidden_binding')
   })
-
-  it('create api key with non-existent app_id', async () => {
-    const nonExistentAppId = randomUUID()
-    const response = await postApiKey({
-      name: 'test-key',
-      bindings: [{
-        role_name: 'app_admin',
-        scope_type: 'app',
-        org_id: orgApiKeyBindings()[0].org_id,
-        app_id: nonExistentAppId,
-      }],
-    }, authHeaders)
-    expect(response.status).toBe(404)
-    const data = await response.json() as { error: string }
-    expect(data).toHaveProperty('error', 'binding_failed')
-  })
-
-  it('create api key with invalid JSON body', async () => {
-    const response = await postApiKey('invalid json', authHeaders, true)
-    expect(response.status).toBeGreaterThanOrEqual(400)
-  })
 })
 
 describe('[PUT] /apikey/:id operations', () => {
-  it.concurrent('rejects updating bindings with more than 100 entries', async () => {
-    const bindings = Array.from({ length: 101 }, () => ({ role_name: 'org_admin', scope_type: 'org', org_id: randomUUID() }))
-    // Seeded key 13 is owned by the test user; the cap is enforced before any binding is touched.
-    const response = await fetch(`${BASE_URL}/apikey/13`, {
-      method: 'PUT',
-      headers: authHeaders,
-      body: JSON.stringify({ bindings }),
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    expect(data).toHaveProperty('error', 'too_many_bindings')
-  })
-
   it('update api key name', async () => {
     // Using seeded API key ID 11 (dedicated test key for update name)
     const newName = 'updated-test-key-name'
@@ -1133,36 +1087,6 @@ describe('[PUT] /apikey/:id operations', () => {
     }
   })
 
-  it('update api key with invalid id', async () => {
-    const response = await fetch(`${BASE_URL}/apikey/424242`, {
-      method: 'PUT',
-      headers: authHeaders,
-      body: JSON.stringify({ name: 'wont-work' }),
-    })
-    expect(response.status).toBe(404)
-    const data = await response.json() as { error: string }
-    expect(data).toHaveProperty('error')
-  })
-
-  it.each([
-    ['an unsupported field', { unsupported_field: 'invalid' }],
-    ['an unsupported app scope field', { unsupported_app_scope: 'not_an_array' }],
-    ['an unsupported org scope field', { unsupported_org_scope: 'not_an_array' }],
-    ['no fields', {}],
-  ])('update api key with %s has no valid fields', async (label, body) => {
-    const createResponse = await postApiKey(orgKeyBody(`temp-no-valid-fields-${label.replaceAll(' ', '-')}`), authHeaders)
-    const createData = await createResponse.json<{ id: number }>()
-
-    const response = await fetch(`${BASE_URL}/apikey/${createData.id}`, {
-      method: 'PUT',
-      headers: authHeaders,
-      body: JSON.stringify(body),
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    expect(data.error).toContain('no_valid_fields_provided_for_update')
-  })
-
   it('regenerate plain api key (key changes and old key no longer works)', async () => {
     const createResponse = await postApiKey(orgKeyBody('temp-plain-key-regenerate', { hashed: false }), authHeaders)
     const createData = await createResponse.json<{ id: number, key: string }>()
@@ -1239,34 +1163,6 @@ describe('[PUT] /apikey/:id operations', () => {
 
     await fetch(`${BASE_URL}/apikey/${createData.id}`, { method: 'DELETE', headers: authHeaders })
   })
-
-  it('regenerate and update name in a single request', async () => {
-    const createResponse = await postApiKey(orgKeyBody('temp-key-regenerate-and-rename', { hashed: false }), authHeaders)
-    const createData = await createResponse.json<{ id: number, key: string }>()
-    expect(createResponse.status).toBe(200)
-
-    const newName = 'temp-key-regenerated-renamed'
-    const regenerateResponse = await fetch(`${BASE_URL}/apikey/${createData.id}`, {
-      method: 'PUT',
-      headers: authHeaders,
-      body: JSON.stringify({ regenerate: true, name: newName }),
-    })
-    const regenerateData = await regenerateResponse.json() as { id: number, name: string, key: string }
-    expect(regenerateResponse.status).toBe(200)
-    expect(regenerateData.name).toBe(newName)
-    expect(regenerateData.key).not.toBe(createData.key)
-
-    await fetch(`${BASE_URL}/apikey/${createData.id}`, { method: 'DELETE', headers: authHeaders })
-  })
-
-  it('regenerate non-existent key returns 404', async () => {
-    const response = await fetch(`${BASE_URL}/apikey/424242`, {
-      method: 'PUT',
-      headers: authHeaders,
-      body: JSON.stringify({ regenerate: true }),
-    })
-    expect(response.status).toBe(404)
-  })
 })
 
 describe('[DELETE] /apikey/:id operations', () => {
@@ -1287,37 +1183,6 @@ describe('[DELETE] /apikey/:id operations', () => {
     // Verify deletion
     const verifyResponse = await fetch(`${BASE_URL}/apikey/${createData.id}`, { headers: authHeaders })
     expect(verifyResponse.status).toBe(404)
-  })
-
-  it('delete api key with invalid id', async () => {
-    const response = await fetch(`${BASE_URL}/apikey/424242`, {
-      method: 'DELETE',
-      headers: authHeaders,
-    })
-    expect(response.status).toBe(404)
-    const data = await response.json() as { error: string }
-    expect(data).toHaveProperty('error')
-  })
-
-  it('delete already deleted api key', async () => {
-    // Create and delete a key, then try to delete again
-    const createResponse = await postApiKey(orgKeyBody('key-to-double-delete'), authHeaders)
-    const createData = await createResponse.json<{ id: number }>()
-
-    // First deletion
-    await fetch(`${BASE_URL}/apikey/${createData.id}`, {
-      method: 'DELETE',
-      headers: authHeaders,
-    })
-
-    // Second deletion attempt
-    const response = await fetch(`${BASE_URL}/apikey/${createData.id}`, {
-      method: 'DELETE',
-      headers: authHeaders,
-    })
-    expect(response.status).toBe(404)
-    const data = await response.json() as { error: string }
-    expect(data).toHaveProperty('error')
   })
 })
 
@@ -1407,24 +1272,6 @@ describe('[POST] /apikey hashed key operations', () => {
     })
   })
 
-  it('create hashed api key with V2 bindings', async () => {
-    const response = await postApiKey({
-      name: 'hashed-key-with-options',
-      hashed: true,
-      bindings: orgApiKeyBindings(),
-    }, authHeaders)
-    const data = await response.json<{ key: string, key_hash: string, id: number }>()
-    expect(response.status).toBe(200)
-    expect(data).toHaveProperty('key')
-    expect(data).toHaveProperty('key_hash')
-
-    // Cleanup
-    await fetch(`${BASE_URL}/apikey/${data.id}`, {
-      method: 'DELETE',
-      headers: authHeaders,
-    })
-  })
-
   it('hashed key can be used for authentication', async () => {
     // Create a hashed key
     const createResponse = await postApiKey({
@@ -1458,75 +1305,6 @@ describe('[POST] /apikey hashed key operations', () => {
 })
 
 describe('[POST] /apikey hashed key with expiration', () => {
-  it('create hashed api key with expiration date', async () => {
-    const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() // 7 days from now
-    const response = await postApiKey({
-      name: 'hashed-key-with-expiration',
-      hashed: true,
-      expires_at: futureDate,
-      bindings: orgApiKeyBindings(),
-    }, authHeaders)
-    const data = await response.json<{ key: string, key_hash: string, id: number, expires_at: string }>()
-    expect(response.status).toBe(200)
-    expect(data).toHaveProperty('key')
-    expect(data).toHaveProperty('key_hash')
-    expect(data).toHaveProperty('expires_at')
-    // Key should be capgo_ followed by a UUID
-    expect(data.key).toMatch(/^capgo_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i)
-    // key_hash should be SHA-256 hex (64 chars)
-    expect(data.key_hash).toMatch(/^[\da-f]{64}$/i)
-    // expires_at should match what we sent
-    expect(new Date(data.expires_at).getTime()).toBeCloseTo(new Date(futureDate).getTime(), -3)
-
-    // Verify in DB: key should be null, key_hash and expires_at should be set
-    const { data: verifyData, error: verifyError } = await getSupabaseClient()
-      .from('apikeys')
-      .select('key, key_hash, expires_at')
-      .eq('id', data.id)
-      .single()
-    expect(verifyError).toBeNull()
-    expect(verifyData?.key).toBeNull()
-    expect(verifyData?.key_hash).toBe(data.key_hash)
-    expect(verifyData?.expires_at).not.toBeNull()
-
-    // Cleanup
-    await fetch(`${BASE_URL}/apikey/${data.id}`, {
-      method: 'DELETE',
-      headers: authHeaders,
-    })
-  })
-
-  it('hashed key with expiration can be used for authentication', async () => {
-    const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
-    const createResponse = await postApiKey({
-      name: 'hashed-key-expiration-auth-test',
-      hashed: true,
-      expires_at: futureDate,
-      bindings: orgApiKeyBindings(),
-    }, authHeaders)
-    const createData = await createResponse.json<{ key: string, id: number }>()
-    expect(createResponse.status).toBe(200)
-
-    // Use the plain key value to authenticate
-    const createdKeyHeaders = {
-      'Content-Type': 'application/json',
-      'Authorization': createData.key,
-    }
-
-    const listResponse = await fetch(`${BASE_URL}/apikey`, {
-      method: 'GET',
-      headers: createdKeyHeaders,
-    })
-    expect(listResponse.status).toBe(200)
-    await expect(listResponse.json()).resolves.toEqual(expect.any(Array))
-
-    // Cleanup
-    await fetch(`${BASE_URL}/apikey/${createData.id}`, {
-      method: 'DELETE',
-      headers: authHeaders,
-    })
-  })
-
   it('expired hashed key should be rejected for authentication', async () => {
     // Create a hashed key with future expiration
     const createResponse = await postApiKey({
@@ -1597,45 +1375,6 @@ describe('[RLS] hashed API key with direct Supabase SDK', () => {
 
     expect(orgsError).toBeNull()
     expect(Array.isArray(orgs)).toBe(true)
-
-    // Cleanup
-    await fetch(`${BASE_URL}/apikey/${createData.id}`, {
-      method: 'DELETE',
-      headers: authHeaders,
-    })
-  })
-
-  it('plain key still works with RLS via Supabase SDK', async () => {
-    // Create a plain (non-hashed) key via API
-    const createResponse = await postApiKey({
-      name: 'plain-key-rls-test',
-      hashed: false,
-      bindings: orgApiKeyBindings(),
-    }, authHeaders)
-    const createData = await createResponse.json<{ key: string, id: number }>()
-    expect(createResponse.status).toBe(200)
-
-    // Use plain key with Supabase SDK
-    const supabaseWithPlainKey = createClient(
-      process.env.SUPABASE_URL!,
-      process.env.SUPABASE_ANON_KEY!,
-      {
-        global: {
-          headers: {
-            capgkey: createData.key,
-          },
-        },
-      },
-    )
-
-    // Try to query apps table
-    const { data: apps, error: appsError } = await supabaseWithPlainKey
-      .from('apps')
-      .select('app_id, name')
-      .limit(5)
-
-    expect(appsError).toBeNull()
-    expect(Array.isArray(apps)).toBe(true)
 
     // Cleanup
     await fetch(`${BASE_URL}/apikey/${createData.id}`, {

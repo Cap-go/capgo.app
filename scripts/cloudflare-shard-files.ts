@@ -1,7 +1,6 @@
 /**
  * Prints the Cloudflare API integration test files for one CI shard, balanced by
- * measured duration instead of Vitest's alphabetical file-count sharding (which
- * put apikeys, bundle-upload-session, bundle-semver-validation, and sso on shard 1).
+ * measured duration instead of Vitest's alphabetical file-count sharding.
  *
  * Usage: bun scripts/cloudflare-shard-files.ts <index>/<total>
  */
@@ -18,34 +17,31 @@ const EXCLUDED_FILES = new Set([
   'tests/updates.test.ts',
   'tests/updates-manifest.test.ts',
   'tests/stats.test.ts',
-  'tests/stats-download.test.ts',
   'tests/channel_self.test.ts',
-  'tests/channel_self_channel_deletion.test.ts',
-  'tests/channel-rate-limit.test.ts',
   'tests/plugin-kv-state.test.ts',
 ])
 
 // Heavy files measured from CI run logs (seconds); unlisted files default to 2s.
 const WEIGHT_SECONDS: Record<string, number> = {
-  'tests/bundle-upload-session.test.ts': 26,
-  'tests/sso.test.ts': 24,
   'tests/apikeys.test.ts': 22,
-  'tests/private-role-bindings.test.ts': 18,
-  'tests/bundle-semver-validation.test.ts': 13,
-  'tests/mcp-events.test.ts': 11,
-  'tests/organization-api.test.ts': 11,
-  'tests/webhooks.test.ts': 9,
-  'tests/agent-identity.test.ts': 7,
-  'tests/app.test.ts': 6,
-  'tests/terminal-mcp-streamable-do.test.ts': 6,
-  'tests/apikeys-expiration.test.ts': 5,
-  'tests/audit-logs.test.ts': 5,
-  'tests/ota-key-vault.test.ts': 4,
-  'tests/build-credentials.test.ts': 4,
+  'tests/sso.test.ts': 22,
+  'tests/bundle-upload-session.test.ts': 13,
+  'tests/apikey-role-permission-escalation.test.ts': 9,
+  'tests/organization-api.test.ts': 8,
+  'tests/webhooks.test.ts': 8,
+  'tests/preview-version-ownership.test.ts': 6,
+  'tests/build-credentials.test.ts': 6,
+  'tests/mcp-remote.test.ts': 6,
+  'tests/app-transfer-acl-writes.test.ts': 5,
+  'tests/set-manifest.test.ts': 5,
+  'tests/ota-key-vault.test.ts': 5,
 }
 
 export function assignFilesToShards(files: string[], total: number): string[][] {
   const shards = Array.from({ length: total }, () => ({ seconds: 0, files: [] as string[] }))
+  // Shard 1 also runs the published CLI contract and the CLI integration tests.
+  if (total > 1)
+    shards[0].seconds = 10
   const ordered = [...files].sort((a, b) => {
     const delta = (WEIGHT_SECONDS[b] ?? 2) - (WEIGHT_SECONDS[a] ?? 2)
     return delta !== 0 ? delta : a.localeCompare(b)

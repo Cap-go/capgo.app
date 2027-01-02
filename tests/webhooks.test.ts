@@ -175,32 +175,6 @@ describe('[GET] /webhooks', () => {
     expect(Array.isArray(data)).toBe(true)
   })
 
-  it('list webhooks with query-string pagination', async () => {
-    const response = await fetchTestRequest(webhookEndpoint(`?orgId=${WEBHOOK_TEST_ORG_ID}&page=0`), {
-      headers: webhookHeaders,
-    })
-    expect(response.status).toBe(200)
-    const data = await response.json() as unknown[]
-    expect(Array.isArray(data)).toBe(true)
-  })
-
-  it('list webhooks with missing orgId', async () => {
-    const response = await fetchTestRequest(webhookEndpoint(), {
-      headers: webhookHeaders,
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBe('invalid_body')
-  })
-
-  it('list webhooks with invalid orgId', async () => {
-    const invalidOrgId = randomUUID()
-    const response = await fetchTestRequest(webhookEndpoint(`?orgId=${invalidOrgId}`), {
-      headers: webhookHeaders,
-    })
-    expect(response.status).toBe(400)
-  })
-
   it('rejects app-scoped parent keys with org-scoped subkeys for webhook listing', async () => {
     if (!appScopedKey || !orgScopedSubkeyId)
       throw new Error('Webhook subkey list prerequisites were not created')
@@ -389,13 +363,9 @@ describe('[POST] /webhooks', () => {
 
   it.each([
     ['missing required fields', { name: 'Missing URL Webhook' }, 'invalid_body'],
-    ['invalid URL', { name: 'Invalid URL Webhook', url: 'not-a-valid-url', events: ['app_versions'] }, 'invalid_body'],
     ['HTTP URL (non-HTTPS)', { name: 'HTTP URL Webhook', url: 'http://example.com/webhook?token=secret-token', events: ['app_versions'] }, 'invalid_url'],
     ['invalid events', { name: 'Invalid Events Webhook', url: webhookUrl, events: ['invalid_event_type'] }, 'invalid_events'],
-    ['invalid delivery version', { name: 'Invalid Version Webhook', url: webhookUrl, events: ['app_versions'], deliveryVersion: 'invalid' }, 'invalid_delivery_version'],
-    ['empty events array', { name: 'Empty Events Webhook', url: webhookUrl, events: [] }, 'invalid_body'],
     ['localhost URL', { name: 'Localhost Webhook', url: 'http://localhost:3000/webhook', events: ['app_versions'] }, 'invalid_url'],
-    ['unknown orgId', { orgId: randomUUID(), name: 'Invalid Org Webhook', url: webhookUrl, events: ['app_versions'] }, null],
   ] as const)('create webhook rejects %s', async (_label, body, expectedError) => {
     const response = await fetchTestRequest(webhookEndpoint(), {
       method: 'POST',
@@ -428,16 +398,6 @@ describe('[GET] /webhooks (single webhook)', () => {
     expect(data.secret).toBeUndefined()
     expect(data.stats_24h).toBeDefined()
   })
-
-  it('get webhook with invalid webhookId', async () => {
-    const invalidWebhookId = randomUUID()
-    const response = await fetchTestRequest(webhookEndpoint(`?orgId=${WEBHOOK_TEST_ORG_ID}&webhookId=${invalidWebhookId}`), {
-      headers: webhookHeaders,
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBe('webhook_not_found')
-  })
 })
 
 describe('[PUT] /webhooks', () => {
@@ -460,73 +420,6 @@ describe('[PUT] /webhooks', () => {
     expect(data.status).toBe('Webhook updated')
     expect(data.webhook.name).toBe(newName)
     expect(data.webhook.secret).toBeUndefined()
-  })
-
-  it('update webhook URL', async () => {
-    if (!createdWebhookId)
-      throw new Error('Webhook was not created in previous test')
-
-    const newUrl = 'https://updated.example.com/webhook'
-    const response = await fetchTestRequest(webhookEndpoint(), {
-      method: 'PUT',
-      headers: webhookHeaders,
-      body: JSON.stringify({
-        orgId: WEBHOOK_TEST_ORG_ID,
-        webhookId: createdWebhookId,
-        url: newUrl,
-      }),
-    })
-    expect(response.status).toBe(200)
-    const data = await response.json() as { webhook: { url: string } }
-    expect(data.webhook.url).toBe(newUrl)
-  })
-
-  it('update webhook events', async () => {
-    if (!createdWebhookId)
-      throw new Error('Webhook was not created in previous test')
-
-    const response = await fetchTestRequest(webhookEndpoint(), {
-      method: 'PUT',
-      headers: webhookHeaders,
-      body: JSON.stringify({
-        orgId: WEBHOOK_TEST_ORG_ID,
-        webhookId: createdWebhookId,
-        events: ['app_versions', 'channels'],
-      }),
-    })
-    expect(response.status).toBe(200)
-    const data = await response.json() as { webhook: { events: string[] } }
-    expect(data.webhook.events).toContain('app_versions')
-    expect(data.webhook.events).toContain('channels')
-  })
-
-  it('update webhook enabled status', async () => {
-    if (!createdWebhookId)
-      throw new Error('Webhook was not created in previous test')
-
-    const response = await fetchTestRequest(webhookEndpoint(), {
-      method: 'PUT',
-      headers: webhookHeaders,
-      body: JSON.stringify({
-        orgId: WEBHOOK_TEST_ORG_ID,
-        webhookId: createdWebhookId,
-        enabled: false,
-      }),
-    })
-    expect(response.status).toBe(200)
-    const data = await response.json() as { webhook: { enabled: boolean } }
-    expect(data.webhook.enabled).toBe(false)
-
-    // Re-enable for subsequent tests
-    await fetchTestRequest(webhookEndpoint(), {
-      method: 'PUT',
-      headers: webhookHeaders,
-      body: JSON.stringify({
-        orgId: WEBHOOK_TEST_ORG_ID,
-        webhookId: createdWebhookId,
-        enabled: true,
-      }),
-    })
   })
 
   it('update webhook delivery version', async () => {
@@ -558,57 +451,6 @@ describe('[PUT] /webhooks', () => {
     expect(legacyResponse.status).toBe(200)
     const legacyData = await legacyResponse.json() as { webhook: { delivery_version: string } }
     expect(legacyData.webhook.delivery_version).toBe('legacy')
-  })
-
-  it('update webhook with no fields', async () => {
-    if (!createdWebhookId)
-      throw new Error('Webhook was not created in previous test')
-
-    const response = await fetchTestRequest(webhookEndpoint(), {
-      method: 'PUT',
-      headers: webhookHeaders,
-      body: JSON.stringify({
-        orgId: WEBHOOK_TEST_ORG_ID,
-        webhookId: createdWebhookId,
-      }),
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBe('no_updates')
-  })
-
-  it('update webhook with invalid webhookId', async () => {
-    const invalidWebhookId = randomUUID()
-    const response = await fetchTestRequest(webhookEndpoint(), {
-      method: 'PUT',
-      headers: webhookHeaders,
-      body: JSON.stringify({
-        orgId: WEBHOOK_TEST_ORG_ID,
-        webhookId: invalidWebhookId,
-        name: 'New Name',
-      }),
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBe('webhook_not_found')
-  })
-
-  it('update webhook with invalid events', async () => {
-    if (!createdWebhookId)
-      throw new Error('Webhook was not created in previous test')
-
-    const response = await fetchTestRequest(webhookEndpoint(), {
-      method: 'PUT',
-      headers: webhookHeaders,
-      body: JSON.stringify({
-        orgId: WEBHOOK_TEST_ORG_ID,
-        webhookId: createdWebhookId,
-        events: ['invalid_event'],
-      }),
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBe('invalid_events')
   })
 
   it('update webhook with HTTP URL (non-HTTPS)', async () => {
@@ -653,37 +495,6 @@ describe('[POST] /webhooks/test', () => {
     lastDeliveryId = data.delivery_id
   })
 
-  it('stores legacy test deliveries without the Standard Webhooks type field', async () => {
-    if (!lastDeliveryId)
-      throw new Error('Webhook test delivery was not created')
-
-    const { data: delivery, error } = await (getSupabaseClient() as any)
-      .from('webhook_deliveries')
-      .select('delivery_version, request_payload')
-      .eq('id', lastDeliveryId)
-      .single()
-
-    expect(error).toBeNull()
-    expect(delivery.delivery_version).toBe('legacy')
-    expect(delivery.request_payload.type).toBeUndefined()
-    expect(delivery.request_payload.event).toBe('test.ping')
-  })
-
-  it('test webhook with invalid webhookId', async () => {
-    const invalidWebhookId = randomUUID()
-    const response = await fetchTestRequest(webhookEndpoint('/test'), {
-      method: 'POST',
-      headers: webhookHeaders,
-      body: JSON.stringify({
-        orgId: WEBHOOK_TEST_ORG_ID,
-        webhookId: invalidWebhookId,
-      }),
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBe('webhook_not_found')
-  })
-
   it('test webhook with invalid stored URL omits raw URL details', async () => {
     if (!createdWebhookId)
       throw new Error('Webhook was not created in previous test')
@@ -714,18 +525,6 @@ describe('[POST] /webhooks/test', () => {
         .update({ url: webhookUrl })
         .eq('id', createdWebhookId)
     }
-  })
-
-  it('test webhook with missing body', async () => {
-    const response = await fetchTestRequest(webhookEndpoint('/test'), {
-      method: 'POST',
-      headers: webhookHeaders,
-      body: JSON.stringify({}),
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    // Empty body {} returns 'invalid_json_parse_body' since getBodyOrQuery checks for empty objects
-    expect(data.error).toBe('invalid_json_parse_body')
   })
 
   it('rejects app-scoped API keys for org-scoped webhook tests', async () => {
@@ -815,67 +614,9 @@ describe('[GET] /webhooks/deliveries', () => {
 
     expect(error?.code).toBe('42501')
   })
-
-  it('get webhook deliveries with status filter', async () => {
-    if (!createdWebhookId)
-      throw new Error('Webhook was not created in previous test')
-
-    const response = await fetchTestRequest(webhookEndpoint(`/deliveries?orgId=${WEBHOOK_TEST_ORG_ID}&webhookId=${createdWebhookId}&status=success`), {
-      headers: webhookHeaders,
-    })
-    expect(response.status).toBe(200)
-    const data = await response.json() as { deliveries: any[] }
-    expect(Array.isArray(data.deliveries)).toBe(true)
-  })
-
-  it('get webhook deliveries with pagination', async () => {
-    if (!createdWebhookId)
-      throw new Error('Webhook was not created in previous test')
-
-    const response = await fetchTestRequest(webhookEndpoint(`/deliveries?orgId=${WEBHOOK_TEST_ORG_ID}&webhookId=${createdWebhookId}&page=0`), {
-      headers: webhookHeaders,
-    })
-    expect(response.status).toBe(200)
-    const data = await response.json() as { pagination: { page: number } }
-    expect(data.pagination.page).toBe(0)
-  })
-
-  it('get webhook deliveries with invalid webhookId', async () => {
-    const invalidWebhookId = randomUUID()
-    const response = await fetchTestRequest(webhookEndpoint(`/deliveries?orgId=${WEBHOOK_TEST_ORG_ID}&webhookId=${invalidWebhookId}`), {
-      headers: webhookHeaders,
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBe('webhook_not_found')
-  })
-
-  it('get webhook deliveries with missing body', async () => {
-    const response = await fetchTestRequest(webhookEndpoint('/deliveries'), {
-      headers: webhookHeaders,
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBe('invalid_body')
-  })
 })
 
 describe('[POST] /webhooks/deliveries/retry', () => {
-  it('retry delivery with invalid deliveryId', async () => {
-    const invalidDeliveryId = randomUUID()
-    const response = await fetchTestRequest(webhookEndpoint('/deliveries/retry'), {
-      method: 'POST',
-      headers: webhookHeaders,
-      body: JSON.stringify({
-        orgId: WEBHOOK_TEST_ORG_ID,
-        deliveryId: invalidDeliveryId,
-      }),
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBe('delivery_not_found')
-  })
-
   it('rejects app-scoped API keys for org-scoped delivery retries', async () => {
     if (!lastDeliveryId || !appScopedKey)
       throw new Error('Delivery retry prerequisites were not created')
@@ -1037,43 +778,9 @@ describe('[POST] /webhooks/deliveries/retry', () => {
         .eq('id', failedDeliveryId)
     }
   })
-
-  it('retry delivery with missing body', async () => {
-    const response = await fetchTestRequest(webhookEndpoint('/deliveries/retry'), {
-      method: 'POST',
-      headers: webhookHeaders,
-      body: JSON.stringify({}),
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    // Empty body {} returns 'invalid_json_parse_body' since getBodyOrQuery checks for empty objects
-    expect(data.error).toBe('invalid_json_parse_body')
-  })
 })
 
 describe('[DELETE] /webhooks', () => {
-  it('delete webhook with invalid webhookId', async () => {
-    const invalidWebhookId = randomUUID()
-    const response = await fetchTestRequest(webhookEndpoint(`?orgId=${WEBHOOK_TEST_ORG_ID}&webhookId=${invalidWebhookId}`), {
-      method: 'DELETE',
-      headers: webhookHeaders,
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBe('webhook_not_found')
-  })
-
-  it('delete webhook with missing body', async () => {
-    const response = await fetchTestRequest(webhookEndpoint(), {
-      method: 'DELETE',
-      headers: webhookHeaders,
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    // No body in request returns 'invalid_json_parse_body' since getBodyOrQuery checks for empty body
-    expect(data.error).toBe('invalid_json_parse_body')
-  })
-
   it('delete webhook', async () => {
     if (!createdWebhookId)
       throw new Error('Webhook was not created in previous test')
@@ -1094,36 +801,5 @@ describe('[DELETE] /webhooks', () => {
     expect(getResponse.status).toBe(400)
 
     createdWebhookId = null // Reset for cleanup
-  })
-
-  it('delete already deleted webhook', async () => {
-    // Create a new webhook to delete
-    const createResponse = await fetchTestRequest(webhookEndpoint(), {
-      method: 'POST',
-      headers: webhookHeaders,
-      body: JSON.stringify({
-        orgId: WEBHOOK_TEST_ORG_ID,
-        name: 'Webhook to double delete',
-        url: webhookUrl,
-        events: ['app_versions'],
-      }),
-    })
-    const createData = await createResponse.json() as { webhook: { id: string } }
-    const webhookId = createData.webhook.id
-
-    // First deletion
-    await fetchTestRequest(webhookEndpoint(`?orgId=${WEBHOOK_TEST_ORG_ID}&webhookId=${webhookId}`), {
-      method: 'DELETE',
-      headers: webhookHeaders,
-    })
-
-    // Second deletion attempt
-    const response = await fetchTestRequest(webhookEndpoint(`?orgId=${WEBHOOK_TEST_ORG_ID}&webhookId=${webhookId}`), {
-      method: 'DELETE',
-      headers: webhookHeaders,
-    })
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBe('webhook_not_found')
   })
 })

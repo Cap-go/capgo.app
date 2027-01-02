@@ -14,7 +14,6 @@ const env: Record<string, string | undefined> = {
   ...process.env,
   API_DOMAIN: apiDomain,
   CAPTCHA_KEY: '',
-  CAPGO_PLAYWRIGHT_FIXTURES: 'true',
   ENV: 'local',
   SUPA_URL: supabaseUrl,
 }

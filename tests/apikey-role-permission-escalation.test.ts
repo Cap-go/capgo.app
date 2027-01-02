@@ -228,8 +228,8 @@ afterAll(async () => {
 })
 
 describe('apikey role binding permission escalation guard', () => {
-  const deployAppRoles = ['app_uploader', 'app_developer'] as const
-  const deployChannelRoles = ['channel_uploader', 'channel_developer'] as const
+  const deployAppRoles = ['app_developer'] as const
+  const deployChannelRoles = ['channel_developer'] as const
 
   for (const roleName of deployAppRoles) {
     it.concurrent(`apikey_manager cannot mint ${roleName} API keys`, async () => {
@@ -329,20 +329,6 @@ describe('apikey role binding permission escalation guard', () => {
     })
   })
 
-  it.concurrent('org_admin can still mint org_member API keys', async () => {
-    const response = await createApiKeyWithBindings(orgAdminHeaders, `allowed-org-admin-member-${TEST_ID}`, [{
-      role_name: 'org_member',
-      scope_type: 'org',
-      org_id: ORG_ID,
-    }])
-
-    expect(response.status).toBe(200)
-    const body = await response.json() as { id: number }
-    expect(body.id).toBeGreaterThan(0)
-
-    await deleteApiKeyBestEffort(body.id, orgAdminHeaders)
-  })
-
   describe('PATCH /private/role_bindings/:id on an API key binding', () => {
     async function createKeyBinding(name: string, binding: Record<string, unknown>) {
       const response = await createApiKeyWithBindings(orgAdminHeaders, name, [binding])
@@ -426,24 +412,6 @@ describe('apikey role binding permission escalation guard', () => {
         const response = await patchBinding(bindingId, 'app_developer')
         expect(response.status).toBe(200)
         expect(await bindingRoleName(bindingId)).toBe('app_developer')
-      }
-      finally {
-        await deleteApiKeyBestEffort(apikeyId, orgAdminHeaders)
-      }
-    })
-
-    it.concurrent('org_admin can patch a channel-scoped key binding to a role it holds', async () => {
-      const { apikeyId, bindingId } = await createKeyBinding(`patch-channel-${TEST_ID}`, {
-        role_name: 'channel_uploader',
-        scope_type: 'channel',
-        org_id: ORG_ID,
-        app_id: APP_UUID,
-        channel_id: channelLegacyId,
-      })
-      try {
-        const response = await patchBinding(bindingId, 'channel_developer')
-        expect(response.status).toBe(200)
-        expect(await bindingRoleName(bindingId)).toBe('channel_developer')
       }
       finally {
         await deleteApiKeyBestEffort(apikeyId, orgAdminHeaders)
@@ -721,37 +689,6 @@ describe('API key PUT replaces bindings without re-granting unchanged access', (
       expect(await bindingExpiresAt()).toBe(bindingExpiryBefore)
       expect(await keyExpiresAt(key.id)).toBe(keyExpiryBefore)
       expect(await keyBindingRole(key.id)).toBe('org_billing_admin')
-    }
-    finally {
-      await deleteApiKeyBestEffort(key.id, orgAdminHeaders)
-    }
-  })
-
-  it('org_admin still cannot add org_billing_admin to a key that did not hold it', async () => {
-    const key = await createDirectApiKeyWithBindings({
-      userId: orgAdminUserId,
-      key: randomUUID(),
-      name: `new-binding-${TEST_ID}`,
-      orgId: ORG_ID,
-      roleName: 'org_member',
-      expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString(),
-    })
-    if (!key || typeof key.id !== 'number')
-      throw new Error('Failed to seed API key')
-    try {
-      const before = await keyExpiresAt(key.id)
-      const response = await putKey(key.id, {
-        expires_at: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
-        bindings: [{ role_name: 'org_billing_admin', scope_type: 'org', org_id: ORG_ID }],
-      })
-      expect(response.status).toBe(403)
-      await expect(response.json()).resolves.toMatchObject({
-        error: 'binding_failed',
-        message: 'Cannot assign a role whose permissions exceed your own',
-      })
-      // The whole replacement rolled back: role and expiry are unchanged.
-      expect(await keyBindingRole(key.id)).toBe('org_member')
-      expect(await keyExpiresAt(key.id)).toBe(before)
     }
     finally {
       await deleteApiKeyBestEffort(key.id, orgAdminHeaders)

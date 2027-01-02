@@ -424,7 +424,7 @@ describe('visual-diff workflow', () => {
 
   it('plans the merge commit against the base before capturing', () => {
     expect(run(plan)).toContain('visual-diff-plan.ts --base "${{ github.event.pull_request.base.sha }}" --head "${{ github.sha }}" --github-output')
-    expect(capture.needs).toEqual(['check', 'plan'])
+    expect(capture.needs).toEqual('plan')
     expect(capture.if).toContain('needs.plan.outputs.count != \'0\'')
     expect(capture.strategy.matrix.shard).toBe('${{ fromJSON(needs.plan.outputs.shards) }}')
   })
@@ -433,7 +433,7 @@ describe('visual-diff workflow', () => {
     expect(run(capture)).toContain('--routes "$ROUTES"')
     expect(run(capture)).toContain('--head "${{ github.sha }}"')
     expect(run(report)).toContain('visual-diff.ts diff --routes "$ROUTES"')
-    expect(report.needs).toEqual(['check', 'plan', 'capture'])
+    expect(report.needs).toEqual(['plan', 'capture'])
     expect(run(report)).toContain('PLAN_RESULT')
   })
 })

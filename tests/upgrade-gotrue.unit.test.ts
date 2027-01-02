@@ -66,9 +66,7 @@ const EXPECTED_REQUIRED_WORKFLOW_JOBS = {
     'Local Postgres provision, pgTAP, SQL lint and SQL tests',
     'Run Cloudflare Workers tests (shard 1/2)',
     'Run Cloudflare Workers tests (shard 2/2)',
-    'Run Playwright E2E tests (shard 1/3)',
-    'Run Playwright E2E tests (shard 2/3)',
-    'Run Playwright E2E tests (shard 3/3)',
+    'Run Playwright E2E tests',
     'Record release test result',
   ],
   '.github/workflows/selfhost_e2e.yml': [
@@ -1209,12 +1207,12 @@ describe('automerge-gotrue-pr guards', () => {
       ],
     }))).toEqual({ state: 'ready' })
 
-    const retrySkipped = makeReadyInput()
-    retrySkipped.workflowRuns = [
-      ...retrySkipped.workflowRuns,
-      { id: 50, path: '.github/workflows/retry_transient_ci.yml', event: 'workflow_run', status: 'completed', conclusion: 'skipped' },
+    const visualDiffSkipped = makeReadyInput()
+    visualDiffSkipped.workflowRuns = [
+      ...visualDiffSkipped.workflowRuns,
+      { id: 50, path: '.github/workflows/visual-diff.yml', event: 'pull_request', status: 'completed', conclusion: 'skipped' },
     ]
-    expect(evaluateAutoMergeReadiness(retrySkipped)).toEqual({ state: 'ready' })
+    expect(evaluateAutoMergeReadiness(visualDiffSkipped)).toEqual({ state: 'ready' })
 
     const otherSkipped = makeReadyInput()
     otherSkipped.workflowRuns = [

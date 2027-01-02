@@ -40,7 +40,7 @@ and squash-merges same-major upgrades automatically once the mandatory workflows
 including Cloudflare Workers and Playwright E2E, `Self-host end-to-end`, `Self-host images`,
 and `DeepSec` when configured) and all other reported checks and commit statuses succeed
 (aside from narrow documented exceptions such as `CodeQL` `neutral`, `Supabase Preview`
-`skipped`, `retry_transient_ci.yml` `skipped`, and zero-job `deepsec.yml` `startup_failure`).
+`skipped`, opt-in `visual-diff.yml` `skipped`, and zero-job `deepsec.yml` `startup_failure`).
 The hourly `upgrade` run also refreshes PRs whose branch is behind `main` and checks any open `chore/upgrade-gotrue`
 PR even while a newer release is still waiting for its image. Major upgrades require manual
 review; same-major upgrades with upstream SQL migrations (or an unavailable/truncated upstream compare)
