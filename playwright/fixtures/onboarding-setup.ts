@@ -427,6 +427,10 @@ const fixtureFetch: typeof fetch = async (input, init) => {
       state.cicdReminderResponses += 1
     return new Response(JSON.stringify(snapshot), { headers: { 'Content-Type': 'application/json' } })
   }
+  if (url.pathname.endsWith('/rpc/rbac_check_permissions')) {
+    const { p_checks: checks } = JSON.parse(String(init?.body)) as { p_checks: unknown[] }
+    return new Response(JSON.stringify(checks.map((_check, idx) => ({ idx, allowed: state.channelPermissions }))), { headers: { 'Content-Type': 'application/json' } })
+  }
   if (url.pathname.includes('/rpc/')) {
     return new Response(JSON.stringify(state.channelPermissions), { headers: { 'Content-Type': 'application/json' } })
   }
