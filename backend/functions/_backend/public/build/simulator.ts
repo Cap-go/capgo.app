@@ -31,7 +31,9 @@ export const SIMULATOR_DEVICE_COMMANDS = ['devices', 'screenshot', 'snapshot', '
 const SIMULATOR_SCREENSHOT_MAX_BYTES = 1_500_000
 
 export function simulatorDeviceUrl(sessionUrl: string, path: string): string {
-  const base = sessionUrl.endsWith('/') ? sessionUrl : `${sessionUrl}/`
+  const base = new URL(sessionUrl)
+  if (!base.pathname.endsWith('/'))
+    base.pathname += '/'
   return new URL(path.replace(/^\//, ''), base).href
 }
 
@@ -143,11 +145,22 @@ export function ipaUploadStream(body: ReadableStream<Uint8Array>, maxBytes = SAV
   }))
 }
 
-export function emulatorSessionCreateBody(input: { id?: string, appId: string, platform: 'ios' | 'android', orgId: string, name?: string, maxDurationMinutes?: number }) {
+type SimulatorRenderMode = 'browser' | 'cloud'
+
+export function emulatorSessionCreateBody(input: {
+  id?: string
+  appId: string
+  platform: 'ios' | 'android'
+  orgId: string
+  name?: string
+  maxDurationMinutes?: number
+  renderMode?: SimulatorRenderMode
+}) {
   return {
     ...(input.id ? { id: input.id } : {}),
     appId: input.appId,
     platform: input.platform,
+    ...(input.platform === 'ios' && input.renderMode ? { renderMode: input.renderMode } : {}),
     orgId: input.orgId,
     name: input.name,
     type: 'agent-device',
@@ -299,7 +312,7 @@ async function installSavedIpa(c: Context, principal: RlsPrincipal, appId: strin
     await file.body.cancel()
     throw new Error('The saved build is too large to install.')
   }
-  const installUrl = new URL('api/install', sessionUrl.endsWith('/') ? sessionUrl : `${sessionUrl}/`)
+  const installUrl = simulatorDeviceUrl(sessionUrl, 'api/install')
   const init: RequestInit & { duplex?: 'half' } = {
     method: 'POST',
     headers: {
@@ -403,7 +416,7 @@ async function freeTrialBuildRequestId(c: Context, appId: string, platform: stri
   })
 }
 
-export async function startSimulator(c: Context, body: SimulatorBody, userId: string, principal: RlsPrincipal) {
+export async function startSimulator(c: Context, body: SimulatorBody, userId: string, principal: RlsPrincipal, renderMode?: SimulatorRenderMode) {
   const { appId, platform, name } = simulatorRequestFields(body)
   await ensureBuildPermission(c, appId, userId)
   const orgId = await getBuildOwnerOrg(c, principal, appId)
@@ -414,7 +427,15 @@ export async function startSimulator(c: Context, body: SimulatorBody, userId: st
   let emulatorId = ''
   try {
     const { accessKey, origin } = simulatorConfig(c)
-    const created = await postEmulator(origin, accessKey, '/v2/device-run-sessions', 'POST', emulatorSessionCreateBody({ id: slot.id, appId, platform, orgId, name, maxDurationMinutes: trialBuildRequestId ? SIMULATOR_TRIAL_MAX_MINUTES : undefined }))
+    const created = await postEmulator(origin, accessKey, '/v2/device-run-sessions', 'POST', emulatorSessionCreateBody({
+      id: slot.id,
+      appId,
+      platform,
+      orgId,
+      name,
+      renderMode,
+      maxDurationMinutes: trialBuildRequestId ? SIMULATOR_TRIAL_MAX_MINUTES : undefined,
+    }))
     if (created.data?.id)
       emulatorId = created.data.id
     const device = openedSimulator(created.data)

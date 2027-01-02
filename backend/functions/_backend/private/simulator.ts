@@ -42,9 +42,11 @@ app.get('/', middlewareAuth, async (c) => {
 })
 
 app.post('/', middlewareAuth, billingGate, async (c) => {
-  const body = await parseBody<SimulatorBody>(c)
+  const body = await parseBody<SimulatorBody & { renderMode?: string }>(c)
   const id = userId(c)
-  return startSimulator(c, body, id, authPrincipal(c))
+  // CLI and MCP sessions can run without a viewer, so keep this default on the dashboard.
+  const renderMode = body.renderMode === 'cloud' ? 'cloud' : 'browser'
+  return startSimulator(c, body, id, authPrincipal(c), renderMode)
 })
 
 app.get('/:id', middlewareAuth, billingGate, async (c) => {
