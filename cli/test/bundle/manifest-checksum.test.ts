@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { createHash, generateKeyPairSync, verify } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { manifestChecksum, manifestSigningKey } from '../../src/bundle/manifest-checksum'
@@ -29,16 +29,18 @@ test('the uploader signs with the configured RSA key', () => {
 test('ML-DSA-65 pins the signer and binds the same message as the legacy checksum', () => {
   const dir = mkdtempSync(join(tmpdir(), 'capgo-mldsa-'))
   try {
+    const web = join(dir, 'web')
+    mkdirSync(web)
     const file = join(dir, 'signing.pem')
     const { privateKey, publicKey } = generateKeyPairSync('ml-dsa-65')
     const pin = publicKey.export({ format: 'raw-public' }).toString('base64')
     writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
-    expect(() => manifestSigningKey(pin, undefined, '.')).toThrow()
-    expect(() => manifestSigningKey('other', file, '.')).toThrow()
+    expect(() => manifestSigningKey(pin, undefined, web)).toThrow()
+    expect(() => manifestSigningKey('other', file, web)).toThrow()
     expect(() => manifestSigningKey(pin, file, dir)).toThrow()
-    const signer = manifestSigningKey(pin, file, '.')
+    const signer = manifestSigningKey(pin, file, web)
     writeFileSync(file, 'invalid PEM')
-    expect(() => manifestSigningKey(pin, file, '.')).toThrow('Node 26')
+    expect(() => manifestSigningKey(pin, file, web)).toThrow('Node 26')
     const [format, legacy, signature] = manifestChecksum('1.2.3', entries, undefined, signer).split(':')
     expect(format).toBe('mldsa65')
     expect(legacy).toBe(manifestChecksum('1.2.3', entries))
@@ -47,6 +49,32 @@ test('ML-DSA-65 pins the signer and binds the same message as the legacy checksu
     expect(signature).toHaveLength(4412)
     expect(verify(null, Buffer.from(message), publicKey, Buffer.from(signature!, 'base64'))).toBe(true)
     expect(verify(null, Buffer.from(message + 'x'), publicKey, Buffer.from(signature!, 'base64'))).toBe(false)
+  }
+  finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('pinned uploads refuse signing key aliases anywhere in the asset tree', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'capgo-mldsa-links-'))
+  try {
+    const web = join(dir, 'web')
+    const assets = join(web, 'assets')
+    mkdirSync(assets, { recursive: true })
+    const key = join(dir, 'signing.pem')
+    writeFileSync(key, 'fixture')
+    const alias = join(assets, 'alias')
+    const check = () => manifestSigningKey('pin', key, web)
+    symlinkSync(key, alias)
+    expect(check).toThrow('outside the web directory')
+    rmSync(alias)
+    linkSync(key, alias)
+    expect(check).toThrow('outside the web directory')
+    rmSync(alias)
+    symlinkSync(web, join(assets, 'loop'), 'dir')
+    expect(check).toThrow('Cannot load')
+    symlinkSync(dir, alias, 'dir')
+    expect(check).toThrow('outside the web directory')
   }
   finally {
     rmSync(dir, { recursive: true, force: true })

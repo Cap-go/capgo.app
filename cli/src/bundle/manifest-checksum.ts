@@ -1,7 +1,29 @@
 import type { KeyObject } from 'node:crypto'
 import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto'
-import { readFileSync, realpathSync } from 'node:fs'
-import { isAbsolute, relative, sep } from 'node:path'
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+
+// The ZIP packer follows directory and file links. Compare file identities
+// before reading the key so aliases and hard links cannot enter either upload.
+function assertKeyOutsideAssets(file: string, webDir: string) {
+  const key = statSync(file, { bigint: true })
+  const pending = [webDir]
+  const visited = new Set<string>()
+  while (pending.length) {
+    const dir = realpathSync(pending.pop()!)
+    if (visited.has(dir))
+      continue
+    visited.add(dir)
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name)
+      const entry = statSync(path, { bigint: true })
+      if (entry.dev === key.dev && entry.ino === key.ino)
+        throw new Error('Keep the ML-DSA-65 private key and all links to it outside the web directory')
+      if (entry.isDirectory())
+        pending.push(path)
+    }
+  }
+}
 
 export function manifestSigningKey(pin: unknown, keyFile: string | undefined, webDir: string) {
   if (pin == null || pin === '')
@@ -9,9 +31,7 @@ export function manifestSigningKey(pin: unknown, keyFile: string | undefined, we
   if (!keyFile)
     throw new Error('Set CAPGO_ML_DSA_KEY_FILE to the ML-DSA-65 private PEM outside the web directory')
   const file = realpathSync(keyFile)
-  const location = relative(realpathSync(webDir), file)
-  if (!isAbsolute(location) && !location.startsWith(`..${sep}`))
-    throw new Error('Keep the ML-DSA-65 private key outside the web directory')
+  assertKeyOutsideAssets(file, webDir)
   const pem = readFileSync(file)
   let key: KeyObject
   let publicKey: string
