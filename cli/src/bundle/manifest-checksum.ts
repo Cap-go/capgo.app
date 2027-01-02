@@ -12,8 +12,17 @@ export function manifestSigningKey(pin: unknown, keyFile: string | undefined, we
   const location = relative(realpathSync(webDir), file)
   if (!isAbsolute(location) && !location.startsWith(`..${sep}`))
     throw new Error('Keep the ML-DSA-65 private key outside the web directory')
-  const key = createPrivateKey(readFileSync(file))
-  if (key.asymmetricKeyType !== 'ml-dsa-65' || createPublicKey(key).export({ format: 'raw-public' }).toString('base64') !== pin)
+  const pem = readFileSync(file)
+  let key: KeyObject
+  let publicKey: string
+  try {
+    key = createPrivateKey(pem)
+    publicKey = key.asymmetricKeyType === 'ml-dsa-65' ? createPublicKey(key).export({ format: 'raw-public' }).toString('base64') : ''
+  }
+  catch {
+    throw new Error('Cannot load the ML-DSA-65 signing key. Use Node 26 or Node 24.15+ on the 24.x line and an unencrypted ML-DSA-65 private PEM.')
+  }
+  if (!publicKey || publicKey !== pin)
     throw new Error('ML-DSA-65 private key does not match manifestPublicKey')
   return key
 }

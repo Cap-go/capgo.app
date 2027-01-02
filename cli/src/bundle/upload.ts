@@ -555,6 +555,11 @@ export async function verifyCompatibilityForChannels(
   })
 }
 
+// ZIP equality cannot establish whether a channel has a manifest signed with the current pin.
+export function shouldCheckZipChecksum(options: OptionsUpload, rolloutBps: number | null | undefined, hasManifestSigner: boolean) {
+  return !hasManifestSigner && !options.ignoreChecksumCheck && rolloutBps == null && !options.rolloutAdvance
+}
+
 export async function getChannelsToAssignAfterChecksumCheck(
   apikey: string,
   appid: string,
@@ -1872,8 +1877,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       for (const channel of channels.slice(0, MAX_TARGETS_AHEAD))
         targetsAhead.set(channel, readTargetAhead(client, appid, channel, ended))
     }
-    const shouldCheckChecksum = !options.ignoreChecksumCheck && rolloutPercentageBps == null && !options.rolloutAdvance
-    if (shouldCheckChecksum) {
+    if (shouldCheckZipChecksum(options, rolloutPercentageBps, !!manifestKey)) {
       if (options.verbose)
         log.info(`[Verbose] Checking for duplicate checksum...`)
       // V4 checksums sign bytes encrypted with a fresh session key: compare the signed plaintext digest instead.

@@ -13,6 +13,7 @@ import {
   getChannelsToAssignAfterChecksumCheck,
   preflightRequiredChannelAssignments,
   selectUniqueLinkedBundlesToDelete,
+  shouldCheckZipChecksum,
   verifyCompatibilityForChannels,
 } from '../../src/bundle/upload'
 import { runMigrateAppflow } from '../../src/migrate/appflow'
@@ -146,6 +147,13 @@ describe('multi-channel upload pools', () => {
       },
     )))
     expect(ignoredDepLoads).toBe(0)
+  })
+
+  it('keeps all target channels eligible when adding or rotating the manifest key with identical ZIP assets', () => {
+    const options = { delta: true } as OptionsUpload
+    expect(shouldCheckZipChecksum(options, null, false)).toBe(true)
+    expect(shouldCheckZipChecksum(options, null, true)).toBe(false)
+    expect(shouldCheckZipChecksum(options, 5000, false)).toBe(false)
   })
 
   it('checks channel checksums concurrently (bound 8) while preserving exact channel ordering', async () => {

@@ -37,6 +37,8 @@ test('ML-DSA-65 pins the signer and binds the same message as the legacy checksu
     expect(() => manifestSigningKey('other', file, '.')).toThrow()
     expect(() => manifestSigningKey(pin, file, dir)).toThrow()
     const signer = manifestSigningKey(pin, file, '.')
+    writeFileSync(file, 'invalid PEM')
+    expect(() => manifestSigningKey(pin, file, '.')).toThrow('Node 26')
     const [format, legacy, signature] = manifestChecksum('1.2.3', entries, undefined, signer).split(':')
     expect(format).toBe('mldsa65')
     expect(legacy).toBe(manifestChecksum('1.2.3', entries))
