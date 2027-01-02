@@ -317,15 +317,6 @@ export default defineConfig({
           ],
         },
       },
-      // CI serves a built preview; include browser fixtures only in that test build.
-      input: process.env.CAPGO_PLAYWRIGHT_FIXTURES === 'true'
-        ? [
-            path.resolve(__dirname, 'index.html'),
-            path.resolve(__dirname, 'playwright/fixtures/onboarding-setup.html'),
-            path.resolve(__dirname, 'playwright/fixtures/email-verification.html'),
-            path.resolve(__dirname, 'playwright/fixtures/toast-layout.html'),
-          ]
-        : undefined,
     },
   },
   plugins: [

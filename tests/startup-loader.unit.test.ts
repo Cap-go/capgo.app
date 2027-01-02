@@ -31,7 +31,6 @@ describe('startup loader', () => {
     await hideLoader()
     expect(computed()).toEqual(hidden)
     await showLoader()
-    // playwright/e2e/startup-loader.spec.ts replays this exact style in a real browser.
     expect(loader().getAttribute('style')).toBe('visibility: visible;')
     expect(computed()).toEqual(shown)
     await hideLoader()

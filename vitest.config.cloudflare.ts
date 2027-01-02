@@ -28,14 +28,10 @@ export default defineConfig(({ mode }) => ({
       ...localDbSqlTests,
       // Hot plugin paths (/updates, /stats, /channel_self) overload workerd under shard
       // parallelism. Run them serially via vitest.config.cloudflare-plugin.ts.
-      // stats-export.test.ts hits the API worker (/private/stats/export) so it stays here.
       'tests/updates.test.ts',
       'tests/updates-manifest.test.ts',
       'tests/stats.test.ts',
-      'tests/stats-download.test.ts',
       'tests/channel_self.test.ts',
-      'tests/channel_self_channel_deletion.test.ts',
-      'tests/channel-rate-limit.test.ts',
       'tests/plugin-kv-state.test.ts',
     ],
     environment: 'node',

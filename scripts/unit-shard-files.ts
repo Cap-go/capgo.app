@@ -22,7 +22,6 @@ const weights: Record<string, number> = {
   'product-rules-round7': 1600,
   'version-notification-query': 1400,
   'statistics-retries': 1300,
-  'retry-transient-ci-run': 1200,
   'resend-email-page': 1200,
   'scan-scanner-lifecycle': 1100,
   'plugin-worker-size': 1100,

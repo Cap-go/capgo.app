@@ -4,7 +4,8 @@ import { analyticsStatements, builderStatements, coverageCases, coverTemplates }
 import type { Node } from 'typescript'
 import { buildSync } from 'esbuild'
 import { execFile, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { mapWithConcurrency } from '../backend/functions/_backend/utils/concurrency.ts'
@@ -789,11 +790,39 @@ async function assertCleanReyloDatabase(database: string) {
   }
 }
 
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
+
+/**
+ * Checks that already passed against the same schema and Reylo version. Opt-in through
+ * REYLO_VERIFIED_KEY (a hash of every schema input), which CI sets for its fresh database.
+ */
+function verifiedChecks(key: string | undefined) {
+  const path = `reylo/.cache/verified-${key}.json`
+  const previous = new Set<string>(key && existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : [])
+  const current = new Set<string>()
+  return {
+    has: (input: string) => {
+      const id = sha256(input)
+      current.add(id)
+      return previous.has(id)
+    },
+    save: () => {
+      if (!key)
+        return
+      mkdirSync(dirname(path), { recursive: true })
+      for (const file of readdirSync(dirname(path)).filter(file => file.startsWith('verified-')))
+        rmSync(join(dirname(path), file), { force: true })
+      writeFileSync(path, JSON.stringify([...current]))
+    },
+  }
+}
+
 async function main() {
   const writeMode = process.argv.includes('--write')
   const lintMode = process.argv.includes('--lint')
   const database = localDbUrl(getLocalDbConfig())
   await assertCleanReyloDatabase(database)
+  const verified = verifiedChecks(writeMode || lintMode ? undefined : process.env.REYLO_VERIFIED_KEY)
 
   const trackedSqlFiles = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'backend/functions/_backend', 'cloudflare_workers'], { encoding: 'utf8' })
     .split('\0').filter(file =>
@@ -809,7 +838,10 @@ async function main() {
   // Place each temporary output next to its target file so Reylo's header relative path
   // and `.reylo.yaml` / `package.json` driver resolution match byte-for-byte, and never
   // overwrite `module.out` if generation or compaction fails.
+  const sqlHash = sha256(JSON.stringify(trackedSqlFiles.map(file => [file, readFileSync(file, 'utf8')])))
   await runQueryModules(async (module) => {
+    if (existsSync(module.out) && verified.has(JSON.stringify([module, sqlHash, readFileSync(module.out, 'utf8')])))
+      return
     const tempOut = join(dirname(module.out), `.reylo-${writeMode ? 'write' : 'check'}.${process.pid}.${basename(module.out)}`)
     try {
       await runReyloGenerate(module.dir, tempOut, database)
@@ -909,14 +941,15 @@ async function main() {
 
   const dir = mkdtempSync(join(tmpdir(), 'capgo-reylo-dyn-'))
   try {
-    // Reylo does not cache these, so split them between processes, round-robin to even out the work.
-    const shardCount = Math.min(REYLO_CONCURRENCY, queries.length)
-    if (shardCount === 0)
+    if (queries.length === 0)
       throw new Error('No dynamic queries collected for Reylo analysis')
+    const pending = queries.map(({ sql }, index) => ({ sql, index })).filter(({ sql }) => !verified.has(sql))
+    // Reylo does not cache these, so split them between processes, round-robin to even out the work.
+    const shardCount = Math.min(REYLO_CONCURRENCY, pending.length)
     const shards = Array.from({ length: shardCount }, (_, shard) => join(dir, 'shard-' + shard))
     for (const shard of shards)
       mkdirSync(shard)
-    queries.forEach(({ sql }, index) => writeFileSync(join(shards[index % shards.length], index + '.sql'), sql))
+    pending.forEach(({ sql, index }, i) => writeFileSync(join(shards[i % shards.length], index + '.sql'), sql))
     const settled = await Promise.allSettled(shards.map(shard => runReylo(['analyze', shard], database)))
     const results = settled
       .filter((entry): entry is PromiseFulfilledResult<Awaited<ReturnType<typeof runReylo>>> => entry.status === 'fulfilled')
@@ -944,7 +977,7 @@ async function main() {
         }
       })
       .sort((a, b) => a.index - b.index)
-    if (!descriptors.length)
+    if (pending.length && !descriptors.length)
       throw new Error(stderr || 'Reylo produced no descriptors for dynamic queries')
     const seen = new Set<number>()
     for (const { index, diagnostics } of descriptors) {
@@ -954,12 +987,13 @@ async function main() {
           console.error(queries[index].location, diagnostic.message)
       }
     }
-    if (results.some(result => !result.ok) || seen.size !== queries.length)
+    if (results.some(result => !result.ok) || seen.size !== pending.length)
       throw new Error(stderr || 'Incomplete Reylo analysis of dynamic queries')
+    verified.save()
     if (process.argv.includes('--verbose'))
       console.log('Dynamic SQL templates:', coverage.report.join('\n'))
     console.log(
-      `Reylo ${writeMode ? 'generated' : 'verified'} ${trackedSqlFiles.length} native .sql files across ${QUERY_MODULES.length} modules, plus ${seen.size} dynamic/builder statements (${coverage.postgres} PostgreSQL templates covered, ${coverage.composed} via builders, ${coverage.cloudflare} Analytics Engine templates). Zero uncovered.`,
+      `Reylo ${writeMode ? 'generated' : 'verified'} ${trackedSqlFiles.length} native .sql files across ${QUERY_MODULES.length} modules, plus ${queries.length} dynamic/builder statements (${queries.length - pending.length} cached, ${coverage.postgres} PostgreSQL templates covered, ${coverage.composed} via builders, ${coverage.cloudflare} Analytics Engine templates). Zero uncovered.`,
     )
   }
   finally {

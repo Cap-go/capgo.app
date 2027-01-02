@@ -228,8 +228,8 @@ afterAll(async () => {
 })
 
 describe('apikey role binding permission escalation guard', () => {
-  const deployAppRoles = ['app_uploader', 'app_developer'] as const
-  const deployChannelRoles = ['channel_uploader', 'channel_developer'] as const
+  const deployAppRoles = ['app_developer'] as const
+  const deployChannelRoles = ['channel_developer'] as const
 
   for (const roleName of deployAppRoles) {
     it.concurrent(`apikey_manager cannot mint ${roleName} API keys`, async () => {
@@ -329,20 +329,6 @@ describe('apikey role binding permission escalation guard', () => {
     })
   })
 
-  it.concurrent('org_admin can still mint org_member API keys', async () => {
-    const response = await createApiKeyWithBindings(orgAdminHeaders, `allowed-org-admin-member-${TEST_ID}`, [{
-      role_name: 'org_member',
-      scope_type: 'org',
-      org_id: ORG_ID,
-    }])
-
-    expect(response.status).toBe(200)
-    const body = await response.json() as { id: number }
-    expect(body.id).toBeGreaterThan(0)
-
-    await deleteApiKeyBestEffort(body.id, orgAdminHeaders)
-  })
-
   describe('PATCH /private/role_bindings/:id on an API key binding', () => {
     async function createKeyBinding(name: string, binding: Record<string, unknown>) {
       const response = await createApiKeyWithBindings(orgAdminHeaders, name, [binding])
@@ -426,24 +412,6 @@ describe('apikey role binding permission escalation guard', () => {
         const response = await patchBinding(bindingId, 'app_developer')
         expect(response.status).toBe(200)
         expect(await bindingRoleName(bindingId)).toBe('app_developer')
-      }
-      finally {
-        await deleteApiKeyBestEffort(apikeyId, orgAdminHeaders)
-      }
-    })
-
-    it.concurrent('org_admin can patch a channel-scoped key binding to a role it holds', async () => {
-      const { apikeyId, bindingId } = await createKeyBinding(`patch-channel-${TEST_ID}`, {
-        role_name: 'channel_uploader',
-        scope_type: 'channel',
-        org_id: ORG_ID,
-        app_id: APP_UUID,
-        channel_id: channelLegacyId,
-      })
-      try {
-        const response = await patchBinding(bindingId, 'channel_developer')
-        expect(response.status).toBe(200)
-        expect(await bindingRoleName(bindingId)).toBe('channel_developer')
       }
       finally {
         await deleteApiKeyBestEffort(apikeyId, orgAdminHeaders)

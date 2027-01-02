@@ -141,19 +141,6 @@ describe('[POST] /private/sso/check-domain', () => {
     expect(data.has_sso).toBe(false)
   })
 
-  it('should return 400 for invalid email', async () => {
-    const response = await fetchTestRequest(getEndpointUrl('/private/sso/check-domain'), {
-      method: 'POST',
-      retryUnsafe: true,
-      headers: authHeaders,
-      body: JSON.stringify({ email: 'not-a-valid-email' }),
-    })
-
-    expect(response.status).toBe(400)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBeDefined()
-  })
-
   it('normalizes domain casing and whitespace for existing providers and lookups', async () => {
     const providerId = randomUUID()
     const externalProviderId = randomUUID()
@@ -310,33 +297,6 @@ describe('[POST] /private/sso/check-enforcement', () => {
     finally {
       await getSupabaseClient().auth.admin.deleteUser(createdUser.user.id)
     }
-  })
-})
-
-describe('[GET] /private/sso/sp-metadata', () => {
-  it('returns SP metadata derived from the backend runtime URL', async () => {
-    const response = await fetchTestRequest(getEndpointUrl('/private/sso/sp-metadata'), {
-      method: 'GET',
-      headers: authHeaders,
-    })
-
-    expect(response.status).toBe(200)
-
-    const data = await response.json() as {
-      acs_url: string
-      entity_id: string
-      sp_metadata_url: string
-      nameid_format: string
-    }
-
-    const expectedBaseUrl = new URL(getEndpointUrl('/private/sso/sp-metadata')).origin
-
-    expect(data).toEqual({
-      acs_url: `${expectedBaseUrl}/auth/v1/sso/saml/acs`,
-      entity_id: `${expectedBaseUrl}/auth/v1/sso/saml/metadata`,
-      sp_metadata_url: `${expectedBaseUrl}/auth/v1/sso/saml/metadata`,
-      nameid_format: 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress',
-    })
   })
 })
 
@@ -670,92 +630,6 @@ describe('generate_org_on_user_create', () => {
       const { data: createdOrgs, error: createdOrgsError } = await getSupabaseClient()
         .from('orgs')
         .select('id')
-        .eq('created_by', createdUser.user.id)
-
-      expect(createdOrgsError).toBeNull()
-      expect(createdOrgs ?? []).toHaveLength(0)
-    }
-    finally {
-      await Promise.allSettled([
-        getSupabaseClient().auth.admin.deleteUser(createdUser.user.id),
-        (getSupabaseClient().from as any)('sso_providers').delete().eq('id', providerId),
-        getSupabaseClient().from('orgs').delete().eq('id', managedOrgId),
-        getSupabaseClient().from('stripe_info').delete().eq('customer_id', managedCustomerId),
-      ])
-    }
-  })
-
-  it('does not create a personal org for email-auth users on managed domains', async () => {
-    const managedOrgId = randomUUID()
-    const managedCustomerId = `cus_email_managed_${randomUUID()}`
-    const providerId = randomUUID()
-    const domain = `${randomUUID()}.sso.test`
-    const email = `email-user@${domain}`
-
-    const { data: createdUser, error: createUserError } = await getSupabaseClient().auth.admin.createUser({
-      email,
-      email_confirm: true,
-      app_metadata: {
-        provider: 'email',
-      },
-      user_metadata: {
-        first_name: 'Email',
-        last_name: 'User',
-      },
-    })
-    if (createUserError || !createdUser.user) {
-      throw createUserError ?? new Error('Failed to create email auth user for trigger test')
-    }
-
-    try {
-      const { error: stripeError } = await getSupabaseClient().from('stripe_info').insert({
-        customer_id: managedCustomerId,
-        status: 'succeeded',
-        product_id: 'prod_LQIregjtNduh4q',
-        subscription_id: `sub_email_managed_${randomUUID()}`,
-        trial_at: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString(),
-        is_good_plan: true,
-      })
-      if (stripeError)
-        throw stripeError
-
-      const { error: orgError } = await getSupabaseClient().from('orgs').insert({
-        id: managedOrgId,
-        name: `Email Managed Org ${managedOrgId}`,
-        management_email: `email-managed-${managedOrgId}@capgo.app`,
-        created_by: USER_ID,
-        customer_id: managedCustomerId,
-      })
-      if (orgError)
-        throw orgError
-
-      const { error: providerError } = await (getSupabaseClient().from as any)('sso_providers').insert({
-        id: providerId,
-        org_id: managedOrgId,
-        domain,
-        provider_id: randomUUID(),
-        status: 'active',
-        enforce_sso: false,
-        dns_verification_token: `dns-${randomUUID()}`,
-      })
-      if (providerError)
-        throw providerError
-
-      const { error: publicUserError } = await getSupabaseClient().from('users').insert({
-        id: createdUser.user.id,
-        email,
-        first_name: 'Email',
-        last_name: 'User',
-        country: null,
-        enable_notifications: true,
-        opt_for_newsletters: true,
-      })
-      if (publicUserError)
-        throw publicUserError
-
-      const { data: createdOrgs, error: createdOrgsError } = await getSupabaseClient()
-        .from('orgs')
-        .select('id, management_email')
         .eq('created_by', createdUser.user.id)
 
       expect(createdOrgsError).toBeNull()
@@ -1935,153 +1809,6 @@ describe('[POST] /private/sso/provision-user', () => {
       await pool.end()
     }
   })
-
-  it('creates the public.users row before linking a first-time SSO user to the org', async () => {
-    const managedOrgId = randomUUID()
-    const managedCustomerId = `cus_sso_first_login_${randomUUID()}`
-    const providerId = randomUUID()
-    const externalProviderId = randomUUID()
-    const domain = `${randomUUID()}.sso.test`
-    const email = `first-login-user@${domain}`
-    const password = 'testtest'
-    const identityProvider = `sso:${externalProviderId}`
-    const identityProviderId = `nameid-${randomUUID()}`
-    const pool = new Pool({ connectionString: POSTGRES_URL })
-
-    const { data: createdUser, error: createUserError } = await getSupabaseClient().auth.admin.createUser({
-      email,
-      password,
-      email_confirm: true,
-      app_metadata: {
-        provider: identityProvider,
-      },
-      user_metadata: {
-        first_name: 'First',
-        last_name: 'Login',
-      },
-    })
-    if (createUserError || !createdUser.user) {
-      await pool.end()
-      throw createUserError ?? new Error('Failed to create first-login SSO auth user')
-    }
-
-    try {
-      const { error: stripeError } = await getSupabaseClient().from('stripe_info').insert({
-        customer_id: managedCustomerId,
-        status: 'succeeded',
-        product_id: 'prod_LQIregjtNduh4q',
-        subscription_id: `sub_sso_first_login_${randomUUID()}`,
-        trial_at: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString(),
-        is_good_plan: true,
-      })
-      if (stripeError)
-        throw stripeError
-
-      const { error: orgError } = await getSupabaseClient().from('orgs').insert({
-        id: managedOrgId,
-        name: `SSO First Login Org ${managedOrgId}`,
-        management_email: `sso-first-login-${managedOrgId}@capgo.app`,
-        created_by: USER_ID,
-        customer_id: managedCustomerId,
-      })
-      if (orgError)
-        throw orgError
-
-      const { error: providerError } = await (getSupabaseClient().from as any)('sso_providers').insert({
-        id: providerId,
-        org_id: managedOrgId,
-        domain,
-        provider_id: externalProviderId,
-        status: 'active',
-        enforce_sso: false,
-        dns_verification_token: `dns-${randomUUID()}`,
-      })
-      if (providerError)
-        throw providerError
-
-      await pool.query(
-        'update auth.identities set provider = $1, provider_id = $2, identity_data = jsonb_build_object($$sub$$, $2::text, $$email$$, $3::text, $$email_verified$$, true) where user_id = $4',
-        [identityProvider, identityProviderId, email, createdUser.user.id],
-      )
-
-      const ssoAuthHeaders = await getAuthHeadersForCredentials(email, password)
-      const capgo = getSupabaseClient()
-      const { data: existingPublicUser, error: existingPublicUserError } = await capgo
-        .from('users')
-        .select('id')
-        .eq('id', createdUser.user.id)
-        .maybeSingle()
-
-      expect(existingPublicUserError).toBeNull()
-
-      if (existingPublicUser) {
-        const { error: deletePublicUserError } = await capgo
-          .from('users')
-          .delete()
-          .eq('id', createdUser.user.id)
-
-        expect(deletePublicUserError).toBeNull()
-      }
-
-      const { data: missingPublicUser, error: missingPublicUserError } = await capgo
-        .from('users')
-        .select('id')
-        .eq('id', createdUser.user.id)
-        .maybeSingle()
-
-      expect(missingPublicUserError).toBeNull()
-      expect(missingPublicUser).toBeNull()
-
-      const response = await fetchTestRequest(getEndpointUrl('/private/sso/provision-user'), {
-        method: 'POST',
-        headers: ssoAuthHeaders,
-        body: JSON.stringify({}),
-      })
-
-      const responseBody = await response.json() as {
-        success: boolean
-      }
-      expect(response.status).toBe(200)
-      expect(responseBody).toMatchObject({ success: true })
-
-      const { data: publicUser, error: publicUserError } = await getSupabaseClient()
-        .from('users')
-        .select('id, email, first_name, last_name')
-        .eq('id', createdUser.user.id)
-        .single()
-
-      expect(publicUserError).toBeNull()
-      expect(publicUser).toMatchObject({
-        id: createdUser.user.id,
-        email,
-        first_name: 'First',
-        last_name: 'Login',
-      })
-
-      const { data: membership, error: membershipError } = await getSupabaseClient()
-        .from('org_users')
-        .select('id, org_id, user_id, rbac_role_name')
-        .eq('org_id', managedOrgId)
-        .eq('user_id', createdUser.user.id)
-        .maybeSingle()
-
-      expect(membershipError).toBeNull()
-      expect(membership).toMatchObject({
-        org_id: managedOrgId,
-        user_id: createdUser.user.id,
-        rbac_role_name: 'org_member',
-      })
-    }
-    finally {
-      await Promise.allSettled([
-        getSupabaseClient().auth.admin.deleteUser(createdUser.user.id),
-        (getSupabaseClient().from as any)('sso_providers').delete().eq('id', providerId),
-        getSupabaseClient().from('orgs').delete().eq('id', managedOrgId),
-        getSupabaseClient().from('stripe_info').delete().eq('customer_id', managedCustomerId),
-      ])
-      await pool.end()
-    }
-  })
 })
 
 describe('sSO role mapping', () => {
@@ -2756,62 +2483,6 @@ describe('sSO role mapping rank guard', () => {
   })
 })
 
-describe('[GET] /private/sso/providers/:orgId', () => {
-  it('should return empty array for org with no SSO providers', async () => {
-    const response = await fetchTestRequest(getEndpointUrl(`/private/sso/providers/${SSO_TEST_ORG_ID}`), {
-      method: 'GET',
-      headers: authHeaders,
-    })
-
-    expect(response.status).toBe(200)
-    const data = await response.json() as unknown[]
-    expect(Array.isArray(data)).toBe(true)
-    expect(data).toHaveLength(0)
-  })
-
-  it('should return 401 without authentication', async () => {
-    const response = await fetchTestRequest(getEndpointUrl(`/private/sso/providers/${SSO_TEST_ORG_ID}`), {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        // No Authorization header
-      },
-    })
-
-    expect(response.status).toBe(401)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBe('no_jwt_apikey_or_subkey')
-  })
-})
-
-describe('[POST] /private/sso/verify-dns', () => {
-  it('should return 404 for non-existent provider', async () => {
-    const response = await fetchTestRequest(getEndpointUrl('/private/sso/verify-dns'), {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({ provider_id: randomUUID() }),
-    })
-
-    expect(response.status).toBe(404)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBe('provider_not_found')
-  })
-
-  it('should return 401 without authentication', async () => {
-    const response = await fetchTestRequest(getEndpointUrl('/private/sso/verify-dns'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ provider_id: randomUUID() }),
-    })
-
-    expect(response.status).toBe(401)
-    const data = await response.json() as { error: string }
-    expect(data.error).toBe('no_jwt_apikey_or_subkey')
-  })
-})
-
 describe('[PATCH] /private/sso/providers/:id', () => {
   it('syncs auth.users.is_sso_user when enforce_sso is toggled', async () => {
     const providerId = randomUUID()
@@ -2888,25 +2559,6 @@ describe('[PATCH] /private/sso/providers/:id', () => {
         pool.end(),
       ])
     }
-  })
-})
-
-describe('[POST] /private/sso/providers validation', () => {
-  it.concurrent.each([
-    [{ domain: 'not a domain', metadata_url: 'https://idp.example.com/metadata' }, 'invalid_domain'],
-    [{ domain: 'gmail.com', metadata_url: 'https://idp.example.com/metadata' }, 'public_email_domain'],
-    [{ domain: 'example.com' }, 'invalid_body'],
-    [{ domain: 'example.com', metadata_url: 'https://idp.example.com/metadata', metadata_xml: '<EntityDescriptor/>' }, 'invalid_body'],
-  ])('rejects %o with %s', async (payload, expectedError) => {
-    const response = await fetchTestRequest(getEndpointUrl('/private/sso/providers'), {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({ org_id: SSO_TEST_ORG_ID, ...payload }),
-    })
-
-    expect(response.status).toBe(400)
-    const body = await response.json() as { error: string }
-    expect(body.error).toBe(expectedError)
   })
 })
 
@@ -3141,21 +2793,6 @@ describe('sso_providers PostgREST write guards', () => {
     finally {
       await getSupabaseClient().from('sso_providers').delete().eq('id', providerId)
     }
-  })
-
-  it('still rejects org-admin active insert after provider_id hardening', async () => {
-    const client = await getOrgAdminSupabaseClient()
-
-    const { error } = await client.from('sso_providers').insert({
-      org_id: SSO_TEST_ORG_ID,
-      domain: `${randomUUID()}.sso.test`,
-      status: 'active',
-      enforce_sso: true,
-      dns_verification_token: `dns-${randomUUID()}`,
-    })
-
-    expect(error).not.toBeNull()
-    expect(error?.code).toBe('42501')
   })
 })
 

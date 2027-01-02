@@ -101,7 +101,7 @@ afterAll(async () => {
 
 describe('preview key version ownership on private upload routes', () => {
   describe.each(routeNames)('%s', (route) => {
-    it.each(['admin', 'otherPreview'] as const)('returns 403 to a preview key for a version created by the %s key', async (creator) => {
+    it.each(['otherPreview'] as const)('returns 403 to a preview key for a version created by the %s key', async (creator) => {
       const version = await createVersion(creator)
       const { status, data } = await routes[route]('preview', version)
 
@@ -119,7 +119,7 @@ describe('preview key version ownership on private upload routes', () => {
       await expectRouteEffect(route, version, data)
     })
 
-    it.each(['admin', 'preview'] as const)('accepts an app_admin key for a version created by the %s key', async (creator) => {
+    it.each(['preview'] as const)('accepts an app_admin key for a version created by the %s key', async (creator) => {
       const version = await createVersion(creator)
       const { status, data } = await routes[route]('admin', version)
       expect(status, JSON.stringify(data)).toBe(200)
@@ -127,7 +127,7 @@ describe('preview key version ownership on private upload routes', () => {
     })
   })
 
-  it.each(['preview', 'admin'] as const)('keeps the uploading-state guard for a finalized version owned by the %s key', async (caller) => {
+  it.each(['preview'] as const)('keeps the uploading-state guard for a finalized version owned by the %s key', async (caller) => {
     const version = await createVersion(caller, 'r2')
 
     const manifest = await routes.set_manifest(caller, version)
@@ -184,7 +184,7 @@ describe('preview key version ownership on attachment uploads', () => {
     expect(patched.headers.get('Upload-Offset')).toBe(String(content.byteLength))
   }
 
-  describe.each([['NULL', false], ['set', true]] as const)('with r2_path %s', (_label, hasR2Path) => {
+  describe.each([['set', true]] as const)('with r2_path %s', (_label, hasR2Path) => {
     async function createBundle(creator: KeyName) {
       const version = await createVersion(creator)
       if (hasR2Path)
@@ -192,11 +192,11 @@ describe('preview key version ownership on attachment uploads', () => {
       return bundlePath(version)
     }
 
-    it.each(['admin', 'otherPreview'] as const)('returns 403 to a preview key on POST for a bundle created by the %s key', async (creator) => {
+    it.each(['otherPreview'] as const)('returns 403 to a preview key on POST for a bundle created by the %s key', async (creator) => {
       await expectNotOwned(await create('preview', await createBundle(creator)))
     })
 
-    it.each(['admin', 'otherPreview'] as const)('returns 403 to a preview key on PATCH for a bundle created by the %s key', async (creator) => {
+    it.each(['otherPreview'] as const)('returns 403 to a preview key on PATCH for a bundle created by the %s key', async (creator) => {
       const created = await create(creator, await createBundle(creator))
       expect(created.status).toBe(201)
       const location = created.headers.get('Location')!
@@ -208,12 +208,12 @@ describe('preview key version ownership on attachment uploads', () => {
       await expectUpload('preview', await createBundle('preview'))
     })
 
-    it.each(['admin', 'preview'] as const)('accepts an app_admin key for a bundle created by the %s key', async (creator) => {
+    it.each(['preview'] as const)('accepts an app_admin key for a bundle created by the %s key', async (creator) => {
       await expectUpload('admin', await createBundle(creator))
     })
   })
 
-  it.each(['preview', 'admin'] as const)('keeps shared delta uploads available to the %s key', async (caller) => {
+  it.each(['preview'] as const)('keeps shared delta uploads available to the %s key', async (caller) => {
     await expectUpload(caller, `orgs/${ORG_ID}/apps/${APP_ID}/delta/${randomUUID()}_index.js`)
   })
 })

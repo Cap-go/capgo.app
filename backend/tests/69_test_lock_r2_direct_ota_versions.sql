@@ -212,7 +212,7 @@ SELECT lives_ok(
 );
 
 -- Test 11 re-applies the canonical upload_link path after checksum lock (guard_app_version_r2_path
--- rejects any other filename for this version name; see 70_test_app_version_r2_path_guard.sql).
+-- rejects any other filename for this version name).
 SELECT lives_ok(
   $sql$
     UPDATE public.app_versions

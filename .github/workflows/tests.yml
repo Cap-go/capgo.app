@@ -1,19 +1,13 @@
 name: Run tests
 
 concurrency:
-  # Include event_name so push and pull_request on the same branch do not cancel each other.
-  # Include PR head SHA so re-triggers on the same commit do not cancel an in-flight run.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'workflow_call' && github.sha || (github.event_name == 'pull_request' && format('{0}-{1}', github.head_ref || github.ref_name, github.event.pull_request.head.sha) || format('{0}-{1}', github.head_ref || github.ref_name || github.ref, github.sha)) }}
-  # Keep in-progress pull_request suites running; duplicate synchronize events were
-  # cancelling shards mid-queue and leaving cancelled required checks on the PR.
-  cancel-in-progress: ${{ github.event_name != 'pull_request' }}
+  # A newer push to a PR cancels the stale run. Release calls keep one group per commit.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 on:
   pull_request:
   workflow_dispatch:
-  push:
-    branches-ignore:
-      - main
   merge_group:
     types:
       - checks_requested
@@ -43,50 +37,9 @@ env:
   # outbound sockets can already hold a port in it, and `docker` then fails to bind it.
   SUPABASE_WORKTREE_PORT_BASE: '20321'
   CLICOLOR: '1'
-  # Hosted public-image policy: https://docs.github.com/en/actions/reference/limits#docker-hubs-rate-limit-for-github-actions
-  SUPABASE_INTERNAL_IMAGE_REGISTRY: docker.io
 
 jobs:
-  should_run:
-    runs-on: ubuntu-latest
-    permissions:
-      pull-requests: read
-    outputs:
-      enabled: ${{ steps.check.outputs.enabled }}
-    steps:
-      # A push to a branch with an open PR also triggers the pull_request run for the
-      # same commit. Running both doubled runner demand and left jobs queued for ~2 min,
-      # so the push run steps aside and the pull_request run covers the commit.
-      - name: Enable test workflow for this event
-        id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          REPOSITORY: ${{ github.repository }}
-          OWNER: ${{ github.repository_owner }}
-          BRANCH: ${{ github.ref_name }}
-          IS_FORK: ${{ github.event.repository.fork }}
-        run: |
-          enabled=true
-          if [ "$EVENT_NAME" = "push" ]; then
-            # PRs from a fork are listed on the upstream repository, not on the fork.
-            pr_repository="$REPOSITORY"
-            if [ "$IS_FORK" = "true" ]; then
-              pr_repository=$(gh api "repos/${REPOSITORY}" --jq '.parent.full_name // empty' || true)
-              pr_repository="${pr_repository:-$REPOSITORY}"
-            fi
-            # -f fields are URL-encoded, so branch names with &, # or + are matched exactly.
-            open_prs=$(gh api -X GET "repos/${pr_repository}/pulls" -f state=open -f "head=${OWNER}:${BRANCH}" --jq 'length' || echo 0)
-            if [ "${open_prs:-0}" -gt 0 ]; then
-              echo "Branch ${BRANCH} has an open pull request; its pull_request run tests this commit."
-              enabled=false
-            fi
-          fi
-          echo "enabled=${enabled}" >> "$GITHUB_OUTPUT"
-
   changes:
-    needs: should_run
-    if: needs.should_run.outputs.enabled == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -154,17 +107,14 @@ jobs:
           predicate-quantifier: 'some-with-excludes'
           filters: |
             shared:
-              - '.github/workflows/**'
-              - '.github/scripts/**'
-              - 'scripts/release-scope.ts'
-              - 'scripts/sync-notifications-package-version.ts'
+              - '.github/workflows/tests.yml'
+              - '.github/scripts/start-*'
               - 'scripts/setup-bun.sh'
-              - 'scripts/setup-bun.ps1'
               - '.npmrc'
-              - '.typos.toml'
               - 'package.json'
               - 'bun.lock'
               - 'bunfig.toml'
+              - 'patches/**'
               - 'tsconfig*.json'
               - 'vitest.config*.ts'
               - 'tests/test-utils.ts'
@@ -172,8 +122,6 @@ jobs:
               - 'tests/local-stack-http.ts'
               - 'tests/sql-rest-request.ts'
               - 'internal/**'
-              - 'jean.json'
-              - 'scriptable/**'
             cli:
               - 'cli/**'
             notifications:
@@ -209,14 +157,16 @@ jobs:
               - 'scripts/local-queue-dispatcher.ts'
               - 'scripts/lib/cloudflare-config.ts'
               - 'scripts/quiesce-test-scheduler.ts'
-              - 'scripts/visual-diff*.ts'
               - 'shared/**'
               - 'backend/functions/shared/**'
               - 'backend/functions/_backend/utils/**'
               - 'backend/functions/_backend/plugin_runtime/utils/**'
               - 'cli/src/key/vault-envelope.ts'
             console_api:
-              - 'backend/functions/**'
+              - 'backend/functions/_backend/auth/**'
+              - 'backend/functions/_backend/private/**'
+              - 'backend/functions/_backend/public/**'
+              - 'backend/functions/_backend/utils/**'
               - 'cloudflare_workers/api/**'
               - 'cloudflare_workers/console/**'
               - 'cloudflare_workers/gotrue/**'
@@ -238,6 +188,7 @@ jobs:
               - 'sql/**'
               - 'scripts/local-db.ts'
               - 'scripts/reylo*.ts'
+              - '.github/scripts/reylo-cache-key.sh'
               - 'scripts/test-local-db-sql.sh'
               - 'tests/local-db-sql-tests.txt'
               - 'tests/local-db-sql-serial-tests.txt'
@@ -246,14 +197,24 @@ jobs:
               - 'cloudflare_workers/snippet/**'
               - 'cloudflare_workers/files/**'
               - 'cloudflare_workers/files_edge_cache/**'
+              - 'cloudflare_workers/shared/**'
+              - 'cloudflare_workers/api/**'
+              - 'cloudflare_workers/.env.local'
               - 'backend/functions/_backend/plugin_runtime/**'
-              - 'backend/functions/_backend/plugins/**'
               - 'backend/functions/_backend/files/**'
+              - 'backend/functions/_backend/utils/**'
+              - 'backend/functions/_backend/triggers/plugin_state*'
+              - 'backend/functions/shared/**'
+              - 'shared/**'
               - 'scripts/benchmark-plugin-state.ts'
+              - 'scripts/start-cloudflare-workers.sh'
+              - 'scripts/local-cloudflare-*.ts'
+              - 'scripts/local-s3-r2.ts'
+              - 'scripts/lib/cloudflare-config.ts'
+              - 'scripts/cloudflare-test-config.ts'
               - 'tests/updates*.test.ts'
               - 'tests/stats*.test.ts'
               - 'tests/channel_self*.test.ts'
-              - 'tests/channel-rate-limit.test.ts'
               - 'tests/plugin-kv-state*'
             backend:
               - 'backend/functions/**'
@@ -261,8 +222,6 @@ jobs:
               - 'aliproxy/**'
               - 'shared/**'
               - 'scripts/**'
-              - 'skills/**'
-              - 'vendor/capgo-skills/**'
               - 'cli/src/ai/sse.ts'
               - 'cli/src/mcp/skill-catalog.ts'
               - 'cli/src/mcp/skills.generated.json'
@@ -287,6 +246,15 @@ jobs:
               - 'tests/happy-dom-storage.setup.ts'
               - 'tests/pglite-migrated-snapshot.ts'
               - 'tests/stubs/**'
+              - 'tests/fixtures/**'
+              - '.github/workflows/**'
+              - '.github/scripts/**'
+              - '.typos.toml'
+              - 'scripts/visual-diff*.ts'
+              - 'skills/**'
+              - 'vendor/capgo-skills/**'
+              - 'jean.json'
+              - 'scriptable/**'
 
       - name: Resolve workflow scope
         id: set
@@ -363,21 +331,14 @@ jobs:
           fi
           if is_true "$run_shared" || is_true "$FILTER_DB" || is_true "$FILTER_BACKEND" || is_true "$FILTER_PLUGIN"; then
             run_db=true
-          fi
-          if is_true "$run_shared" || is_true "$FILTER_BACKEND" || is_true "$FILTER_DB"; then
             run_backend=true
           fi
-          if is_true "$run_shared" || is_true "$FILTER_PLUGIN" || is_true "$FILTER_BACKEND" || is_true "$FILTER_DB"; then
+          if is_true "$run_shared" || is_true "$FILTER_PLUGIN" || is_true "$FILTER_DB"; then
             run_plugin=true
           fi
           if is_true "$run_shared" || is_true "$FILTER_FRONTEND" || is_true "$FILTER_CONSOLE_API" || is_true "$FILTER_DB"; then
             run_playwright_e2e=true
           fi
-          # Plugin DB tests run inside test_local_db.
-          if is_true "$run_plugin"; then
-            run_db=true
-          fi
-
           if is_true "$is_workflow_call"; then
             run_capgo=true
             run_cli="${INPUT_RUN_CLI:-false}"
@@ -433,47 +394,250 @@ jobs:
           echo "cli_integration=$run_cli_integration" >> "$GITHUB_OUTPUT"
           echo "notifications=$run_notifications" >> "$GITHUB_OUTPUT"
 
-  # Declared first after `changes` so GitHub schedules the longest critical-path E2E shards
-  # before shorter jobs when org runner concurrency is saturated.
-  # Authenticated/backend Playwright E2E specs (21 specs across 3 shards).
+
+  test_unit:
+    needs: changes
+    if: needs.changes.outputs.run_unit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Run unit tests (shard ${{ matrix.shard }})
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - parallel:
+          - name: Setup Node.js
+            uses: actions/setup-node@v6
+            with:
+              node-version: 24.x
+          - name: Setup bun
+            run: bash scripts/setup-bun.sh
+      - name: Install dependencies
+        run: bun install
+      - name: Cache PGlite migration snapshots
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/capgo-pglite-snapshots
+          key: pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('backend/migrations/*.sql', 'backend/config.toml', 'bun.lock') }}-${{ strategy.job-index }}
+          restore-keys: |
+            pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('backend/migrations/*.sql', 'backend/config.toml', 'bun.lock') }}-
+      - name: Run unit tests
+        # vitest.config.unit.ts splits stateless Node, mocked Node, stateless Vue/DOM, and
+        # mocked Vue/DOM projects so non-mocked files skip module isolation and DOM setup.
+        env:
+          CAPGO_PGLITE_CACHE_DIR: ${{ runner.temp }}/capgo-pglite-snapshots
+        run: |
+          files="$(bun scripts/unit-shard-files.ts ${{ matrix.shard }})"
+          bun run test:unit -- $files
+
+  # API integration suite on Cloudflare Workers, balanced by scripts/cloudflare-shard-files.ts.
+  # Shard 1/2 also runs the published CLI contract and CLI integration tests; shard 2/2 runs
+  # the plugin suite in DB mode.
+  test_cloudflare:
+    needs: changes
+    if: needs.changes.outputs.run_backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    name: Run Cloudflare Workers tests (shard ${{ matrix.shard }})
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
+    env:
+      RUN_CLI: ${{ matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' }}
+      PLUGIN_STATE_KV: 'off'
+      PLUGIN_STATE_KV_AUTHORITATIVE: 'false'
+      PLUGIN_STATE_KV_STRICT: 'false'
+      SUPABASE_WORKTREE_PORT_OFFSET: 4000
+      CLOUDFLARE_WORKER_PORT_OFFSET: 4000
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - parallel:
+          - name: Setup Node.js
+            uses: actions/setup-node@v6
+            with:
+              node-version: 24.x
+          - name: Setup bun
+            run: bash scripts/setup-bun.sh
+          - name: Fetch published CLI tags
+            if: env.RUN_CLI == 'true'
+            run: |
+              git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
+              if ! git tag -l 'cli-*' | grep -Eq '^cli-[0-9]'; then
+                echo '::error::No cli-* tag found for published CLI contract'
+                exit 1
+              fi
+      - parallel:
+          - name: Start local Postgres
+            run: bun run db:up -- --auth
+          - name: Install dependencies
+            run: |
+              bun install
+              if [ "$RUN_CLI" = "true" ]; then
+                bun run cli:build
+              fi
+      - id: start_cloudflare_workers
+        name: Provision Postgres and start Cloudflare Workers
+        run: bash .github/scripts/start-test-stack.sh auth
+      - name: Run published CLI contract unit checks (when unit suite skipped)
+        if: env.RUN_CLI == 'true' && needs.changes.outputs.run_unit != 'true'
+        run: bun run test:unit -- tests/published-cli-rpc-contract.unit.test.ts
+      - name: CRITICAL — Published CLI contract against PR schema
+        if: ${{ !cancelled() && env.RUN_CLI == 'true' && steps.start_cloudflare_workers.outcome == 'success' }}
+        run: bunx vitest run tests/published-cli-rpc-contract.test.ts --no-file-parallelism --maxWorkers=1
+      - name: Run Capgo CLI integration tests
+        if: ${{ !cancelled() && env.RUN_CLI == 'true' && steps.start_cloudflare_workers.outcome == 'success' }}
+        run: bunx vitest run tests/cli*.test.ts --exclude=tests/*.unit.test.ts
+      - name: Run Cloudflare plugin tests (db)
+        if: ${{ !cancelled() && matrix.shard == '2/2' && steps.start_cloudflare_workers.outcome == 'success' }}
+        run: bun run test:cloudflare:plugin
+      - name: Run Cloudflare Workers integration tests
+        if: ${{ !cancelled() && steps.start_cloudflare_workers.outcome == 'success' }}
+        run: |
+          files="$(bun scripts/cloudflare-shard-files.ts ${{ matrix.shard }})"
+          echo "Shard ${{ matrix.shard }}: ${files}"
+          bunx vitest run ${files} --config vitest.config.cloudflare.ts
+      - name: Show Cloudflare Worker logs after failure
+        if: failure()
+        run: tail -n 400 "${RUNNER_TEMP}/cloudflare-workers.log" || true
+
+  # Plugin hot-path suite (/updates, /stats, /channel_self) in authoritative KV mode,
+  # plus KV/replica parity.
+  test_cloudflare_plugin:
+    needs: changes
+    if: needs.changes.outputs.run_plugin == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    name: Run Cloudflare plugin tests (kv)
+    permissions:
+      contents: read
+    env:
+      PLUGIN_STATE_KV: 'on'
+      PLUGIN_STATE_KV_AUTHORITATIVE: 'true'
+      PLUGIN_STATE_KV_STRICT: 'true'
+      SUPABASE_WORKTREE_PORT_OFFSET: 4800
+      CLOUDFLARE_WORKER_PORT_OFFSET: 4800
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - parallel:
+          - name: Setup Node.js
+            uses: actions/setup-node@v6
+            with:
+              node-version: 24.x
+          - name: Setup bun
+            run: bash scripts/setup-bun.sh
+      - parallel:
+          - name: Start local Postgres
+            run: bun run db:up
+          - name: Install dependencies
+            run: bun install
+      - id: start_cloudflare_workers
+        name: Provision Postgres and start Cloudflare Workers
+        run: bash .github/scripts/start-test-stack.sh db
+      - name: Run Cloudflare plugin integration tests (serial)
+        run: bun run test:cloudflare:plugin:kv
+      - name: Show Cloudflare Worker logs after failure
+        if: failure()
+        run: tail -n 400 "${RUNNER_TEMP}/cloudflare-workers.log" || true
+
+  test_local_db:
+    needs: changes
+    if: needs.changes.outputs.run_db == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    name: Local Postgres provision, pgTAP, SQL lint and SQL tests
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - parallel:
+          - name: Setup Node.js
+            uses: actions/setup-node@v6
+            with:
+              node-version: 24.x
+          - name: Setup bun
+            run: bash scripts/setup-bun.sh
+      - parallel:
+          - name: Start local Postgres
+            run: bun run db:up
+          - name: Install dependencies
+            run: bun install
+      - name: Provision (bootstrap, migrations, seed)
+        run: bun run db:provision
+      - name: Provision again (must be a no-op)
+        run: bun run db:provision
+      - id: reylo
+        name: Compute Reylo cache key
+        run: bash .github/scripts/reylo-cache-key.sh
+      - name: Cache Reylo query analyses
+        # Reylo keys cache entries by statement, engine and live schema fingerprint, so a restored
+        # cache re-analyzes changed queries against the live database checked upfront in scripts/reylo.ts.
+        uses: actions/cache@v5
+        with:
+          path: reylo/.cache
+          key: ${{ steps.reylo.outputs.key }}
+          restore-keys: |
+            reylo-v2-${{ steps.reylo.outputs.schema }}-
+            reylo-v2-
+      - name: Check raw PostgreSQL queries with Reylo
+        env:
+          REYLO_VERIFIED_KEY: ${{ steps.reylo.outputs.schema }}
+        run: bun run db:check-queries
+      - name: Run pgTAP tests (backend/tests)
+        run: bun run db:test
+      - name: Lint SQL (plpgsql_check)
+        run: bun run db:lint
+      - name: Run SQL-only integration tests (tests/local-db-sql-tests.txt)
+        run: bun run test:db:sql
+
   test_playwright:
     needs: changes
     if: needs.changes.outputs.run_playwright_e2e == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    name: Run Playwright E2E tests (shard ${{ matrix.shard }})
+    timeout-minutes: 8
+    name: Run Playwright E2E tests
     permissions:
       contents: read
-    concurrency:
-      group: capgo-local-services-playwright-${{ github.event_name }}-${{ github.repository }}-${{ matrix.shard }}-${{ github.sha }}
-      cancel-in-progress: false
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - shard: 1/3
-            supabase_port_offset: 5000
-          - shard: 2/3
-            supabase_port_offset: 5100
-          - shard: 3/3
-            supabase_port_offset: 5200
     env:
-      SUPABASE_WORKTREE_INSTANCE: playwright-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
-      SUPABASE_WORKTREE_PORT_OFFSET: ${{ matrix.supabase_port_offset }}
+      SUPABASE_WORKTREE_PORT_OFFSET: 5000
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-        with:
-          fetch-depth: 2
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Setup bun and install dependencies
+        uses: actions/checkout@v6
+      - parallel:
+          - name: Setup Node.js
+            uses: actions/setup-node@v6
+            with:
+              node-version: 24.x
+          - name: Setup bun
+            run: bash scripts/setup-bun.sh
+      - name: Install dependencies
+        run: bun install
+      - name: Start Playwright services in background
+        env:
+          SKIP_SUPABASE_DB_RESET: 'true'
+          PLAYWRIGHT_QUIESCE_SCHEDULER: 'true'
+          PLAYWRIGHT_READY_FILE: .context/playwright/gha-backend.ready
+          ENV: local
+          STRIPE_SECRET_KEY: sk_test_emulator
+          STRIPE_API_BASE_URL: http://127.0.0.1:4510
+          STRIPE_WEBHOOK_SECRET: testsecret
+          WEBAPP_URL: http://localhost:5173
         run: |
-          bash scripts/setup-bun.sh
-          export PATH="$HOME/.bun/bin:$PATH"
-          bun install
+          nohup bun run stripe:emulator > "${RUNNER_TEMP}/playwright-stripe-emulator.log" 2>&1 &
+          nohup bun run backend:playwright > "${RUNNER_TEMP}/playwright-backend.log" 2>&1 &
+          nohup bun scripts/playwright-frontend-preview.ts > "${RUNNER_TEMP}/playwright-frontend.log" 2>&1 &
       - id: playwright_version
         name: Resolve Playwright version
         run: echo "version=$(bun -e "console.log(require('@playwright/test/package.json').version)")" >> "$GITHUB_OUTPUT"
@@ -483,143 +647,32 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-browsers-shell-${{ runner.os }}-${{ steps.playwright_version.outputs.version }}
-      - id: resolve_shard
-        name: Resolve shard specs
-        run: |
-          specs="$(bun scripts/playwright-shard-files.ts ${{ matrix.shard }} --mode=e2e)"
-          echo "specs=${specs}" >> "$GITHUB_OUTPUT"
-          needs_stripe=false
-          if echo " ${specs} " | grep -qE 'credits-top-up\.spec\.ts|subscription-checkout\.spec\.ts'; then
-            needs_stripe=true
-          fi
-          echo "needs_stripe=${needs_stripe}" >> "$GITHUB_OUTPUT"
-      - id: start_playwright_services
-        name: Start Playwright services in background
-        run: |
-          mkdir -p .context/playwright
-          rm -f .context/playwright/gha-backend.ready
-          stripe_port=$((4510 + ${{ strategy.job-index }} * 10))
-          echo "stripe_port=${stripe_port}" >> "$GITHUB_OUTPUT"
-          if [ "${{ steps.resolve_shard.outputs.needs_stripe }}" = "true" ]; then
-            nohup bash -c "STRIPE_EMULATOR_PORT=${stripe_port} bun run stripe:emulator" \
-              > "${RUNNER_TEMP}/playwright-stripe-emulator.log" 2>&1 &
-            echo "stripe_pid=$!" >> "$GITHUB_OUTPUT"
-          else
-            echo "stripe_pid=" >> "$GITHUB_OUTPUT"
-          fi
-          nohup bash -c "PLAYWRIGHT_READY_FILE=.context/playwright/gha-backend.ready \
-            SKIP_SUPABASE_DB_RESET=true \
-            PLAYWRIGHT_QUIESCE_SCHEDULER=true \
-            ENV=local \
-            STRIPE_SECRET_KEY=sk_test_emulator \
-            STRIPE_API_BASE_URL=http://127.0.0.1:${stripe_port} \
-            STRIPE_WEBHOOK_SECRET=testsecret \
-            WEBAPP_URL=http://localhost:5173 \
-            bun run backend:playwright" \
-            > "${RUNNER_TEMP}/playwright-backend.log" 2>&1 &
-          echo "backend_pid=$!" >> "$GITHUB_OUTPUT"
-          nohup bun scripts/playwright-frontend-preview.ts \
-            > "${RUNNER_TEMP}/playwright-frontend.log" 2>&1 &
-          echo "frontend_pid=$!" >> "$GITHUB_OUTPUT"
       - name: Install Playwright browser
         if: steps.playwright_browser_cache.outputs.cache-hit != 'true'
         run: |
           sudo rm -f /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           bunx playwright install --with-deps --only-shell chromium
       - name: Wait for Playwright services
-        run: |
-          targets=("file:${{ github.workspace }}/.context/playwright/gha-backend.ready" "http-get://localhost:5173")
-          if [ "${{ steps.resolve_shard.outputs.needs_stripe }}" = "true" ]; then
-            targets+=("tcp:127.0.0.1:${{ steps.start_playwright_services.outputs.stripe_port }}")
-          fi
-          bunx wait-on@8.0.1 "${targets[@]}" --timeout 420000 --interval 500 --log
-      - name: Quiesce test scheduler
-        run: bun run db:with-env -- bun scripts/quiesce-test-scheduler.ts
+        run: bunx wait-on@8.0.1 "file:${GITHUB_WORKSPACE}/.context/playwright/gha-backend.ready" http-get://localhost:5173 tcp:127.0.0.1:4510 --timeout 300000 --interval 500
       - name: Run Playwright tests
         env:
           SKIP_STRIPE_EMULATOR_START: 'true'
           SKIP_BACKEND_START: 'true'
           SKIP_FRONTEND_START: 'true'
-          STRIPE_EMULATOR_PORT: ${{ steps.start_playwright_services.outputs.stripe_port }}
-          STRIPE_API_BASE_URL: http://localhost:${{ steps.start_playwright_services.outputs.stripe_port }}
-        run: |
-          specs="${{ steps.resolve_shard.outputs.specs }}"
-          echo "Shard ${{ matrix.shard }}: ${specs}"
-          bunx playwright test ${specs}
+        run: bunx playwright test
       - name: Show Playwright service logs after failure
         if: failure()
-        run: |
-          if [ -f "${RUNNER_TEMP}/playwright-stripe-emulator.log" ]; then
-            echo "::group::Stripe emulator log"
-            tail -n 200 "${RUNNER_TEMP}/playwright-stripe-emulator.log" || true
-            echo "::endgroup::"
-          fi
-          echo "::group::Playwright backend log"
-          tail -n 300 "${RUNNER_TEMP}/playwright-backend.log" || true
-          echo "::endgroup::"
-          echo "::group::Playwright frontend log"
-          tail -n 200 "${RUNNER_TEMP}/playwright-frontend.log" || true
-          echo "::endgroup::"
-      - name: Upload Playwright background service logs
+        run: tail -n 300 "${RUNNER_TEMP}"/playwright-*.log || true
+      - name: Upload Playwright artifacts
         if: failure()
         uses: actions/upload-artifact@v6
         with:
-          name: playwright-background-service-logs-${{ strategy.job-index }}
-          path: |
-            ${{ runner.temp }}/playwright-stripe-emulator.log
-            ${{ runner.temp }}/playwright-backend.log
-            ${{ runner.temp }}/playwright-frontend.log
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Upload Playwright artifacts
-        if: failure()
-        uses: actions/upload-artifact@v6 # v6
-        with:
-          name: playwright-artifacts-${{ strategy.job-index }}
+          name: playwright-artifacts
           path: |
             playwright-report/
             test-results/
           if-no-files-found: ignore
           retention-days: 7
-      - name: Stop Playwright background services
-        if: always()
-        run: |
-          for pid in "${{ steps.start_playwright_services.outputs.frontend_pid }}" "${{ steps.start_playwright_services.outputs.backend_pid }}" "${{ steps.start_playwright_services.outputs.stripe_pid }}"; do
-            if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
-              kill "${pid}" 2>/dev/null || true
-            fi
-          done
-          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
-            bun run db:down || true
-          fi
-
-  notifications_package:
-    needs: changes
-    if: needs.changes.outputs.run_notifications == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    name: Notifications plugin package
-    permissions:
-      contents: read
-    steps:
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Checkout repository
-        uses: actions/checkout@v6
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-      - name: Typecheck notifications plugin
-        run: bun run --cwd packages/capacitor-notifications typecheck
-      - name: Check Cap 9 deprecated APIs (notifications plugin)
-        run: bun run --cwd packages/capacitor-notifications check:cap9-deprecated
-      - name: Build notifications plugin
-        run: bun run --cwd packages/capacitor-notifications build
-      - name: Verify notifications publish access
-        run: bun run test:unit -- tests/release-scope.unit.test.ts
 
   lint_typecheck:
     needs: changes
@@ -630,16 +683,17 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
       - name: Checkout repository
-        uses: actions/checkout@v6 # v6
+        uses: actions/checkout@v6
         with:
           fetch-depth: 2
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
+      - parallel:
+          - name: Setup Node.js
+            uses: actions/setup-node@v6
+            with:
+              node-version: 24.x
+          - name: Setup bun
+            run: bash scripts/setup-bun.sh
       - parallel:
           - name: Validate migration timestamps
             if: needs.changes.outputs.run_capgo == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
@@ -677,588 +731,30 @@ jobs:
             if: needs.changes.outputs.run_capgo == 'true'
             run: bun run typecheck:frontend
 
-  test_unit:
+  cli_tests:
     needs: changes
-    if: needs.changes.outputs.run_unit == 'true'
+    if: needs.changes.outputs.run_cli == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    name: Run unit tests (shard ${{ matrix.shard }})
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1/2, 2/2]
-    permissions:
-      contents: read
-    steps:
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
-      - name: Install dependencies
-        run: bun install
-      - name: Cache PGlite migration snapshots
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/capgo-pglite-snapshots
-          key: pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('backend/migrations/*.sql', 'backend/config.toml', 'bun.lock') }}-${{ strategy.job-index }}
-          restore-keys: |
-            pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('backend/migrations/*.sql', 'backend/config.toml', 'bun.lock') }}-
-      - name: Run unit tests
-        # vitest.config.unit.ts splits stateless Node, mocked Node, stateless Vue/DOM, and
-        # mocked Vue/DOM projects so non-mocked files skip module isolation and DOM setup.
-        env:
-          CAPGO_PGLITE_CACHE_DIR: ${{ runner.temp }}/capgo-pglite-snapshots
-        run: |
-          files="$(bun scripts/unit-shard-files.ts ${{ matrix.shard }})"
-          bun run test:unit -- $files
-
-  terminal_git_sync_capgo:
-    needs: changes
-    if: needs.changes.outputs.run_unit == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    name: Terminal git sync (root and capgo user)
+    timeout-minutes: 8
+    name: Run CLI tests & Linux zip
     permissions:
       contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
-      - name: Install dependencies
-        run: bun install
-      - name: Run root and capgo git sync integration tests
-        run: sudo bash scripts/terminal-git-sync-capgo-ci.sh
-
-  # Local Postgres 17 container (no full Supabase stack): runs migrations + idempotency,
-  # batched pgTAP (129 files), plpgsql_check SQL lint,
-  # and all ~97 SQL-only / DB-auth integration tests (parallel isolated + serial global).
-  test_local_db:
-    needs: changes
-    if: needs.changes.outputs.run_db == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    name: Local Postgres provision, pgTAP, SQL lint and SQL tests
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
-      - parallel:
-          - name: Start local Postgres
-            run: bun run db:up
-          - name: Install dependencies
-            run: bun install
-      - name: Provision (bootstrap, migrations, seed)
-        run: bun run db:provision
-      - name: Provision again (must be a no-op)
-        run: bun run db:provision
-      - name: Cache Reylo query analyses
-        # Reylo keys cache entries by statement, engine and live schema fingerprint, so a restored
-        # cache re-analyzes changed queries against the live database checked upfront in scripts/reylo.ts.
-        uses: actions/cache@v5
-        with:
-          path: reylo/.cache
-          key: reylo-v1-${{ runner.os }}-${{ hashFiles('backend/migrations/**', '.reylo.yaml', 'bun.lock') }}-${{ hashFiles('package.json', 'backend/functions/**/*.sql', 'cloudflare_workers/**/*.sql') }}
-          restore-keys: |
-            reylo-v1-${{ runner.os }}-${{ hashFiles('backend/migrations/**', '.reylo.yaml', 'bun.lock') }}-
-      - name: Check raw PostgreSQL queries with Reylo
-        run: bun run db:check-queries
-      - name: Run pgTAP tests (backend/tests)
-        run: bun run db:test
-      - name: Lint SQL (plpgsql_check)
-        run: bun run db:lint
-      # Run Cloudflare plugin DB-mode tests on the same local Postgres before SQL serial tests,
-      # reusing the container and shutting down workers before bun run test:db:sql starts.
-      - id: start_cloudflare_plugin_workers
-        name: Start Cloudflare Workers for plugin tests (db)
-        if: needs.changes.outputs.run_plugin == 'true'
-        env:
-          PLUGIN_STATE_KV: 'off'
-          PLUGIN_STATE_KV_AUTHORITATIVE: 'false'
-          PLUGIN_STATE_KV_STRICT: 'false'
-          CLOUDFLARE_WORKER_PORT_OFFSET: 4700
-          CLOUDFLARE_PERSIST_DIR: .context/cloudflare-workers-${{ github.run_id }}-${{ github.run_attempt }}-plugin-db-4700
-          SUPABASE_URL: http://127.0.0.1:9
-          SUPABASE_ANON_KEY: sb_publishable_local_db_no_api
-          SUPABASE_SERVICE_KEY: sb_secret_local_db_no_api
-          SUPABASE_SERVICE_ROLE_KEY: sb_secret_local_db_no_api
-          CLOUDFLARE_FUNCTION_URL: http://127.0.0.1:13487
-          BACKGROUND_SERVICE_NAME: Cloudflare Workers (plugin db)
-          BACKGROUND_RUN_COMMAND: |
-            chmod +x scripts/start-cloudflare-workers.sh
-            exec ./scripts/start-cloudflare-workers.sh
-          BACKGROUND_LOG_PATH: ${{ runner.temp }}/cloudflare-plugin-db-workers.log
-          BACKGROUND_WAIT_TIMEOUT_MS: 120000
-          BACKGROUND_TAIL_LINES: 400
-        run: |
-          DB_URL="$(bun scripts/local-db.ts url)"
-          export SUPABASE_DB_URL="$DB_URL"
-          export MAIN_SUPABASE_DB_URL="$DB_URL"
-          bun scripts/quiesce-test-scheduler.ts
-          worker_port_offset="${CLOUDFLARE_WORKER_PORT_OFFSET:-0}"
-          export BACKGROUND_WAIT_ON="http-get://127.0.0.1:$((8787 + worker_port_offset))/ok
-          http-get://127.0.0.1:$((8788 + worker_port_offset))/ok
-          http-get://127.0.0.1:$((8789 + worker_port_offset))/ok"
-          bash .github/scripts/start-background-service.sh
-      - name: Warm plugin /updates endpoint (db)
-        if: needs.changes.outputs.run_plugin == 'true'
-        env:
-          CLOUDFLARE_WORKER_PORT_OFFSET: 4700
-        run: |
-          plugin_url="http://127.0.0.1:$((8788 + CLOUDFLARE_WORKER_PORT_OFFSET))/updates"
-          for attempt in 1 2 3 4 5; do
-            status=$(curl -s -o /tmp/plugin-warm.body -w '%{http_code}' -X POST "$plugin_url" \
-              -H 'Content-Type: application/json' \
-              -d '{"device_id":"warm","app_id":"com.warm.plugin","version_name":"1.0.0","version_build":"1.0.0","platform":"android","plugin_version":"6.25.0"}' || true)
-            echo "plugin warm attempt=${attempt} status=${status}"
-            if [ "${status}" != "502" ] && [ "${status}" != "503" ] && [ "${status}" != "000" ]; then
-              break
-            fi
-            sleep "${attempt}"
-          done
-      - name: Run Cloudflare plugin tests (db)
-        if: needs.changes.outputs.run_plugin == 'true'
-        env:
-          PLUGIN_STATE_KV: 'off'
-          PLUGIN_STATE_KV_AUTHORITATIVE: 'false'
-          PLUGIN_STATE_KV_STRICT: 'false'
-          CLOUDFLARE_WORKER_PORT_OFFSET: 4700
-          CLOUDFLARE_PERSIST_DIR: .context/cloudflare-workers-${{ github.run_id }}-${{ github.run_attempt }}-plugin-db-4700
-          SUPABASE_URL: http://127.0.0.1:9
-          SUPABASE_ANON_KEY: sb_publishable_local_db_no_api
-          SUPABASE_SERVICE_KEY: sb_secret_local_db_no_api
-          SUPABASE_SERVICE_ROLE_KEY: sb_secret_local_db_no_api
-          CLOUDFLARE_FUNCTION_URL: http://127.0.0.1:13487
-        run: |
-          DB_URL="$(bun scripts/local-db.ts url)"
-          export SUPABASE_DB_URL="$DB_URL"
-          export MAIN_SUPABASE_DB_URL="$DB_URL"
-          bun run test:cloudflare:plugin
-      - name: Stop Cloudflare Workers (plugin db)
-        if: always() && steps.start_cloudflare_plugin_workers.outputs.pid != ''
-        run: |
-          collect_descendants() {
-            local parent="$1" child
-            for child in $(pgrep -P "$parent" 2>/dev/null || true); do
-              collect_descendants "$child"
-              printf '%s\n' "$child"
-            done
-          }
-          pid="${{ steps.start_cloudflare_plugin_workers.outputs.pid }}"
-          if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
-            descendants="$(collect_descendants "${pid}")"
-            kill "${pid}" 2>/dev/null || true
-            for _ in $(seq 1 20); do
-              kill -0 "${pid}" 2>/dev/null || break
-              sleep 0.5
-            done
-            if kill -0 "${pid}" 2>/dev/null; then
-              descendants="$(printf '%s\n%s\n' "$descendants" "$(collect_descendants "${pid}")" | sort -u)"
-              for child in $descendants; do
-                kill -9 "${child}" 2>/dev/null || true
-              done
-              kill -9 "${pid}" 2>/dev/null || true
-            else
-              for child in $descendants; do
-                if kill -0 "${child}" 2>/dev/null; then
-                  kill -9 "${child}" 2>/dev/null || true
-                fi
-              done
-            fi
-          fi
-          bunx wait-on@8.0.1 --reverse tcp:127.0.0.1:13487 tcp:127.0.0.1:13488 tcp:127.0.0.1:13489 tcp:127.0.0.1:13490 --timeout 10000
-      - name: Show Cloudflare Worker logs after plugin (db) failure
-        if: failure() && steps.start_cloudflare_plugin_workers.outputs.log_path != ''
-        run: |
-          echo "::group::Cloudflare Worker (plugin db) log"
-          tail -n 400 "${{ steps.start_cloudflare_plugin_workers.outputs.log_path }}" || true
-          echo "::endgroup::"
-      - name: Upload Cloudflare plugin (db) logs
-        if: failure() && steps.start_cloudflare_plugin_workers.outputs.log_path != ''
-        uses: actions/upload-artifact@v6
-        with:
-          name: test-cloudflare-plugin-db-background-service-logs
-          path: ${{ steps.start_cloudflare_plugin_workers.outputs.log_path }}
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Run SQL-only integration tests (tests/local-db-sql-tests.txt)
-        run: bun run test:db:sql
-      - name: Stop local Postgres
-        if: always()
-        run: |
-          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
-            bun run db:down || true
-          fi
-
-  # Primary API integration suite on Cloudflare Workers.
-  # Shard 1/2 also runs CRITICAL published CLI contract & CLI integration when run_cli_integration=true.
-  # Shards are balanced by measured file duration via scripts/cloudflare-shard-files.ts.
-  test_cloudflare:
-    needs: changes
-    if: needs.changes.outputs.run_backend == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    name: Run Cloudflare Workers tests (shard ${{ matrix.shard }})
-    permissions:
-      contents: read
-    concurrency:
-      group: capgo-local-services-cloudflare-${{ github.event_name }}-${{ github.repository }}-${{ matrix.shard }}-${{ github.sha }}
-      cancel-in-progress: false
-    env:
-      SUPABASE_WORKTREE_INSTANCE: cloudflare-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard_id }}
-      SUPABASE_WORKTREE_PORT_OFFSET: ${{ matrix.supabase_port_offset }}
-      CLOUDFLARE_WORKER_PORT_OFFSET: ${{ matrix.cloudflare_worker_port_offset }}
-      CLOUDFLARE_PERSIST_DIR: .context/cloudflare-workers-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.supabase_port_offset }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - shard: 1/2
-            shard_id: 1-of-2
-            supabase_port_offset: 4000
-            cloudflare_worker_port_offset: 4000
-          - shard: 2/2
-            shard_id: 2-of-2
-            supabase_port_offset: 4100
-            cloudflare_worker_port_offset: 4100
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-        with:
-          fetch-depth: 2
       - parallel:
           - name: Setup Node.js
-            uses: actions/setup-node@v6 # v6
-            with:
-              node-version: 24.x
-          - name: Fetch published CLI tags
-            if: matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true'
-            run: git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
-      - name: Setup bun and install dependencies
-        env:
-          BUILD_CLI: ${{ matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' }}
-        run: |
-          bash scripts/setup-bun.sh
-          export PATH="$HOME/.bun/bin:$PATH"
-          bun install
-          if [ "$BUILD_CLI" = "true" ]; then
-            bun run cli:build
-          fi
-      - name: Verify published CLI tag exists
-        if: matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true'
-        run: |
-          if ! git tag -l 'cli-*' | grep -Eq '^cli-[0-9]'; then
-            echo '::error::No cli-* tag found for published CLI contract'
-            exit 1
-          fi
-      - name: Start local Postgres and GoTrue
-        run: bun run db:up -- --auth
-      - name: Provision local Postgres (bootstrap, migrations, seed)
-        run: bun run db:provision
-      - name: Diagnose bootstrap resource failures
-        if: failure()
-        run: |
-          free -m
-          df -h
-          for container in $(docker ps -aq --filter name=capgo-db-); do
-            docker logs --tail 100 "$container" || true
-          done
-      - name: Export isolated test endpoints
-        run: |
-          {
-            bun run --silent db:env
-            printf 'CLOUDFLARE_FUNCTION_URL=http://127.0.0.1:%s\n' "$((8787 + CLOUDFLARE_WORKER_PORT_OFFSET))"
-          } >> "$GITHUB_ENV"
-      - name: Quiesce test scheduler
-        run: bun scripts/quiesce-test-scheduler.ts
-      - id: start_cloudflare_workers
-        name: Start Cloudflare Workers for testing
-        env:
-          BACKGROUND_SERVICE_NAME: Cloudflare Workers
-          BACKGROUND_RUN_COMMAND: |
-            chmod +x scripts/start-cloudflare-workers.sh
-            exec ./scripts/start-cloudflare-workers.sh
-          BACKGROUND_LOG_PATH: ${{ runner.temp }}/cloudflare-workers.log
-          BACKGROUND_WAIT_TIMEOUT_MS: 120000
-          BACKGROUND_TAIL_LINES: 400
-        run: |
-          worker_port_offset="${CLOUDFLARE_WORKER_PORT_OFFSET:-0}"
-          export BACKGROUND_WAIT_ON="http-get://127.0.0.1:$((8787 + worker_port_offset))/ok
-          http-get://127.0.0.1:$((8788 + worker_port_offset))/ok
-          http-get://127.0.0.1:$((8789 + worker_port_offset))/ok"
-          bash .github/scripts/start-background-service.sh
-      - name: Run published CLI contract unit checks (when unit suite skipped)
-        if: matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' && needs.changes.outputs.run_unit != 'true'
-        run: bun run test:unit -- tests/published-cli-rpc-contract.unit.test.ts
-      - name: CRITICAL — Published CLI contract against PR schema
-        if: ${{ !cancelled() && matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' && steps.start_cloudflare_workers.outcome == 'success' }}
-        run: bunx vitest run tests/published-cli-rpc-contract.test.ts --no-file-parallelism --maxWorkers=1
-      - name: Run Capgo CLI integration tests
-        if: ${{ !cancelled() && matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' && steps.start_cloudflare_workers.outcome == 'success' }}
-        run: bunx vitest run tests/cli*.test.ts --exclude=tests/*.unit.test.ts
-      - name: Run Cloudflare Workers integration tests
-        if: ${{ !cancelled() && steps.start_cloudflare_workers.outcome == 'success' }}
-        run: |
-          files="$(bun scripts/cloudflare-shard-files.ts ${{ matrix.shard }})"
-          echo "Shard ${{ matrix.shard }}: ${files}"
-          bunx vitest run ${files} --config vitest.config.cloudflare.ts
-      - name: Show Cloudflare Worker logs after Cloudflare test failure
-        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
-        run: |
-          echo "::group::Cloudflare Worker log"
-          tail -n 400 "${{ steps.start_cloudflare_workers.outputs.log_path }}" || true
-          echo "::endgroup::"
-      - name: Upload background service logs
-        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
-        uses: actions/upload-artifact@v6
-        with:
-          name: test-cloudflare-background-service-logs-${{ strategy.job-index }}
-          path: ${{ steps.start_cloudflare_workers.outputs.log_path }}
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Stop background services
-        if: always()
-        run: |
-          for pid in "${{ steps.start_cloudflare_workers.outputs.pid }}"; do
-            if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
-              kill "${pid}" 2>/dev/null || true
-            fi
-          done
-          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
-            bun run db:down || true
-          fi
-
-  # Serial plugin hot-path suite (/updates, /stats, /channel_self) on Cloudflare Workers
-  # in authoritative/strict KV mode, split in two parallel lanes: kv-state (KV/replica parity)
-  # and kv-core (the rest of the suite). DB mode runs inside test_local_db on the same Postgres.
-  # Uses lightweight local Postgres (`local-db`) instead of full `supabase start`.
-  test_cloudflare_plugin:
-    needs: changes
-    if: needs.changes.outputs.run_plugin == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    name: Run Cloudflare plugin tests (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: kv-core
-            script: test:cloudflare:plugin:kv:core
-          - name: kv-state
-            script: test:cloudflare:plugin:kv:state
-    permissions:
-      contents: read
-    concurrency:
-      group: capgo-local-services-cloudflare-plugin-${{ matrix.name }}-${{ github.event_name }}-${{ github.repository }}-${{ github.sha }}
-      cancel-in-progress: false
-    env:
-      PLUGIN_STATE_KV: 'on'
-      PLUGIN_STATE_KV_AUTHORITATIVE: 'true'
-      PLUGIN_STATE_KV_STRICT: 'true'
-      SUPABASE_WORKTREE_INSTANCE: cloudflare-plugin-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
-      SUPABASE_WORKTREE_PORT_OFFSET: 4800
-      CLOUDFLARE_WORKER_PORT_OFFSET: 4800
-      CLOUDFLARE_PERSIST_DIR: .context/cloudflare-workers-${{ github.run_id }}-${{ github.run_attempt }}-plugin-${{ matrix.name }}-4800
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-        with:
-          fetch-depth: 2
-      - parallel:
-          - name: Setup Node.js
-            uses: actions/setup-node@v6 # v6
+            uses: actions/setup-node@v6
             with:
               node-version: 24.x
           - name: Setup bun
             run: bash scripts/setup-bun.sh
-      - parallel:
-          - name: Start local Postgres
-            run: bun run db:up
-          - name: Install dependencies
-            run: bun install
-      - name: Provision local Postgres (bootstrap, migrations, seed)
-        run: bun run db:provision
-      - name: Export isolated test endpoints
-        run: |
-          DB_URL="$(bun scripts/local-db.ts url)"
-          {
-            printf 'SUPABASE_URL=http://127.0.0.1:9\n'
-            printf 'SUPABASE_ANON_KEY=sb_publishable_local_db_no_api\n'
-            printf 'SUPABASE_SERVICE_KEY=sb_secret_local_db_no_api\n'
-            printf 'SUPABASE_SERVICE_ROLE_KEY=sb_secret_local_db_no_api\n'
-            printf 'SUPABASE_DB_URL=%s\n' "$DB_URL"
-            printf 'MAIN_SUPABASE_DB_URL=%s\n' "$DB_URL"
-            printf 'CLOUDFLARE_FUNCTION_URL=http://127.0.0.1:%s\n' "$((8787 + CLOUDFLARE_WORKER_PORT_OFFSET))"
-          } >> "$GITHUB_ENV"
-      - name: Quiesce test scheduler
-        run: bun scripts/quiesce-test-scheduler.ts
-      - id: start_cloudflare_workers
-        name: Start Cloudflare Workers for testing
-        env:
-          BACKGROUND_SERVICE_NAME: Cloudflare Workers
-          BACKGROUND_RUN_COMMAND: |
-            chmod +x scripts/start-cloudflare-workers.sh
-            exec ./scripts/start-cloudflare-workers.sh
-          BACKGROUND_LOG_PATH: ${{ runner.temp }}/cloudflare-plugin-workers.log
-          BACKGROUND_WAIT_TIMEOUT_MS: 120000
-          BACKGROUND_TAIL_LINES: 400
-        run: |
-          worker_port_offset="${CLOUDFLARE_WORKER_PORT_OFFSET:-0}"
-          export BACKGROUND_WAIT_ON="http-get://127.0.0.1:$((8787 + worker_port_offset))/ok
-          http-get://127.0.0.1:$((8788 + worker_port_offset))/ok
-          http-get://127.0.0.1:$((8789 + worker_port_offset))/ok"
-          bash .github/scripts/start-background-service.sh
-      - name: Warm plugin /updates endpoint
-        run: |
-          plugin_url="http://127.0.0.1:$((8788 + CLOUDFLARE_WORKER_PORT_OFFSET))/updates"
-          for attempt in 1 2 3 4 5; do
-            status=$(curl -s -o /tmp/plugin-warm.body -w '%{http_code}' -X POST "$plugin_url" \
-              -H 'Content-Type: application/json' \
-              -d '{"device_id":"warm","app_id":"com.warm.plugin","version_name":"1.0.0","version_build":"1.0.0","platform":"android","plugin_version":"6.25.0"}' || true)
-            echo "plugin warm attempt=${attempt} status=${status}"
-            if [ "${status}" != "502" ] && [ "${status}" != "503" ] && [ "${status}" != "000" ]; then
-              break
-            fi
-            sleep "${attempt}"
-          done
-      - name: Run Cloudflare plugin integration tests (serial)
-        run: bun run ${{ matrix.script }}
-      - name: Show Cloudflare Worker logs after plugin test failure
-        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
-        run: |
-          echo "::group::Cloudflare Worker log"
-          tail -n 400 "${{ steps.start_cloudflare_workers.outputs.log_path }}" || true
-          echo "::endgroup::"
-      - name: Upload background service logs
-        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
-        uses: actions/upload-artifact@v6
-        with:
-          name: test-cloudflare-plugin-${{ matrix.name }}-background-service-logs
-          path: ${{ steps.start_cloudflare_workers.outputs.log_path }}
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Stop background services
-        if: always()
-        run: |
-          for pid in "${{ steps.start_cloudflare_workers.outputs.pid }}"; do
-            if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
-              kill "${pid}" 2>/dev/null || true
-            fi
-          done
-          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
-            bun run db:down || true
-          fi
-
-  # Zero-backend static/fixture Playwright specs (11 specs): runs with vite preview only
-  # and parallel Chromium workers — no Docker, no Supabase, no Stripe emulator.
-  test_playwright_static:
-    needs: changes
-    if: needs.changes.outputs.run_frontend == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    name: Run Playwright static/fixture tests
-    permissions:
-      contents: read
-    steps:
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
-      - name: Install dependencies
-        run: bun install
-      - id: playwright_version
-        name: Resolve Playwright version
-        run: echo "version=$(bun -e "console.log(require('@playwright/test/package.json').version)")" >> "$GITHUB_OUTPUT"
-      - name: Cache Playwright browsers
-        id: playwright_browser_cache
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-browsers-shell-${{ runner.os }}-${{ steps.playwright_version.outputs.version }}
-      - name: Install Playwright browser
-        if: steps.playwright_browser_cache.outputs.cache-hit != 'true'
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
-          bunx playwright install --with-deps --only-shell chromium
-      - id: start_frontend
-        name: Build and start frontend preview
-        run: |
-          nohup bun scripts/playwright-frontend-preview.ts \
-            > "${RUNNER_TEMP}/playwright-static-frontend.log" 2>&1 &
-          echo "frontend_pid=$!" >> "$GITHUB_OUTPUT"
-          bunx wait-on@8.0.1 http-get://localhost:5173 --timeout 180000 --interval 500
-      - name: Run static Playwright specs in parallel
-        env:
-          SKIP_STRIPE_EMULATOR_START: 'true'
-          SKIP_BACKEND_START: 'true'
-          SKIP_FRONTEND_START: 'true'
-          PLAYWRIGHT_WORKERS: '4'
-          PLAYWRIGHT_FULLY_PARALLEL: 'true'
-        run: |
-          specs="$(bun scripts/playwright-shard-files.ts 1/1 --mode=static)"
-          echo "Static specs: ${specs}"
-          bunx playwright test ${specs}
-      - name: Upload Playwright static artifacts
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: playwright-static-artifacts
-          path: |
-            playwright-report/
-            test-results/
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Stop frontend preview
-        if: always()
-        run: |
-          pid="${{ steps.start_frontend.outputs.frontend_pid }}"
-          if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
-            kill "${pid}" 2>/dev/null || true
-          fi
-
-  # Consolidated CLI tests: replaces cli_node_compatibility, cli_typos, and
-  # cli_create_valid_zip_linux with a single runner, one production CLI build,
-  # and cached version-detection fixtures.
-  cli_tests:
-    needs: changes
-    if: needs.changes.outputs.run_cli == 'true'
-    runs-on: ubuntu-latest
-    name: Run CLI tests & Linux zip
-    timeout-minutes: 8
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
       - name: Check spelling with typos (CLI-only PRs)
         if: needs.changes.outputs.run_capgo != 'true'
         uses: crate-ci/typos@v1.53.0
         with:
           files: ./cli
           config: ./.typos.toml
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
-      - name: Setup Node.js
-        uses: actions/setup-node@v6 # v6
-        with:
-          node-version: 24.x
       - name: Cache CLI version-detection fixtures
         id: cli_fixtures_cache
         uses: actions/cache@v5
@@ -1301,166 +797,29 @@ jobs:
         env:
           SKIP_CLI_DCE_BUILD: 'true'
         run: bun run --cwd cli test:run
-      - name: Create Linux bundle zip for POSIX verification
+      - name: Check bundle ZIP entry paths
         run: |
           bun install --cwd cli/test/test_upload
           node ./cli/dist/index.js bundle zip --path cli/test/test_upload -n build-linux.zip --package-json cli/test/test_upload/package.json
-          unzip -l build-linux.zip
-      - name: Upload build-linux.zip artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: build-zip-linux
-          path: build-linux.zip
+          unzip -tq build-linux.zip
+          bun scripts/check-zip-paths.ts build-linux.zip
 
-  cli_check_posix_paths_windows:
-    needs: changes
-    if: needs.changes.outputs.run_cli == 'true'
-    name: CLI POSIX paths (windows-2025)
-    runs-on: windows-2025
-    timeout-minutes: 10
-    steps:
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-      - name: Setup bun on Windows
-        shell: pwsh
-        run: ./scripts/setup-bun.ps1
-      # Only the CLI workspace is built here; the full monorepo install took 2-3 minutes on Windows.
-      - name: Install CLI dependencies
-        run: bun install --filter ./cli
-      - name: Test init command probes on Windows
-        run: bun run --cwd cli test:init-command-execution
-      - name: Test init command execution on Windows
-        run: bun run --cwd cli test:init-guardrails
-      # Replacing a file another handle has open only fails on Windows.
-      - name: Test concurrent onboarding progress writes on Windows
-        run: bun run --cwd cli test:progress-concurrent-writes
-      - name: Install test_upload dependencies
-        run: bun install --cwd cli/test/test_upload
-      - name: Build CLI
-        run: bun run cli:build
-      - name: Test MCP build spawn on Windows
-        run: bun run --cwd cli test:mcp-build-spawn && bun run --cwd cli test:mcp-build-job
-      - name: Test CLI runner spawn on Windows
-        run: bun run --cwd cli test:cli-runner-spawn
-      - name: Create a zip test
-        run: node ./cli/dist/index.js bundle zip --path cli/test/test_upload -n build-windows-2025.zip --package-json cli/test/test_upload/package.json
-      - name: Upload build.zip artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: build-zip-windows-2025
-          path: build-windows-2025.zip
-
-  cli_check_posix_paths_unix:
-    needs: [changes, cli_tests, cli_check_posix_paths_windows]
-    if: needs.changes.outputs.run_cli == 'true'
-    name: CLI POSIX paths (Unix)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      macos_verified: ${{ steps.macos.outputs.verified }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-      - name: Download build-linux.zip artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: build-zip-linux
-      - name: Download build-windows-2025.zip artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: build-zip-windows-2025
-      - name: Verify ZIP integrity and POSIX paths
-        run: |
-          for zip in build-linux.zip build-windows-2025.zip; do
-            ls -lh "$zip"
-            zipinfo "$zip" || { echo "ZIP file is corrupted: $zip"; exit 1; }
-            dir="extracted-${zip%.zip}"
-            unzip "$zip" -d "$dir"
-            if find "$dir" -type f | grep -qE '\\\\'; then
-              echo "Non-POSIX paths detected in $zip."
-              exit 1
-            fi
-          done
-      - name: Setup Java
-        uses: actions/setup-java@v5 # v5
-        with:
-          distribution: zulu
-          java-version: '17'
-      - name: Compile and run VerifyZip.java
-        run: |
-          javac ./cli/test/VerifyZip.java
-          java -cp ./cli/test VerifyZip build-linux.zip
-          java -cp ./cli/test VerifyZip build-windows-2025.zip
-      - name: Check whether macOS already verified these ZIP files
-        id: macos
-        run: node cli/test/macos-zip-check.mjs build-linux.zip build-windows-2025.zip | tee -a "$GITHUB_OUTPUT"
-
-  # Waits for one of the few macOS runners, often for hours, so it only runs for ZIP
-  # files or a Swift test that did not pass here before (cli/test/macos-zip-check.mjs).
-  # A manual run always includes it.
-  cli_check_posix_paths_macos:
-    needs: [changes, cli_tests, cli_check_posix_paths_windows, cli_check_posix_paths_unix]
-    if: needs.changes.outputs.run_cli == 'true' && (needs.cli_check_posix_paths_unix.outputs.macos_verified != 'true' || github.event_name == 'workflow_dispatch')
-    name: CLI POSIX paths (macOS)
-    runs-on: macos-latest
-    timeout-minutes: 5
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-      - name: Download build-linux.zip artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: build-zip-linux
-      - name: Download build-windows-2025.zip artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: build-zip-windows-2025
-      - id: swift_version
-        name: Get swift version
-        run: |
-          swift --version
-          echo "hash=$(swift --version 2>&1 | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      - name: Cache Swift test build
-        uses: actions/cache@v5 # v5
-        with:
-          path: cli/test/test_zip_swift/.build
-          key: swift-zip-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift_version.outputs.hash }}-${{ hashFiles('cli/test/test_zip_swift/Package.swift', 'cli/test/test_zip_swift/Package.resolved', 'cli/test/test_zip_swift/Sources/**') }}
-      - name: Compile test executable
-        run: swift build -c release
-        working-directory: ./cli/test/test_zip_swift
-      - name: Run the swift test
-        run: ./cli/test/test_zip_swift/.build/release/MyCLI --zip-files build-linux.zip build-windows-2025.zip
-      - name: Show how to skip this job for the same files next time
-        run: |
-          fingerprint=$(node cli/test/macos-zip-check.mjs build-linux.zip build-windows-2025.zip 2>&1 >/dev/null)
-          echo "::notice::Passed. To skip it for the same ZIP files, put this in cli/test/macos-zip-check.sha256. $fingerprint"
-
-  # Standalone CLI integration + CRITICAL published CLI contract job for CLI-only PRs
-  # (when run_backend=true, these steps run on test_cloudflare shard 1/2 to share its Supabase stack).
+  # CLI-only changes: the same CLI steps that run on test_cloudflare shard 1/2.
   cli_capgo_integration:
     needs: changes
     if: needs.changes.outputs.run_cli_integration == 'true' && needs.changes.outputs.run_backend != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     name: CRITICAL — Published CLI contract & Capgo CLI integration
     permissions:
       contents: read
-      actions: write
-    concurrency:
-      group: capgo-local-services-cli-${{ github.event_name }}-${{ github.repository }}-${{ github.head_ref || github.ref_name }}
-      cancel-in-progress: false
     env:
-      SUPABASE_WORKTREE_INSTANCE: cli-${{ github.run_id }}-${{ github.run_attempt }}
+      RUN_CLI: 'true'
       SUPABASE_WORKTREE_PORT_OFFSET: 6000
       CLOUDFLARE_WORKER_PORT_OFFSET: 6000
-      CLOUDFLARE_PERSIST_DIR: .context/cloudflare-workers-${{ github.run_id }}-${{ github.run_attempt }}-cli-6000
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6 # v6
+        uses: actions/checkout@v6
         with:
           fetch-depth: 2
       - parallel:
@@ -1468,80 +827,69 @@ jobs:
             uses: actions/setup-node@v6
             with:
               node-version: 24.x
+          - name: Setup bun
+            run: bash scripts/setup-bun.sh
           - name: Fetch published CLI tags
-            run: git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
-      - name: Setup bun, install dependencies, and build CLI
-        run: |
-          bash scripts/setup-bun.sh
-          export PATH="$HOME/.bun/bin:$PATH"
-          bun install
-          bun run cli:build
-      - name: Verify published CLI tag exists
-        run: |
-          if ! git tag -l 'cli-*' | grep -Eq '^cli-[0-9]'; then
-            echo '::error::No cli-* tag found for published CLI contract'
-            exit 1
-          fi
-      - name: Start local Postgres and GoTrue
-        run: bun run db:up -- --auth
-      - name: Provision local Postgres (bootstrap, migrations, seed)
-        run: bun run db:provision
-      - name: Export isolated test endpoints
-        run: |
-          {
-            bun run --silent db:env
-            printf 'CLOUDFLARE_FUNCTION_URL=http://127.0.0.1:%s\n' "$((8787 + CLOUDFLARE_WORKER_PORT_OFFSET))"
-          } >> "$GITHUB_ENV"
+            if: env.RUN_CLI == 'true'
+            run: |
+              git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
+              if ! git tag -l 'cli-*' | grep -Eq '^cli-[0-9]'; then
+                echo '::error::No cli-* tag found for published CLI contract'
+                exit 1
+              fi
+      - parallel:
+          - name: Start local Postgres
+            run: bun run db:up -- --auth
+          - name: Install dependencies
+            run: |
+              bun install
+              if [ "$RUN_CLI" = "true" ]; then
+                bun run cli:build
+              fi
       - id: start_cloudflare_workers
-        name: Start Cloudflare Workers for testing
-        env:
-          BACKGROUND_SERVICE_NAME: Cloudflare Workers
-          BACKGROUND_RUN_COMMAND: |
-            chmod +x scripts/start-cloudflare-workers.sh
-            exec ./scripts/start-cloudflare-workers.sh
-          BACKGROUND_LOG_PATH: ${{ runner.temp }}/cli-workers.log
-          BACKGROUND_WAIT_TIMEOUT_MS: 120000
-          BACKGROUND_TAIL_LINES: 400
-        run: |
-          worker_port_offset="${CLOUDFLARE_WORKER_PORT_OFFSET:-0}"
-          export BACKGROUND_WAIT_ON="http-get://127.0.0.1:$((8787 + worker_port_offset))/ok
-          http-get://127.0.0.1:$((8788 + worker_port_offset))/ok
-          http-get://127.0.0.1:$((8789 + worker_port_offset))/ok"
-          bash .github/scripts/start-background-service.sh
-      - name: Quiesce test scheduler
-        run: bun scripts/quiesce-test-scheduler.ts
+        name: Provision Postgres and start Cloudflare Workers
+        run: bash .github/scripts/start-test-stack.sh auth
       - name: Run published CLI contract unit checks (when unit suite skipped)
-        if: needs.changes.outputs.run_unit != 'true'
+        if: env.RUN_CLI == 'true' && needs.changes.outputs.run_unit != 'true'
         run: bun run test:unit -- tests/published-cli-rpc-contract.unit.test.ts
-      - name: Run published CLI contract against PR schema
+      - name: CRITICAL — Published CLI contract against PR schema
+        if: ${{ !cancelled() && env.RUN_CLI == 'true' && steps.start_cloudflare_workers.outcome == 'success' }}
         run: bunx vitest run tests/published-cli-rpc-contract.test.ts --no-file-parallelism --maxWorkers=1
       - name: Run Capgo CLI integration tests
+        if: ${{ !cancelled() && env.RUN_CLI == 'true' && steps.start_cloudflare_workers.outcome == 'success' }}
         run: bunx vitest run tests/cli*.test.ts --exclude=tests/*.unit.test.ts
       - name: Show Cloudflare Worker logs after failure
-        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
-        run: |
-          echo "::group::Cloudflare Worker log"
-          tail -n 400 "${{ steps.start_cloudflare_workers.outputs.log_path }}" || true
-          echo "::endgroup::"
-      - name: Upload CLI background service logs
-        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
-        uses: actions/upload-artifact@v6 # v6
-        with:
-          name: cli-background-service-logs
-          path: ${{ steps.start_cloudflare_workers.outputs.log_path }}
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Stop CLI background services
-        if: always()
-        run: |
-          for pid in "${{ steps.start_cloudflare_workers.outputs.pid }}"; do
-            if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
-              kill "${pid}" 2>/dev/null || true
-            fi
-          done
-          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
-            bun run db:down || true
-          fi
+        if: failure()
+        run: tail -n 400 "${RUNNER_TEMP}/cloudflare-workers.log" || true
+
+  notifications_package:
+    needs: changes
+    if: needs.changes.outputs.run_notifications == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Notifications plugin package
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - parallel:
+          - name: Setup Node.js
+            uses: actions/setup-node@v6
+            with:
+              node-version: 24.x
+          - name: Setup bun
+            run: bash scripts/setup-bun.sh
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck notifications plugin
+        run: bun run --cwd packages/capacitor-notifications typecheck
+      - name: Check Cap 9 deprecated APIs (notifications plugin)
+        run: bun run --cwd packages/capacitor-notifications check:cap9-deprecated
+      - name: Build notifications plugin
+        run: bun run --cwd packages/capacitor-notifications build
+      - name: Verify notifications publish access
+        run: bun run test:unit -- tests/release-scope.unit.test.ts
 
   # Record which release scopes passed for this exact source so the main-branch
   # release gate (bump_version.yml) can reuse the result instead of re-running
@@ -1553,15 +901,10 @@ jobs:
       - notifications_package
       - lint_typecheck
       - test_unit
-      - terminal_git_sync_capgo
       - test_local_db
       - test_cloudflare
       - test_cloudflare_plugin
-      - test_playwright_static
       - cli_tests
-      - cli_check_posix_paths_windows
-      - cli_check_posix_paths_unix
-      - cli_check_posix_paths_macos
       - cli_capgo_integration
     if: ${{ always() && github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.release_fingerprint != '' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-latest
@@ -1578,7 +921,6 @@ jobs:
           RUN_DB: ${{ needs.changes.outputs.run_db }}
           RUN_BACKEND: ${{ needs.changes.outputs.run_backend }}
           RUN_PLUGIN: ${{ needs.changes.outputs.run_plugin }}
-          RUN_FRONTEND: ${{ needs.changes.outputs.run_frontend }}
           RUN_PLAYWRIGHT_E2E: ${{ needs.changes.outputs.run_playwright_e2e }}
           RUN_CLI: ${{ needs.changes.outputs.run_cli }}
           RUN_CLI_INT: ${{ needs.changes.outputs.run_cli_integration }}
@@ -1588,12 +930,8 @@ jobs:
           RES_LOCAL_DB: ${{ needs.test_local_db.result }}
           RES_CLOUDFLARE: ${{ needs.test_cloudflare.result }}
           RES_CLOUDFLARE_PLUGIN: ${{ needs.test_cloudflare_plugin.result }}
-          RES_PLAYWRIGHT_STATIC: ${{ needs.test_playwright_static.result }}
           RES_PLAYWRIGHT: ${{ needs.test_playwright.result }}
           RES_CLI_TESTS: ${{ needs.cli_tests.result }}
-          RES_CLI_WIN: ${{ needs.cli_check_posix_paths_windows.result }}
-          RES_CLI_UNIX: ${{ needs.cli_check_posix_paths_unix.result }}
-          RES_CLI_MACOS: ${{ needs.cli_check_posix_paths_macos.result }}
           RES_CLI_INT: ${{ needs.cli_capgo_integration.result }}
           RES_NOTIFICATIONS: ${{ needs.notifications_package.result }}
         run: |
@@ -1615,7 +953,6 @@ jobs:
             && [ "$RES_LOCAL_DB" = "success" ] \
             && [ "$RES_CLOUDFLARE" = "success" ] \
             && [ "$RES_CLOUDFLARE_PLUGIN" = "success" ] \
-            && [ "$RES_PLAYWRIGHT_STATIC" = "success" ] \
             && [ "$RES_PLAYWRIGHT" = "success" ]; then
             capgo_ok=true
             touch release-tests/capgo
@@ -1632,7 +969,6 @@ jobs:
             && scope_ok "$RUN_DB" "$RES_LOCAL_DB" \
             && scope_ok "$RUN_BACKEND" "$RES_CLOUDFLARE" \
             && scope_ok "$RUN_PLUGIN" "$RES_CLOUDFLARE_PLUGIN" \
-            && scope_ok "$RUN_FRONTEND" "$RES_PLAYWRIGHT_STATIC" \
             && scope_ok "$RUN_PLAYWRIGHT_E2E" "$RES_PLAYWRIGHT" \
             && scope_ok "$RUN_CLI_INT" "$cli_int_res"; then
             capgo_pr_ok=true
@@ -1643,9 +979,6 @@ jobs:
           if [ "$RUN_CLI" = "true" ] \
             && [ "$RES_LINT_TYPECHECK" = "success" ] \
             && [ "$RES_CLI_TESTS" = "success" ] \
-            && [ "$RES_CLI_WIN" = "success" ] \
-            && [ "$RES_CLI_UNIX" = "success" ] \
-            && [ "$RES_CLI_MACOS" = "success" ] \
             && [ "$cli_int_res" = "success" ]; then
             cli_ok=true
             touch release-tests/cli

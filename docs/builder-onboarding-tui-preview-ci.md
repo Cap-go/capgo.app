@@ -11,8 +11,8 @@ rest of the result bundle.
 
 ## Trigger model
 
-- Automatic runs are PR-only and path-filtered to builder onboarding code,
-  related CLI tests, and this workflow/submodule pointer.
+- Runs are manual only, because macOS runners often queue for over an hour:
+  `gh workflow run builder_onboarding_tui_preview.yml --ref <branch>`.
 - Manual runs use `workflow_dispatch`, but the workflow resolves an open PR
   first. Pass `pr_number` or dispatch from a branch with an open PR.
 - Secrets are used only for same-repository PR branches. Fork PRs do not run the

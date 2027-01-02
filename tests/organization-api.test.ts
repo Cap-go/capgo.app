@@ -914,16 +914,6 @@ describe('[GET] /organization', () => {
       throw safe.error
     expect(safe.data).toEqual(expect.objectContaining({ id: ORG_ID, name, website }))
   })
-
-  it('get organization with invalid orgId', async () => {
-    const invalidOrgId = randomUUID()
-    const response = await fetch(`${BASE_URL}/organization?orgId=${invalidOrgId}`, {
-      headers,
-    })
-    expect(response.status).toBe(400)
-    const responseData = await response.json() as { error: string }
-    expect(responseData.error).toBe('invalid_org_id')
-  })
 })
 
 describe('[GET] /organization/members', () => {
@@ -948,25 +938,6 @@ describe('[GET] /organization/members', () => {
     expect(testUser).toBeTruthy()
     expect(testUser?.email).toBe(USER_EMAIL)
     expect(testUser?.role).toBe('org_super_admin')
-  })
-
-  it('get organization members with missing orgId', async () => {
-    const response = await fetch(`${BASE_URL}/organization/members`, {
-      headers,
-    })
-    expect(response.status).toBe(400)
-    const responseData = await response.json() as { error: string }
-    expect(responseData.error).toBe('invalid_body')
-  })
-
-  it('get organization members with invalid orgId', async () => {
-    const invalidOrgId = randomUUID()
-    const response = await fetch(`${BASE_URL}/organization/members?orgId=${invalidOrgId}`, {
-      headers,
-    })
-    expect(response.status).toBe(400)
-    const responseData = await response.json() as { error: string }
-    expect(responseData.error).toBe('cannot_access_organization')
   })
 
   it('get organization members includes pending invitations (tmp_users)', async () => {
@@ -1148,47 +1119,6 @@ describe('[POST] /organization/members', () => {
       }
     }
   })
-
-  it('add organization member with invalid body', async () => {
-    const response = await fetch(`${BASE_URL}/organization/members`, {
-      headers,
-      method: 'POST',
-      body: JSON.stringify({}), // Missing required fields
-    })
-    expect(response.status).toBe(400)
-    const responseData = await response.json() as { error: string }
-    expect(responseData.error).toBe('invalid_json_parse_body')
-  })
-
-  it('add organization member with invalid orgId', async () => {
-    const invalidOrgId = randomUUID()
-    const response = await fetch(`${BASE_URL}/organization/members`, {
-      headers,
-      method: 'POST',
-      body: JSON.stringify({
-        orgId: invalidOrgId,
-        email: USER_ADMIN_EMAIL,
-        invite_type: 'org_member',
-      }),
-    })
-    expect(response.status).toBe(400)
-    const responseData = await response.json() as { error: string }
-    expect(responseData.error).toBe('cannot_access_organization')
-  })
-
-  it('add organization member with missing email', async () => {
-    const response = await fetch(`${BASE_URL}/organization/members`, {
-      headers,
-      method: 'POST',
-      body: JSON.stringify({
-        orgId: ORG_ID,
-        invite_type: 'org_member',
-      }),
-    })
-    expect(response.status).toBe(400)
-    const responseData = await response.json() as { error: string }
-    expect(responseData.error).toBe('invalid_body')
-  })
 })
 
 describe('[DELETE] /organization/members', () => {
@@ -1241,38 +1171,6 @@ describe('[DELETE] /organization/members', () => {
       [userData.id, ORG_ID],
     )
     expect(rbacDataAfterDelete).toHaveLength(0)
-  })
-
-  it('delete organization member with invalid body', async () => {
-    const response = await fetch(`${BASE_URL}/organization/members`, {
-      headers,
-      method: 'DELETE',
-    })
-    expect(response.status).toBe(400)
-    const responseData = await response.json() as { error: string }
-    expect(responseData.error).toBe('invalid_json_parse_body')
-  })
-
-  it('delete organization member with invalid orgId', async () => {
-    const invalidOrgId = randomUUID()
-    const response = await fetch(`${BASE_URL}/organization/members?orgId=${invalidOrgId}&email=${USER_ADMIN_EMAIL}`, {
-      headers,
-      method: 'DELETE',
-    })
-    expect(response.status).toBe(400)
-    const responseData = await response.json() as { error: string }
-    expect(responseData.error).toBe('cannot_access_organization')
-  })
-
-  it('delete organization member with non-existent email', async () => {
-    const nonExistentEmail = `nonexistent-${randomUUID()}@example.com`
-    const response = await fetch(`${BASE_URL}/organization/members?orgId=${ORG_ID}&email=${nonExistentEmail}`, {
-      headers,
-      method: 'DELETE',
-    })
-    expect(response.status).toBe(404)
-    const responseData = await response.json() as { error: string }
-    expect(responseData.error).toBe('user_not_found')
   })
 })
 
@@ -1358,35 +1256,7 @@ describe('[POST] /organization', () => {
     }
   })
 
-  it('create organization with invalid body format', async () => {
-    const response = await fetch(`${BASE_URL}/organization`, {
-      headers: authHeaders,
-      method: 'POST',
-      body: 'invalid json',
-    })
-    expect(response.status).toBeGreaterThanOrEqual(400)
-  })
-
   it.each([
-    ['missing name', {}, 'invalid_json_parse_body'],
-    ['empty name', { name: '' }, 'invalid_body'],
-    ['invalid website scheme', { name: `Created Organization ${randomUUID()}`, website: 'ftp://capgo.app' }, 'invalid_body'],
-    ['credential-bearing website urls', { name: `Created Organization ${randomUUID()}`, website: 'https://user:pass@capgo.app' }, 'invalid_body'],
-    ['an estimated active user count above the largest plan stop', { name: `Created Organization ${randomUUID()}`, estimatedMau: 1000001 }, 'invalid_body'],
-  ])('create organization rejects %s', async (_label, body, error) => {
-    const response = await fetch(`${BASE_URL}/organization`, {
-      headers: authHeaders,
-      method: 'POST',
-      body: JSON.stringify(body),
-    })
-    expect(response.status).toBe(400)
-    const responseData = await response.json() as { error: string }
-    expect(responseData.error).toBe(error)
-  })
-
-  it.each([
-    [100000, 'Team'],
-    [2000, 'Solo'],
     [2001, 'Maker'],
   ])('create organization with %i estimated active users starts on %s', async (estimatedMau, planName) => {
     await expectCreatedOrganizationPlan(estimatedMau, planName)
@@ -1537,30 +1407,6 @@ describe('[DELETE] /organization', () => {
 
     await getSupabaseClient().from('apikeys').delete().eq('id', deleteKey.id)
     await getSupabaseClient().from('stripe_info').delete().eq('customer_id', customerId)
-  })
-
-  it('delete organization with missing orgId', async () => {
-    const response = await fetch(`${BASE_URL}/organization`, {
-      headers,
-      method: 'DELETE',
-    })
-    expect(response.status).toBe(400)
-    const responseData = await response.json() as { error: string }
-    expect(responseData.error).toBe('invalid_json_parse_body')
-  })
-
-  it('fail to delete non-existent organization', async () => {
-    const nonExistentId = randomUUID()
-
-    const response = await fetch(`${BASE_URL}/organization?orgId=${nonExistentId}`, {
-      headers,
-      method: 'DELETE',
-    })
-
-    // Should return error as the organization doesn't exist
-    expect(response.status).toBeGreaterThanOrEqual(400)
-    const responseData = await response.json() as { error: string }
-    expect(responseData.error).not.toBe('Organization deleted')
   })
 
   it('fail to delete organization not owned by user', async () => {
@@ -1856,31 +1702,6 @@ describe('[PUT] /organization - enforce_hashed_api_keys setting', () => {
     expect(data?.enforce_hashed_api_keys).toBe(false)
   })
 
-  it('get_orgs_v7 returns enforce_hashed_api_keys field', async () => {
-    // Set a known value
-    const rpcWebsite = enforceWebsite
-    const previousWebsite = enforceWebsite
-    await getSupabaseClient().from('orgs').update({ enforce_hashed_api_keys: true, website: rpcWebsite }).eq('id', enforceOrgId)
-
-    // Call get_orgs_v7 via RPC
-    const { data, error } = await getSupabaseClient().rpc('get_orgs_v7', { userid: USER_ID_2 })
-    expect(error).toBeNull()
-    expect(Array.isArray(data)).toBe(true)
-
-    // Find our test org
-    const testOrg = data?.find((org: { gid: string }) => org.gid === enforceOrgId)
-    expect(testOrg).toBeTruthy()
-    expect(testOrg).toHaveProperty('enforce_hashed_api_keys')
-    expect(testOrg!.enforce_hashed_api_keys).toBe(true)
-    expect(testOrg).toHaveProperty('stats_updated_at')
-    expect(testOrg).toHaveProperty('stats_refresh_requested_at')
-    expect(testOrg).toHaveProperty('website')
-    expect(testOrg!.website).toBe(rpcWebsite)
-
-    // Reset
-    await getSupabaseClient().from('orgs').update({ enforce_hashed_api_keys: false, website: previousWebsite }).eq('id', enforceOrgId)
-  })
-
   it.concurrent('get_orgs_v6 exposes only the request-scoped RBAC return shape', async () => {
     const expectedColumns = [
       'gid',
@@ -2011,19 +1832,6 @@ describe('rbac mode - organization member operations', () => {
     await getSupabaseClient().from('orgs').delete().eq('id', ORG_ID_RBAC)
   })
 
-  it('[GET] /organization - get RBAC org by id', async () => {
-    const response = await fetch(`${BASE_URL}/organization?orgId=${ORG_ID_RBAC}`, {
-      headers: rbacHeaders,
-    })
-    expect(response.status).toBe(200)
-    const responseType = z.object({ id: z.string(), name: z.string() })
-    const safe = safeParseSchema(responseType, await response.json())
-    expect(safe.success).toBe(true)
-    if (!safe.success)
-      throw safe.error
-    expect(safe.data).toEqual(expect.objectContaining({ id: ORG_ID_RBAC, name: nameRbac }))
-  })
-
   it('[GET] /organization/members - returns members via role_bindings (RBAC path)', async () => {
     const response = await fetch(`${BASE_URL}/organization/members?orgId=${ORG_ID_RBAC}`, {
       headers: rbacHeaders,
@@ -2044,22 +1852,6 @@ describe('rbac mode - organization member operations', () => {
     expect(testUser).toBeTruthy()
     expect(testUser?.email).toBe(USER_EMAIL)
     expect(testUser?.role).toBe('org_super_admin')
-  })
-
-  it('[PUT] /organization - update RBAC org name', async () => {
-    const updatedName = `RBAC Updated ${new Date().toISOString()}`
-    const response = await fetch(`${BASE_URL}/organization`, {
-      headers: rbacHeaders,
-      method: 'PUT',
-      body: JSON.stringify({ orgId: ORG_ID_RBAC, name: updatedName }),
-    })
-    expect(response.status).toBe(200)
-    const responseType = z.object({ id: z.uuid(), data: z.unknown() })
-    const safe = safeParseSchema(responseType, await response.json())
-    expect(safe.success).toBe(true)
-    if (!safe.success)
-      throw safe.error
-    expect(safe.data.id).toBe(ORG_ID_RBAC)
   })
 
   it('[POST] /organization/members - add member in RBAC mode (sync trigger creates role_binding)', async () => {

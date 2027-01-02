@@ -1,0 +1,59 @@
+name: Warm Reylo cache
+
+# Pull requests can only restore caches saved on main, and the release gate usually skips
+# tests there. This keeps the Reylo cache of tests.yml available to every new pull request.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/migrations/**'
+      - 'backend/bootstrap.sql'
+      - 'backend/seed.sql'
+      - 'backend/local-db/**'
+      - 'backend/local-db.compose.yml'
+      - '.reylo.yaml'
+      - 'scripts/reylo*'
+      - 'scripts/local-db.ts'
+      - '.github/workflows/reylo_cache.yml'
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: reylo-cache
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  warm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+      - id: reylo
+        run: bash .github/scripts/reylo-cache-key.sh
+      - id: cache
+        uses: actions/cache/restore@v5
+        with:
+          path: reylo/.cache
+          key: ${{ steps.reylo.outputs.key }}
+          restore-keys: |
+            reylo-v2-${{ steps.reylo.outputs.schema }}-
+            reylo-v2-
+      - if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          REYLO_VERIFIED_KEY: ${{ steps.reylo.outputs.schema }}
+        run: |
+          bash scripts/setup-bun.sh
+          export PATH="$HOME/.bun/bin:$PATH"
+          bun run db:up
+          bun install
+          bun run db:provision
+          bun run db:check-queries
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: reylo/.cache
+          key: ${{ steps.reylo.outputs.key }}
