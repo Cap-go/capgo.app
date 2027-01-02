@@ -336,10 +336,33 @@ it('hides the native tabs while viewing and handles Android back before dashboar
     openNativeSimulator('app', 'a', 'https://viewer.example.com/s/a/')
     await nextTick()
     expect(mocks.setTabbar).toHaveBeenLastCalledWith({ hidden: true })
+    mocks.listeners.get('backButton')?.({})
+    expect(simulatorVisible.value).toBe(false)
+    openNativeSimulator('app', 'a', 'https://viewer.example.com/s/a/')
     simulatorCompact.value = true
     await nextTick()
     expect(mocks.setTabbar).toHaveBeenLastCalledWith(expect.objectContaining({ tabs: expect.any(Array) }))
-    mocks.listeners.get('backButton')?.({})
+    const modal = document.createElement('dialog')
+    const panel = document.createElement('dialog')
+    panel.setAttribute('aria-modal', 'false')
+    for (const element of [modal, panel]) {
+      element.open = true
+      vi.spyOn(element, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)
+      document.body.appendChild(element)
+    }
+    const escape = vi.fn()
+    modal.addEventListener('keydown', escape)
+    try {
+      mocks.listeners.get('backButton')?.({})
+      expect(escape).toHaveBeenCalledOnce()
+      expect(simulatorVisible.value).toBe(true)
+      modal.remove()
+      mocks.listeners.get('backButton')?.({})
+    }
+    finally {
+      modal.remove()
+      panel.remove()
+    }
     await nextTick()
     expect(simulatorVisible.value).toBe(false)
     expect(mocks.setTabbar).toHaveBeenLastCalledWith(expect.objectContaining({ tabs: expect.any(Array) }))
