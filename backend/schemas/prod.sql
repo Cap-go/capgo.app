@@ -14962,7 +14962,7 @@ BEGIN
     AND string_to_array(substring(cli_version from '^\d+\.\d+\.\d+'), '.')::int[] < ARRAY[8, 90, 1]
   THEN
     messages := array_append(messages, jsonb_build_object(
-      'message', 'Your @capgo/cli (' || cli_version || ') is outdated and will stop working in 2027.\nUpdate it: npm i -D @capgo/cli@latest (or pnpm/yarn/bun add -D @capgo/cli@latest), then commit your lockfile.\nPinned in CI? Bump the version there too. The latest CLI supports Capacitor 5 to 8.',
+      'message', 'Your @capgo/cli (' || cli_version || ') is outdated.\nUpdate it: npm i -D @capgo/cli@latest (or pnpm/yarn/bun add -D @capgo/cli@latest), then commit your lockfile.\nPinned in CI? Bump the version there too.',
       'fatal', false
     ));
   END IF;

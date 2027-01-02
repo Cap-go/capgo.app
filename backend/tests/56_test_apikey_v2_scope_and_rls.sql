@@ -926,9 +926,11 @@ SELECT ok(
     SELECT 1
     FROM unnest(public.get_organization_cli_warnings('71000000-0000-4000-8000-000000000056'::uuid, '8.90.0')) AS m
     WHERE m->>'message' LIKE '%npm i -D @capgo/cli@latest%'
+      AND m->>'message' NOT LIKE '%stop working%'
+      AND m->>'message' NOT LIKE '%Capacitor%'
       AND (m->>'fatal')::boolean = false
   ),
-  'CLI older than 8.90.1 gets a non-fatal upgrade warning'
+  'CLI older than 8.90.1 gets a non-fatal upgrade warning without a cutoff or Capacitor range'
 );
 
 SELECT ok(
