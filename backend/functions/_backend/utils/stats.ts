@@ -10,7 +10,7 @@ import type { ChannelDeviceOverrideIds, DeviceRes, DeviceWithoutCreatedAt, Nativ
 import { getRuntimeKey } from 'hono/adapter'
 import { isAppLogDebugDevice, markAppLogDebugDevice, resolveSingleDebugDeviceId } from '../plugin_runtime/utils/appLogDebugLease.ts'
 import { readChannelDevicePopulationCF, readChannelDevicePopulationSB } from './channel_impact_population.ts'
-import { analyticsEngineErrorPreview, CloudflareAnalyticsHttpError, countDevicesCF, countInstallSourcesCF, countUpdatesFromLogsCF, countUpdatesFromLogsExternalCF, getAppsFromCF, readBandwidthUsageCF, readDevicesCF, ReadDevicesIncompleteScanError, readDeviceUsageCF, readDeviceVersionCountsCF, readNativeActiveDevicesSummaryCF, readNativeDailyPlatformActiveCF, readNativeVersionUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, trackDevicesCF } from './cloudflare.ts'
+import { CloudflareAnalyticsHttpError, countDevicesCF, countInstallSourcesCF, countUpdatesFromLogsCF, countUpdatesFromLogsExternalCF, getAppsFromCF, readBandwidthUsageCF, readDevicesCF, ReadDevicesIncompleteScanError, readDeviceUsageCF, readDeviceVersionCountsCF, readNativeActiveDevicesSummaryCF, readNativeDailyPlatformActiveCF, readNativeVersionUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, trackDevicesCF } from './cloudflare.ts'
 import { isDemoApp } from './demo.ts'
 import { normalizeDeviceCountryCode } from './deviceComparison.ts'
 import { applyDeviceDataCollectionToDevice, applyDeviceDataCollectionToLogDimensions, DEFAULT_DEVICE_DATA_COLLECTION } from './deviceDataCollection.ts'
@@ -556,34 +556,14 @@ export async function readStatsInsights(c: Context<MiddlewareKeyVariables>, para
   return readStatsInsightsCF(c, params)
 }
 
-function devicesAnalyticsMoreInfo(error: unknown, app_id: string): Record<string, unknown> {
-  const moreInfo: Record<string, unknown> = { app_id }
-  // Only Analytics Engine failures expose upstream details to the client. Other errors (for
-  // example Postgres fallback failures) stay in backend telemetry via the error cause.
-  if (error instanceof CloudflareAnalyticsHttpError) {
-    moreInfo.upstreamStatus = error.status
-    moreInfo.upstreamErrorName = error.name
-    moreInfo.upstreamError = analyticsEngineErrorPreview(error)
-    if (error.status === 429)
-      moreInfo.retryAfterSeconds = Math.max(1, error.retryAfterSeconds ?? 1)
-  }
-  return moreInfo
-}
-
-// Upstream credential, configuration or timeout failures are server-side problems, not a bad client query.
-const DEVICES_ANALYTICS_SERVER_SIDE_4XX = new Set([401, 403, 408])
-
 function throwDevicesAnalyticsError(error: unknown, kind: 'load' | 'count', app_id: string): never {
   const errorCode = kind === 'load' ? 'cannot_load_devices' : 'cannot_count_devices'
   const message = kind === 'load' ? 'Cannot load devices' : 'Cannot count devices'
-  const moreInfo = devicesAnalyticsMoreInfo(error, app_id)
-  if (error instanceof CloudflareAnalyticsHttpError) {
-    if (error.status === 429)
-      throw quickError(429, errorCode, message, moreInfo, error)
-    if (error.status >= 400 && error.status < 500 && !DEVICES_ANALYTICS_SERVER_SIDE_4XX.has(error.status))
-      throw quickError(400, 'invalid_devices_query', 'Invalid devices query', moreInfo, error)
-  }
-  throw quickError(503, errorCode, message, moreInfo, error)
+  // Upstream details stay in backend telemetry via the error cause.
+  if (error instanceof CloudflareAnalyticsHttpError && error.status === 429)
+    throw quickError(429, errorCode, message, { app_id, retryAfterSeconds: Math.max(1, error.retryAfterSeconds ?? 1) }, error)
+  // Other Analytics Engine failures, 4xx included, come from backend-built queries or configuration.
+  throw quickError(503, errorCode, message, { app_id }, error)
 }
 
 export async function countDevices(
