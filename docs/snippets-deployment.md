@@ -340,7 +340,7 @@ a separate change; this PR does not route authentication traffic to GoTrue.
 
 ```sh
 bun run build:snippets
-bunx vitest run tests/snippet-deployment.unit.test.ts tests/snippet-custom-domains.unit.test.ts tests/cloudflare-snippet.unit.test.ts
+bunx vitest run tests/cloudflare-snippet.unit.test.ts
 # Uses CLOUDFLARE_API_TOKEN:
 # Reads production code and rules; reports the routing plan without changes.
 bun run check:snippets:live

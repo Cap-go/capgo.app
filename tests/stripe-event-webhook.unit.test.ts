@@ -1,5 +1,5 @@
+import { createHmac } from 'node:crypto'
 import { Hono } from 'hono/tiny'
-import Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onError } from '../backend/functions/_backend/utils/on_error.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
@@ -51,12 +51,8 @@ async function makeWebhookApp(account: 'ee' | 'us') {
   return root
 }
 
-function makeSignedHeader(payload: string, secret: string, timestamp?: number) {
-  return Stripe.webhooks.generateTestHeaderString({
-    payload,
-    secret,
-    timestamp,
-  })
+function makeSignedHeader(payload: string, secret: string, timestamp = Math.floor(Date.now() / 1000)) {
+  return `t=${timestamp},v1=${createHmac('sha256', secret).update(`${timestamp}.${payload}`).digest('hex')}`
 }
 
 describe('triggers/stripe_event and triggers/stripe_event_us HTTP middleware & entity routing', () => {

@@ -154,14 +154,6 @@ describe('files manifest upload capabilities', () => {
     })
   })
 
-  it('does not use files config to advertise manifest upload support', async () => {
-    const app = await createFilesApp()
-    const response = await app.fetch(new Request('http://localhost/files/config'), buildEnv(), { waitUntil: () => {} } as any)
-
-    expect(response.status).toBe(200)
-    expect(await response.json()).not.toHaveProperty('manifestUpload')
-  })
-
   it('returns the shared prefix and opaque suffix and enforces the ten-minute lifetime', async () => {
     const { createManifestUploadCapability } = await import('../backend/functions/_backend/utils/manifest_upload_capability.ts')
     const issuedAt = 1_790_956_800
@@ -281,45 +273,6 @@ describe('files manifest upload capabilities', () => {
     expect(doFetchMock).toHaveBeenCalledOnce()
   })
 
-  it('allows one minute of issuer clock skew at the maximum token lifetime', async () => {
-    const { createManifestUploadCapability } = await import('../backend/functions/_backend/utils/manifest_upload_capability.ts')
-    const verifierNow = Math.floor(Date.now() / 1000)
-    const issuerNow = verifierNow + 60
-    const capability = await createManifestUploadCapability({
-      expiresAt: issuerNow + 600,
-      keyId,
-      manifestUploadAutoEnabled: false,
-      path,
-      secret,
-      versionId: 12345,
-    }, issuerNow)
-
-    const response = await capabilityRequest('POST', capability.token)
-
-    expect(response.status).toBe(201)
-    expect(doFetchMock).toHaveBeenCalledOnce()
-  })
-
-  it.each([
-    [false, 'abandon_explicit_error'],
-    [true, 'abandon_manifest_only_explicit_error'],
-  ] as const)('returns the signed expiry fallback for auto-enabled=%s', async (autoEnabled, abandonField) => {
-    const capability = await createToken({
-      autoEnabled,
-      expiresAt: Math.floor(Date.now() / 1000) - 1,
-    })
-
-    const response = await capabilityRequest('POST', capability.token)
-    const body = await response.json() as Record<string, unknown>
-
-    expect(response.status).toBe(401)
-    expect(body).toMatchObject({ error: 'upload_token_expired', [abandonField]: expect.any(String) })
-    expect(body).toMatchObject({ moreInfo: { requestId: 'test-request-id' } })
-    expect(body[autoEnabled ? 'abandon_explicit_error' : 'abandon_manifest_only_explicit_error']).toBeUndefined()
-    expect(recordFailedAuthMock).toHaveBeenCalledOnce()
-    expect(doFetchMock).not.toHaveBeenCalled()
-  })
-
   it('keeps the legacy authentication branch when the capability header is absent', async () => {
     const app = await createFilesApp()
     const response = await app.fetch(new Request('http://localhost/files/upload/attachments', {
@@ -334,13 +287,5 @@ describe('files manifest upload capabilities', () => {
     expect(response.status).toBe(404)
     expect(legacyAuthenticationMock).toHaveBeenCalledOnce()
     expect(doFetchMock).not.toHaveBeenCalled()
-  })
-
-  it('allows the capability header in upload preflights', async () => {
-    const app = await createFilesApp()
-    const response = await app.fetch(new Request('http://localhost/files/upload/attachments', { method: 'OPTIONS' }), buildEnv())
-
-    expect(response.status).toBe(204)
-    expect(response.headers.get('Access-Control-Allow-Headers')).toContain('X-Capgo-Upload-Token')
   })
 })

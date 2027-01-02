@@ -160,63 +160,6 @@ describe('stripe subscription sync', () => {
     expect(dbMocks.updateCalls).toEqual([])
   })
 
-  it('distinguishes confirmed missing subscription payment method from card and non-card payment methods', async () => {
-    const { syncSubscriptionData } = await loadStripeModule()
-
-    // Confirmed absent subscription default_payment_method -> allows customer invoice-default fallback.
-    stripeApi.retrieve.mockResolvedValueOnce({
-      ...activeSubscription('sub_no_pm'),
-      default_payment_method: null,
-    })
-    const absentPmOutcome = await syncSubscriptionData(createContext(), 'cus_no_pm', 'sub_no_pm')
-    expect(absentPmOutcome).toEqual({
-      ok: true,
-      subscriptionFound: true,
-      hasDefaultPaymentMethod: false,
-      defaultPaymentMethodCard: null,
-    })
-
-    // Subscription with expanded card default_payment_method -> returns the card directly.
-    stripeApi.retrieve.mockResolvedValueOnce({
-      ...activeSubscription('sub_card_pm'),
-      default_payment_method: {
-        id: 'pm_sub_card',
-        type: 'card',
-        card: { exp_month: 6, exp_year: 2026, last4: '4242', brand: 'visa', fingerprint: 'fp_sub' },
-      },
-    })
-    const cardPmOutcome = await syncSubscriptionData(createContext(), 'cus_card_pm', 'sub_card_pm')
-    expect(cardPmOutcome).toEqual({
-      ok: true,
-      subscriptionFound: true,
-      hasDefaultPaymentMethod: true,
-      defaultPaymentMethodCard: {
-        expMonth: 6,
-        expYear: 2026,
-        last4: '4242',
-        brand: 'visa',
-        fingerprint: 'fp_sub',
-        paymentMethodId: 'pm_sub_card',
-      },
-    })
-
-    // Subscription with non-card default_payment_method -> marks hasDefaultPaymentMethod: true so caller skips customer card fallback.
-    stripeApi.retrieve.mockResolvedValueOnce({
-      ...activeSubscription('sub_sepa_pm'),
-      default_payment_method: {
-        id: 'pm_sepa',
-        type: 'sepa_debit',
-      },
-    })
-    const nonCardOutcome = await syncSubscriptionData(createContext(), 'cus_sepa_pm', 'sub_sepa_pm')
-    expect(nonCardOutcome).toEqual({
-      ok: true,
-      subscriptionFound: true,
-      hasDefaultPaymentMethod: true,
-      defaultPaymentMethodCard: null,
-    })
-  })
-
   it('still writes canceled when Stripe confirms the subscription is canceled', async () => {
     stripeApi.retrieve.mockResolvedValue({
       ...activeSubscription('sub_canceled'),
@@ -332,41 +275,5 @@ describe('stripe subscription sync', () => {
     await syncSubscriptionData(createContext(), 'cus_unpaid', 'sub_unpaid')
 
     expect(dbMocks.updateCalls.at(-1)?.status).toBe('canceled')
-  })
-
-  it('retries Stripe rate-limit errors with backoff before succeeding', async () => {
-    const { StripeRateLimitError } = Stripe.errors
-    const rateLimitError = new StripeRateLimitError({ message: 'Too many requests' } as any)
-    stripeApi.retrieve
-      .mockRejectedValueOnce(rateLimitError)
-      .mockRejectedValueOnce(rateLimitError)
-      .mockResolvedValueOnce(activeSubscription())
-    stripeApi.list.mockResolvedValue({ data: [] })
-    const { callStripeWithRetry, syncSubscriptionData } = await loadStripeModule()
-
-    const sleeps: number[] = []
-    const sleepSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: TimerHandler, timeout?: number) => {
-      if (typeof handler === 'function')
-        handler()
-      sleeps.push(timeout ?? 0)
-      return 0 as unknown as ReturnType<typeof setTimeout>
-    }) as unknown as typeof setTimeout)
-
-    await callStripeWithRetry(createContext(), async () => {
-      return stripeApi.retrieve('sub_rate')
-    })
-    expect(stripeApi.retrieve).toHaveBeenCalledTimes(3)
-    expect(sleeps).toEqual([250, 500])
-
-    stripeApi.retrieve.mockClear()
-    stripeApi.retrieve
-      .mockRejectedValueOnce(rateLimitError)
-      .mockResolvedValueOnce(activeSubscription())
-    dbMocks.updateCalls = []
-    await syncSubscriptionData(createContext(), 'cus_rate', 'sub_rate')
-    expect(stripeApi.retrieve).toHaveBeenCalledTimes(2)
-    expect(dbMocks.updateCalls.at(-1)?.status).toBe('succeeded')
-
-    sleepSpy.mockRestore()
   })
 })

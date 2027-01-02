@@ -294,8 +294,3 @@ export async function fetchUpdaterDistTags(): Promise<PluginDistTags | null> {
 
   return distTagInFlight
 }
-
-export function resetUpdaterDistTagCache() {
-  distTagCache = null
-  distTagInFlight = null
-}

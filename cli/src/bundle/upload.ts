@@ -7,7 +7,7 @@ import type { Compatibility, manifestType } from '../utils'
 import type { AutoBumpLevel } from '../versionHelpers'
 import type { BackgroundUpload } from './background-upload'
 import type { ResolvedManifestUpload } from './manifest-upload'
-import type { UploadReporter, UploadSpinner } from './reporter'
+import type { UploadReporter } from './reporter'
 import type { OptionsUpload } from './upload_interface'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -59,7 +59,7 @@ type localConfigType = Awaited<ReturnType<typeof getLocalConfig>>
 type UploadTargetChannel = Pick<ChannelRow, 'id' | 'public' | 'version' | 'rollout_version' | 'rollout_enabled' | 'rollout_percentage_bps'>
 
 export type { UploadBundleResult }
-export type { UploadReporter, UploadSpinner }
+export type { UploadReporter }
 
 const UPLOAD_CANCELLED_BY_USER = 'Upload cancelled by user'
 const AUTO_BUMP_MAX_ATTEMPTS = 100

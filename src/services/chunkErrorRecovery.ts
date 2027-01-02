@@ -286,21 +286,6 @@ async function captureToastError(show: () => Promise<void>, warn: (...args: unkn
   }
 }
 
-/**
- * Runs a toast that loads its own chunk (vue-sonner) and never rejects. When the
- * toast chunk itself is broken, a rejection would reach `unhandledrejection`,
- * count as another chunk error inside the cooldown and ask for the same toast
- * again, forever. A failed toast is only logged.
- */
-/** @returns true when the toast rendered; false when the toast chunk failed. */
-export async function runToastSafely(show: () => Promise<void>, warn: (...args: unknown[]) => void = console.warn): Promise<boolean> {
-  return await captureToastError(show, warn) === undefined
-}
-
-export async function showToastSafely(show: () => Promise<void>, warn: (...args: unknown[]) => void = console.warn): Promise<void> {
-  await runToastSafely(show, warn)
-}
-
 export const TOASTER_MOUNT_SELECTOR = '[data-test="toast"], section[aria-label^="Notifications"]'
 
 export function isToasterMountedInDocument(

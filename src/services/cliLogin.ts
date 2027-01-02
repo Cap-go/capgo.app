@@ -162,8 +162,6 @@ export function isCliAiQuery(value: unknown): boolean {
   return typeof raw === 'string' && raw.replace(/\/+$/, '') === '1'
 }
 
-export { isAgentClaimPath, isCliLoginPath, isMcpAuthorizePath } from '~/services/cliLoginPaths'
-
 export function isMatchingCliLoginEvent(payload: unknown, session: string): boolean {
   if (!payload || typeof payload !== 'object')
     return false

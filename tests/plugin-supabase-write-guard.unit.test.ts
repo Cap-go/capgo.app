@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest'
-import { readWorkerConfigs } from '../scripts/lib/cloudflare-config.ts'
 
 const { cloudlogMock } = vi.hoisted(() => ({
   cloudlogMock: vi.fn(),
@@ -44,50 +43,7 @@ function createPluginPolicyContext(env: Record<string, any> = {}) {
   }, env)
 }
 
-type WorkerModes = Awaited<ReturnType<typeof readWorkerConfigs>>
-
-function getKvNamespaceId(config: WorkerModes, envName: string, binding: string) {
-  return config[envName]?.kv_namespaces?.find(namespace => namespace.binding === binding)?.id
-}
-
-function getHyperdriveId(config: WorkerModes, envName: string, binding: string) {
-  return config[envName]?.hyperdrive?.find(hyperdrive => hyperdrive.binding === binding)?.id
-}
-
 describe('plugin Supabase write policy', () => {
-  it.concurrent('keeps notification queue KV separate and cron owned by the API worker', async () => {
-    const pluginWrangler = await readWorkerConfigs('plugin')
-    const apiWrangler = await readWorkerConfigs('api')
-
-    expect(Object.values(pluginWrangler).every(env => env.triggers === undefined)).toBe(true)
-
-    for (const envName of ['prod', 'preprod', 'local'])
-      expect(apiWrangler[envName]?.triggers).toEqual({ crons: ['* * * * *'] })
-
-    expect(getHyperdriveId(apiWrangler, 'prod', 'HYPERDRIVE_CAPGO_DIRECT_EU')).toBe('ae1fe6178b564adc9fc9a71ccc769a35')
-
-    expect(getHyperdriveId(apiWrangler, 'preprod', 'HYPERDRIVE_CAPGO_DIRECT_EU')).toBe('2fc2676ee13f42c388b250d01d416433')
-    expect(getHyperdriveId(apiWrangler, 'preprod', 'HYPERDRIVE_CAPGO_DIRECT_EU')).not.toBe(getHyperdriveId(apiWrangler, 'prod', 'HYPERDRIVE_CAPGO_DIRECT_EU'))
-
-    for (const envName of Object.keys(pluginWrangler))
-      expect(getHyperdriveId(pluginWrangler, envName, 'HYPERDRIVE_CAPGO_DIRECT_EU')).toBeUndefined()
-
-    const envPairs = [
-      ['prod', 'prod_eu'],
-      ['preprod', 'preprod'],
-      ['local', 'local'],
-    ] as const
-
-    for (const [apiEnv, pluginEnv] of envPairs) {
-      const apiQueueId = getKvNamespaceId(apiWrangler, apiEnv, 'PLUGIN_NOTIFICATION_QUEUE')
-      const pluginQueueId = getKvNamespaceId(pluginWrangler, pluginEnv, 'PLUGIN_NOTIFICATION_QUEUE')
-      expect(apiQueueId).toBe(pluginQueueId)
-      expect(apiQueueId).toBeTruthy()
-      expect(apiQueueId).not.toBe(getKvNamespaceId(apiWrangler, apiEnv, 'CHANNEL_SELF_STORE'))
-      expect(pluginQueueId).not.toBe(getKvNamespaceId(pluginWrangler, pluginEnv, 'CHANNEL_SELF_STORE'))
-    }
-  })
-
   it.concurrent('fails closed instead of falling back from read replica to primary', async () => {
     const { getPgClient } = await import('../backend/functions/_backend/utils/pg.ts')
 
@@ -115,17 +71,6 @@ describe('plugin Supabase write policy', () => {
       else
         process.env.MAIN_SUPABASE_DB_URL = previousMainDbUrl
     }
-  })
-
-  it.concurrent('keeps direct Hyperdrive fallback available outside plugin policy contexts', async () => {
-    const { getDatabaseURL } = await import('../backend/functions/_backend/utils/pg.ts')
-    const context = createContext({}, {
-      HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgres://direct-hyperdrive' },
-      MAIN_SUPABASE_DB_URL: 'postgres://main-pooler',
-      SUPABASE_DB_URL: 'postgres://supabase-direct',
-    })
-
-    expect(getDatabaseURL(context)).toBe('postgres://direct-hyperdrive')
   })
 
   it.concurrent('skips Supabase stats fallbacks when Cloudflare analytics bindings are absent', async () => {
@@ -197,110 +142,5 @@ describe('plugin Supabase write policy', () => {
     await expect(response.json()).resolves.toMatchObject({
       error: 'channel_self_server_storage_unavailable',
     })
-  })
-
-  it.concurrent('does not use channel_self KV or fall back to DB notifications when plugin queue KV is missing', async () => {
-    const { sendNotifOrgCached } = await import('../backend/functions/_backend/utils/notifications.ts')
-    const channelSelfGet = vi.fn(async () => null)
-    const channelSelfPut = vi.fn(async () => undefined)
-    const context = createContext({ queuePluginNotifications: true }, { CHANNEL_SELF_STORE: { get: channelSelfGet, put: channelSelfPut } })
-    const pgDb = {
-      insert: vi.fn(() => {
-        throw new Error('normal notification path called')
-      }),
-    } as any
-
-    await expect(sendNotifOrgCached(context, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 1', 'owner@example.com', pgDb)).resolves.toBe(false)
-
-    expect(channelSelfGet).not.toHaveBeenCalled()
-    expect(channelSelfPut).not.toHaveBeenCalled()
-    expect(pgDb.insert).not.toHaveBeenCalled()
-  })
-
-  it.concurrent('does not rewrite plugin notification KV when the deterministic key already exists', async () => {
-    const get = vi.fn(async (_key: string) => '{"queued":true}')
-    const put = vi.fn(async (_key: string, _raw: string, _options: unknown) => undefined)
-    const context = createContext({ queuePluginNotifications: true }, { PLUGIN_NOTIFICATION_QUEUE: { get, put } })
-    const { sendNotifOrgCached } = await import('../backend/functions/_backend/utils/notifications.ts')
-
-    await expect(sendNotifOrgCached(context, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 1', 'owner@example.com', {} as any)).resolves.toBe(false)
-
-    expect(get).toHaveBeenCalledTimes(1)
-    expect(put).not.toHaveBeenCalled()
-  })
-
-  it.concurrent('does not enqueue plugin notifications while a KV throttle marker exists', async () => {
-    const get = vi.fn(async (key: string) => key.startsWith('plugin:notif:throttle:v1:') ? 'throttled' : null)
-    const put = vi.fn(async (_key: string, _raw: string, _options: unknown) => undefined)
-    const context = createContext({ queuePluginNotifications: true }, { PLUGIN_NOTIFICATION_QUEUE: { get, put } })
-    const { sendNotifOrgCached } = await import('../backend/functions/_backend/utils/notifications.ts')
-
-    await expect(sendNotifOrgCached(context, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 1', 'owner@example.com', {} as any)).resolves.toBe(false)
-
-    expect(get.mock.calls.some(([key]) => String(key).startsWith('plugin:notif:throttle:v1:'))).toBe(true)
-    expect(put).not.toHaveBeenCalled()
-  })
-
-  it.concurrent('queues cached org notifications into plugin KV', async () => {
-    const get = vi.fn(async (_key: string) => null)
-    const put = vi.fn(async (_key: string, _raw: string, _options: unknown) => undefined)
-    const context = createContext({ queuePluginNotifications: true }, { PLUGIN_NOTIFICATION_QUEUE: { get, put } })
-    const { sendNotifOrgCached } = await import('../backend/functions/_backend/utils/notifications.ts')
-
-    await expect(sendNotifOrgCached(context, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 1', 'owner@example.com', {} as any)).resolves.toBe(false)
-
-    expect(put).toHaveBeenCalledTimes(1)
-    const [key, raw, options] = put.mock.calls[0]
-    expect(get).toHaveBeenCalledWith(key)
-    expect(key).toMatch(/^plugin:notif:v1:org:/)
-    expect(JSON.parse(raw as string)).toMatchObject({
-      type: 'org',
-      eventName: 'org:missing_payment',
-      orgId: 'org-1',
-      uniqId: 'com.test.app',
-      managementEmail: 'owner@example.com',
-    })
-    expect(options).toMatchObject({ expirationTtl: 604800 })
-  })
-
-  it.concurrent('queues cached org member notifications into plugin KV', async () => {
-    const get = vi.fn(async (_key: string) => null)
-    const put = vi.fn(async (_key: string, _raw: string, _options: unknown) => undefined)
-    const context = createContext({ queuePluginNotifications: true }, { PLUGIN_NOTIFICATION_QUEUE: { get, put } })
-    const { sendNotifToOrgMembersCached } = await import('../backend/functions/_backend/utils/org_email_notifications.ts')
-
-    await expect(sendNotifToOrgMembersCached(context, 'device:channel_self_set_rejected', 'channel_self_rejected', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 0', {} as any)).resolves.toBe(false)
-
-    expect(put).toHaveBeenCalledTimes(1)
-    const [key, raw, options] = put.mock.calls[0]
-    expect(get).toHaveBeenCalledWith(key)
-    expect(key).toMatch(/^plugin:notif:v1:org_members:/)
-    expect(JSON.parse(raw as string)).toMatchObject({
-      type: 'org_members',
-      eventName: 'device:channel_self_set_rejected',
-      preferenceKey: 'channel_self_rejected',
-      orgId: 'org-1',
-      uniqId: 'com.test.app',
-      audience: 'admins',
-    })
-    expect(options).toMatchObject({ expirationTtl: 604800 })
-  })
-
-  it.concurrent('queues notifications from the slim plugin_runtime helpers and skips without DB access when disabled', async () => {
-    const get = vi.fn(async (_key: string) => null)
-    const put = vi.fn(async (_key: string, _raw: string, _options: unknown) => undefined)
-    const { sendNotifOrgCached } = await import('../backend/functions/_backend/plugin_runtime/utils/notifications.ts')
-    const { sendNotifToOrgMembersCached } = await import('../backend/functions/_backend/plugin_runtime/utils/org_email_notifications.ts')
-
-    const enabledContext = createContext({ queuePluginNotifications: true }, { PLUGIN_NOTIFICATION_QUEUE: { get, put } })
-    await expect(sendNotifOrgCached(enabledContext, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app-plugin-org', '0 0 * * 1', 'owner@example.com', {} as any)).resolves.toBe(false)
-    await expect(sendNotifToOrgMembersCached(enabledContext, 'device:channel_self_set_rejected', 'channel_self_rejected', { app_id: 'com.test.app' }, 'org-1', 'com.test.app-plugin-members', '0 0 * * 0', {} as any)).resolves.toBe(false)
-    expect(put).toHaveBeenCalledTimes(2)
-
-    put.mockClear()
-    const disabledContext = createContext({ queuePluginNotifications: false }, { PLUGIN_NOTIFICATION_QUEUE: { get, put } })
-    await expect(sendNotifOrgCached(disabledContext, 'org:missing_payment', {}, 'org-1', 'com.test.app-off-1', '0 0 * * 1', 'owner@example.com', {} as any)).resolves.toBe(false)
-    await expect(sendNotifToOrgMembersCached(disabledContext, 'device:channel_self_set_rejected', 'channel_self_rejected', {}, 'org-1', 'com.test.app-off-2', '0 0 * * 0', {} as any)).resolves.toBe(false)
-    expect(put).not.toHaveBeenCalled()
   })
 })

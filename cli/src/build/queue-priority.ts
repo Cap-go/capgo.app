@@ -29,9 +29,3 @@ export function buildQueuePriorityUserLines(input: BuildQueuePriorityInfo): stri
   }
   return lines
 }
-
-export const buildQueuePriorityTestUtils = {
-  buildQueuePriorityUserLines,
-  formatNativeBuildQueueTierLabel,
-  isTopNativeBuildQueueTier,
-}

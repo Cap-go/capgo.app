@@ -59,10 +59,6 @@
     "temp_cli_test",
     "src",
     "tests/device_comparison.test.ts",
-    "tests/cli*.ts",
-    "tests/ai-analysis-telemetry.unit.test.ts",
-    "tests/builder-onboarding-telemetry.unit.test.ts",
-    "tests/builder-upload-telemetry.unit.test.ts",
-    "tests/onboarding-error-categories.unit.test.ts"
+    "tests/cli*.ts"
   ]
 }

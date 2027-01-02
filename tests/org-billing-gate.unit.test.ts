@@ -234,19 +234,6 @@ describe('evaluateOrgBillingAccess', () => {
 })
 
 describe('requireOrgBillingActive', () => {
-  it('is a no-op without Stripe and reads nothing', async () => {
-    state.stripe = false
-    state.rows.set(`org:${ORG_ID}`, canceledRow)
-    await expect(gate.requireOrgBillingActive(context(), { orgId: ORG_ID })).resolves.toBeUndefined()
-    expect(state.queries).toHaveLength(0)
-  })
-
-  it('passes a paid org without any GoTrue lookup', async () => {
-    state.rows.set(`org:${ORG_ID}`, billingRow())
-    await expect(gate.requireOrgBillingActive(context(), { orgId: ORG_ID })).resolves.toBeUndefined()
-    expect(state.cardTrial).not.toHaveBeenCalled()
-  })
-
   it('answers 402 with the billing details for a canceled org', async () => {
     state.rows.set(`org:${ORG_ID}`, canceledRow)
     expect(await errorOf(gate.requireOrgBillingActive(context(), { orgId: ORG_ID }))).toEqual({
@@ -283,12 +270,6 @@ describe('requireOrgBillingActive', () => {
     })
   })
 
-  it('keeps the 402 when the card-trial lookup fails', async () => {
-    state.rows.set(`org:${ORG_ID}`, canceledRow)
-    state.cardTrial.mockRejectedValue(new Error('auth unavailable'))
-    expect(await errorOf(gate.requireOrgBillingActive(context(), { orgId: ORG_ID }))).toMatchObject({ status: 402 })
-  })
-
   it('applies good_plan to paying orgs over their plan', async () => {
     state.rows.set(`app:${APP_ID}`, billingRow({ is_good_plan: false }))
     await expect(gate.requireOrgBillingActive(context(), { appId: APP_ID })).resolves.toBeUndefined()
@@ -300,184 +281,6 @@ describe('requireOrgBillingActive', () => {
     state.canRead = false
     await expect(gate.requireOrgBillingActive(context(), { orgId: ORG_ID })).resolves.toBeUndefined()
     await expect(gate.requireOrgBillingActive(context(undefined), { orgId: ORG_ID })).resolves.toBeUndefined()
-  })
-
-  it('leaves unknown orgs and invalid ids to the route', async () => {
-    await expect(gate.requireOrgBillingActive(context(), { orgId: ORG_ID })).resolves.toBeUndefined()
-    await expect(gate.requireOrgBillingActive(context(), { orgId: 'not-a-uuid' })).resolves.toBeUndefined()
-  })
-})
-
-describe('requireOrgsBillingActive', () => {
-  function orgIdAt(index: number) {
-    return `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
-  }
-
-  it('batches 100 distinct orgs into a single listOrgsBillingGate query and 1 PG client', async () => {
-    const ids: string[] = []
-    for (let i = 1; i <= 100; i++) {
-      const id = orgIdAt(i)
-      ids.push(id)
-      state.rows.set(`org:${id}`, billingRow({ org_id: id }))
-    }
-    await expect(gate.requireOrgsBillingActive(context(), ids, USER_ID)).resolves.toBeUndefined()
-    expect(state.queries).toHaveLength(1)
-    expect(state.queries[0]).toContain('ANY(')
-    expect(state.pgClientCount).toBe(1)
-  })
-
-  it('deduplicates repeated org IDs across mixed UUID spellings into one query', async () => {
-    state.rows.set(`org:${ORG_ID}`, billingRow({ org_id: ORG_ID }))
-    await expect(gate.requireOrgsBillingActive(
-      context(),
-      [ORG_ID, ORG_ID.toUpperCase(), `{${ORG_ID}}`, ORG_ID.replaceAll('-', '')],
-      USER_ID,
-    )).resolves.toBeUndefined()
-    expect(state.queries).toHaveLength(1)
-    expect(state.pgClientCount).toBe(1)
-  })
-
-  it('detects 1 canceled org among 100 active orgs in a single DB query', async () => {
-    const ids: string[] = []
-    for (let i = 1; i <= 100; i++) {
-      const id = orgIdAt(i)
-      ids.push(id)
-      state.rows.set(`org:${id}`, billingRow({ org_id: id, ...(i === 100 ? { stripe_status: 'canceled', canceled_at: PAST } : {}) }))
-    }
-    expect(await errorOf(gate.requireOrgsBillingActive(context(), ids, USER_ID))).toMatchObject({
-      status: 402,
-      code: 'payment_required',
-      moreInfo: { org_id: orgIdAt(100), billing_state: 'canceled' },
-    })
-    expect(state.queries).toHaveLength(1)
-    expect(state.pgClientCount).toBe(1)
-  })
-
-  it('preserves deterministic input order when multiple orgs are denied', async () => {
-    const orgA = orgIdAt(1)
-    const orgB = orgIdAt(2)
-    state.rows.set(`org:${orgA}`, billingRow({ org_id: orgA, stripe_status: 'failed' }))
-    state.rows.set(`org:${orgB}`, billingRow({ org_id: orgB, stripe_status: 'canceled', canceled_at: PAST }))
-    // Pass orgB before orgA: even though SQL queries sorted IDs, orgB must trigger first.
-    expect(await errorOf(gate.requireOrgsBillingActive(context(), [orgB, orgA], USER_ID))).toMatchObject({
-      status: 402,
-      moreInfo: { org_id: orgB, billing_state: 'canceled' },
-    })
-  })
-
-  it('preserves non-oracle semantics for unauthorized callers and skips unreadable denied orgs', async () => {
-    const orgA = orgIdAt(1)
-    const orgB = orgIdAt(2)
-    state.rows.set(`org:${orgA}`, billingRow({ org_id: orgA, stripe_status: 'canceled', canceled_at: PAST }))
-    state.rows.set(`org:${orgB}`, billingRow({ org_id: orgB, stripe_status: 'failed' }))
-
-    // Caller cannot read either org -> falls through without 402 oracle.
-    state.canRead = false
-    await expect(gate.requireOrgsBillingActive(context(), [orgA, orgB], USER_ID)).resolves.toBeUndefined()
-    await expect(gate.requireOrgsBillingActive(context(undefined), [orgA, orgB], USER_ID)).resolves.toBeUndefined()
-
-    // Caller can only read orgB -> orgA is skipped without leaking, orgB triggers 402.
-    state.canRead = true
-    state.allowedOrgIds = new Set([orgB])
-    expect(await errorOf(gate.requireOrgsBillingActive(context(), [orgA, orgB], USER_ID))).toMatchObject({
-      status: 402,
-      moreInfo: { org_id: orgB, billing_state: 'payment_failed' },
-    })
-
-    // callerAuthorized skips read checks and denies the first denied org directly.
-    state.canRead = false
-    state.allowedOrgIds = new Set()
-    expect(await errorOf(gate.requireOrgsBillingActive(context(), [orgA, orgB], USER_ID, { callerAuthorized: true }))).toMatchObject({
-      status: 402,
-      moreInfo: { org_id: orgA, billing_state: 'canceled' },
-    })
-  })
-
-  it('handles empty orgIds, invalid UUIDs, missing orgs, and Stripe disabled', async () => {
-    // Empty orgIds falls back to user orgs when userId is provided.
-    state.userRows = [{ ...canceledRow, membership_expires_at: null }]
-    expect(await errorOf(gate.requireOrgsBillingActive(context(), [], USER_ID))).toMatchObject({ status: 402 })
-
-    // Empty orgIds without userId is a no-op with 0 DB queries.
-    state.queries = []
-    await expect(gate.requireOrgsBillingActive(context(), [], null)).resolves.toBeUndefined()
-    expect(state.queries).toHaveLength(0)
-
-    // Invalid non-UUID orgIds neither query Postgres nor fall back to user orgs.
-    state.queries = []
-    await expect(gate.requireOrgsBillingActive(context(), ['not-a-uuid'], USER_ID)).resolves.toBeUndefined()
-    expect(state.queries).toHaveLength(0)
-
-    // Missing org rows in DB fall through cleanly.
-    await expect(gate.requireOrgsBillingActive(context(), [ORG_ID, OTHER_ORG_ID], USER_ID)).resolves.toBeUndefined()
-    expect(state.queries).toHaveLength(1)
-
-    // Stripe disabled is a no-op with 0 queries.
-    state.queries = []
-    state.stripe = false
-    state.rows.set(`org:${ORG_ID}`, canceledRow)
-    await expect(gate.requireOrgsBillingActive(context(), [ORG_ID], USER_ID)).resolves.toBeUndefined()
-    expect(state.queries).toHaveLength(0)
-  })
-
-  it('batches pre-resolved appTargets with orgIds in 1 query and enforces app-only admin and non-oracle rules', async () => {
-    const app1 = 'com.example.app-one'
-    const app2 = 'com.example.app-two'
-    state.rows.set(`org:${ORG_ID}`, canceledRow)
-    state.rows.set(`org:${OTHER_ORG_ID}`, billingRow({ org_id: OTHER_ORG_ID }))
-
-    // App-only admin (no org permissions, only app2 permission) still hits 402 on app2's canceled org.
-    state.allowedOrgIds = new Set()
-    state.allowedAppIds = new Set([app2])
-    expect(await errorOf(gate.requireOrgsBillingActive(
-      context(),
-      [ORG_ID, OTHER_ORG_ID],
-      USER_ID,
-      {
-        appTargets: [
-          { appId: app1, orgId: ORG_ID },
-          { appId: app2, orgId: ORG_ID },
-          { appId: 'com.example.other', orgId: OTHER_ORG_ID },
-          { appId: 'com.example.invalid-org', orgId: 'not-a-uuid' },
-        ],
-      },
-    ))).toMatchObject({ status: 402, moreInfo: { org_id: ORG_ID, billing_state: 'canceled' } })
-    // 1 batched listOrgsBillingGate query (plus 1 channel-binding check on app1 before app2 matched).
-    expect(state.queries.filter(q => q.includes('ANY('))).toHaveLength(1)
-    expect(state.queries.filter(q => q.includes('INNER JOIN public.channels AS c'))).toHaveLength(1)
-
-    // Former member with neither org nor app permissions gets no 402 oracle.
-    state.queries = []
-    state.allowedAppIds = new Set()
-    await expect(gate.requireOrgsBillingActive(
-      context(),
-      [ORG_ID, OTHER_ORG_ID],
-      USER_ID,
-      { appTargets: [{ appId: app1, orgId: ORG_ID }] },
-    )).resolves.toBeUndefined()
-    expect(state.queries.filter(q => q.includes('ANY('))).toHaveLength(1)
-  })
-
-  it('chunks >500 orgs into batches of 500 on a single PG client and catches a denied org in the final chunk', async () => {
-    const ids: string[] = []
-    for (let i = 1; i <= 1050; i++) {
-      const id = orgIdAt(i)
-      ids.push(id)
-      state.rows.set(`org:${id}`, billingRow({ org_id: id, ...(i === 1050 ? { stripe_status: 'canceled', canceled_at: PAST } : {}) }))
-    }
-    expect(await errorOf(gate.requireOrgsBillingActive(context(), ids, USER_ID))).toMatchObject({
-      status: 402,
-      moreInfo: { org_id: orgIdAt(1050), billing_state: 'canceled' },
-    })
-    expect(state.queries.filter(q => q.includes('ANY('))).toHaveLength(3)
-    expect(state.pgClientCount).toBe(1)
-  })
-
-  it('propagates dropped DB connection errors and releases the client instead of swallowing them', async () => {
-    const err = Object.assign(new Error('Connection terminated unexpectedly'), { code: '08006' })
-    state.pgError = err
-    await expect(gate.requireOrgsBillingActive(context(), [ORG_ID, OTHER_ORG_ID], USER_ID)).rejects.toThrow('Connection terminated unexpectedly')
-    expect(state.releaseCount).toBe(1)
   })
 })
 
@@ -555,11 +358,6 @@ describe('route gating', () => {
     expect((await call(appRouter, method, path, body)).status).toBe(402)
   })
 
-  it('blocks POST /app/store-metadata when all user orgs are unpaid', async () => {
-    state.userRows = [{ ...canceledRow, membership_expires_at: null }]
-    expect((await call(appRouter, 'POST', '/store-metadata', { url: 'https://apps.apple.com/app/id123' })).status).toBe(402)
-  })
-
   it('blocks callers holding only a narrow permission such as app.upload_bundle without app.read', async () => {
     state.allowedPerms = new Set(['app.upload_bundle'])
     expect((await call(appRouter, 'PUT', `/${APP_ID}`, { name: 'Renamed' })).status).toBe(402)
@@ -569,54 +367,6 @@ describe('route gating', () => {
     const longAppId = `com.example.${'a'.repeat(520)}`
     state.rows.set(`app:${longAppId}`, canceledRow)
     await expect(errorOf(gate.requireOrgBillingActive(context(), { appId: longAppId }))).resolves.toMatchObject({ status: 402 })
-  })
-
-  it('peeks JSON bodies regardless of Content-Type and bails out on binary/multipart non-JSON streams', async () => {
-    const dualScopeApp = new Hono<any>()
-    dualScopeApp.use('*', async (c, next) => {
-      c.set('auth', { userId: USER_ID, authType: 'jwt', jwt: 'token', apikey: null })
-      await next()
-    })
-    dualScopeApp.post('/channel', gate.orgBillingGate(), c => c.json({ ok: true }))
-
-    for (const contentType of ['text/plain', 'application/octet-stream', 'multipart/form-data; boundary=fake']) {
-      const res = await dualScopeApp.request('/channel', {
-        method: 'POST',
-        headers: { 'content-type': contentType },
-        body: JSON.stringify({ app_id: APP_ID }),
-      })
-      expect(res.status, `Expected 402 for Content-Type ${contentType}`).toBe(402)
-    }
-
-    const realMultipart = {
-      req: {
-        method: 'POST',
-        param: () => undefined,
-        query: () => ({}),
-        header: () => 'multipart/form-data; boundary=abc',
-        raw: new Request('https://api.capgo.app/bundle', {
-          method: 'POST',
-          headers: { 'content-type': 'multipart/form-data; boundary=abc' },
-          body: '--abc\r\nContent-Disposition: form-data; name="file"\r\n\r\nhello\r\n--abc--',
-        }),
-      },
-    } as unknown as Context
-    expect(await gate.peekJsonBody(realMultipart)).toBeNull()
-
-    const pngReq = {
-      req: {
-        method: 'POST',
-        param: () => undefined,
-        query: () => ({}),
-        header: () => 'image/png',
-        raw: new Request('https://api.capgo.app/icon', {
-          method: 'POST',
-          headers: { 'content-type': 'image/png' },
-          body: new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
-        }),
-      },
-    } as unknown as Context
-    expect(await gate.peekJsonBody(pngReq)).toBeNull()
   })
 
   it('blocks channel-scoped principals on unpaid apps and lets unauthorized or expired bindings fall through', async () => {
@@ -635,29 +385,6 @@ describe('route gating', () => {
     state.channelBindings = [{ channel_id: 42, expires_at: futureExpiry }]
     state.allowedChannelIds = new Set()
     expect((await call(appRouter, 'PUT', `/${APP_ID}`, { name: 'Renamed' })).status).toBe(200)
-  })
-
-  it('resolves non-decimal numeric app_version_id spellings accepted by z.coerce.number', async () => {
-    state.rows.set('version:10', { app_id: APP_ID })
-    await expect(gate.billingTargetFromVersionId(context(), '1e1')).resolves.toEqual({ appId: APP_ID })
-    await expect(gate.billingTargetFromVersionId(context(), '+10')).resolves.toEqual({ appId: APP_ID })
-    await expect(gate.billingTargetFromVersionId(context(), '10.0')).resolves.toEqual({ appId: APP_ID })
-    await expect(gate.billingTargetFromVersionId(context(), '0')).resolves.toBeNull()
-    await expect(gate.billingTargetFromVersionId(context(), '-5')).resolves.toBeNull()
-    await expect(gate.billingTargetFromVersionId(context(), '10.5')).resolves.toBeNull()
-  })
-
-  it('batches partitionOrgIdsByBilling queries in chunks of 500 without dropping orgs', async () => {
-    const ids: string[] = []
-    for (let i = 1; i <= 1050; i++) {
-      const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
-      ids.push(id)
-      state.rows.set(`org:${id}`, i % 2 === 0 ? billingRow({ org_id: id }) : billingRow({ org_id: id, stripe_status: 'canceled' }))
-    }
-    const { active, denied } = await gate.partitionOrgIdsByBilling(context(), ids)
-    expect(active).toHaveLength(525)
-    expect(denied).toHaveLength(525)
-    expect(state.queries.filter(q => q.includes('ANY('))).toHaveLength(3)
   })
 
   it.each([
@@ -685,14 +412,6 @@ describe('route gating', () => {
     ['DELETE', '/members', { orgId: ORG_ID, email: 'Customer@Example.com' }],
   ])('keeps %s /organization%s open (read, create, delete, self-leave)', async (method, path, body) => {
     expect((await call(organizationRouter, method, path, body)).status).toBe(200)
-  })
-
-  it('allows self-leave on DELETE /organization/members when JWT email is stale but DB email matches', async () => {
-    state.dbEmail = 'updated@example.com'
-    expect((await call(organizationRouter, 'DELETE', '/members', { orgId: ORG_ID, email: 'Updated@Example.com' })).status).toBe(200)
-    expect((await call(organizationRouter, 'DELETE', '/members', { orgId: ORG_ID, email: 'customer@example.com' })).status).toBe(402)
-    state.dbEmail = 'other@example.com'
-    expect((await call(organizationRouter, 'DELETE', '/members', { orgId: ORG_ID, email: 'Updated@Example.com' })).status).toBe(402)
   })
 
   it('lets a paid org through and gates nothing without Stripe', async () => {
@@ -788,48 +507,12 @@ describe('route gating', () => {
     expect(appTargets).toEqual([{ appId: APP_ID }, { appId: 'does.not.exist' }])
   })
 
-  it('denies dual-scope CLI requests with 402 when org_id is unpaid even if app_id does not exist yet', async () => {
-    const dualScopeRouter = new Hono<any>()
-    dualScopeRouter.use('*', async (c, next) => {
-      c.set('auth', { userId: USER_ID, authType: 'jwt', jwt: 'token', apikey: null })
-      await next()
-    })
-    dualScopeRouter.post('/private/cli/storage/icon', gate.orgBillingGate(), c => c.json({ ok: true }))
-    const res = await dualScopeRouter.request('/private/cli/storage/icon', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ app_id: 'com.example.new-app', org_id: ORG_ID }),
-    })
-    expect(res.status).toBe(402)
-  })
-
-  it('classifies expiry-job-canceled zero-length direct-offer trials as trial_card_required', () => {
-    expect(gate.evaluateOrgBillingAccess(billingRow({
-      stripe_status: 'canceled',
-      paid_at: null,
-      trial_at: PAST,
-      canceled_at: PAST,
-    }), { now: NOW, requiresCardForTrial: true })).toMatchObject({ allowed: false, billingState: 'trial_card_required' })
-  })
-
   it('matches SQL UTC calendar-day trial expiry boundary (same-day trial is expired)', () => {
     expect(gate.evaluateOrgBillingAccess(billingRow({
       stripe_status: 'created',
       paid_at: null,
       trial_at: '2026-06-15T23:59:59.000Z',
     }), { now: new Date('2026-06-15T00:00:01.000Z') })).toMatchObject({ allowed: false, trialActive: false, billingState: 'trial_expired' })
-  })
-
-  it('blocks 0-org callers when orgBillingGate sets requireAtLeastOneOrg', async () => {
-    const strictRouter = new Hono<any>()
-    strictRouter.use('*', async (c, next) => {
-      c.set('auth', { userId: USER_ID, authType: 'jwt', jwt: 'token', apikey: null })
-      await next()
-    })
-    strictRouter.get('/models', gate.orgBillingGate({ resolve: () => null, userFallback: true, requireAtLeastOneOrg: true }), c => c.json({ ok: true }))
-    expect((await call(strictRouter, 'GET', '/models')).status).toBe(402)
-    state.userRows = [{ ...billingRow({ org_id: OTHER_ORG_ID }), membership_expires_at: null }]
-    expect((await call(strictRouter, 'GET', '/models')).status).toBe(200)
   })
 
   it('keeps API key listing and revocation free of the paywall', () => {

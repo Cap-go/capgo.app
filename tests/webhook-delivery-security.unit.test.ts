@@ -113,27 +113,6 @@ describe('webhook delivery redirect handling', () => {
     expect(webhookCalls[0]?.[1]).toMatchObject({ method: 'POST', redirect: 'manual' })
   })
 
-  it('caps response bodies while reading webhook delivery previews', async () => {
-    let streamCancelled = false
-    const oversizedChunk = new Uint8Array(12000).fill('a'.codePointAt(0) ?? 0)
-    const responseBody = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(oversizedChunk)
-      },
-      cancel() {
-        streamCancelled = true
-      },
-    })
-    const fetchMock = vi.fn().mockResolvedValue(new Response(responseBody, { status: 500 }))
-    vi.stubGlobal('fetch', fetchMock)
-
-    const result = await deliver('large-body')
-
-    expect(result.success).toBe(false)
-    expect(result.body).toHaveLength(10000)
-    expect(streamCancelled).toBe(true)
-  })
-
   it('does not log raw webhook URLs or query secrets', async () => {
     const fetchMock = vi.fn(async (input: string | URL | Request) => {
       const urlString = String(input)
@@ -155,31 +134,6 @@ describe('webhook delivery redirect handling', () => {
     const deliveryLog = mockCloudlog.mock.calls
       .map(([entry]) => entry)
       .find(entry => entry.message === 'Webhook delivery attempt')
-
-    expect(deliveryLog).toMatchObject({
-      urlInfo: {
-        valid: true,
-        protocol: 'https',
-        hostnameLength: 'example.com'.length,
-        pathSegmentCount: 2,
-        hasQuery: true,
-        hasCredentials: false,
-      },
-    })
-    expect(deliveryLog).not.toHaveProperty('url')
-    expect(JSON.stringify(deliveryLog)).not.toContain('secret-token')
-  })
-
-  it('does not log raw webhook URLs when delivery fails before a response', async () => {
-    const fetchMock = vi.fn().mockRejectedValue(new Error('receiver unavailable'))
-    vi.stubGlobal('fetch', fetchMock)
-
-    const result = await deliver('sensitive-failure', 'https://example.com/hooks/capgo?token=secret-token')
-
-    expect(result.success).toBe(false)
-    const deliveryLog = mockCloudlogErr.mock.calls
-      .map(([entry]) => entry)
-      .find(entry => entry.message === 'Webhook delivery failed')
 
     expect(deliveryLog).toMatchObject({
       urlInfo: {

@@ -144,12 +144,6 @@ export function changelogLocation(product: ChangelogProduct, options: { since?: 
   return { path: '/changelog', query }
 }
 
-/** Route every detected native dependency to its product's release notes. */
-export function changelogLocationForPackage(name: string, version: string | null | undefined, plugins: ChangelogPlugin[]): RouteLocationRaw {
-  const target = packageChangelog(name, plugins)
-  return changelogLocation(target.product, { since: version, repo: target.repo })
-}
-
 export function fetchReleases(product: ChangelogProduct, repo?: string | null): Promise<ChangelogReleasesResponse | null> {
   const key = `${product}:${repo ?? ''}`
   const hit = releasesCache.get(key)

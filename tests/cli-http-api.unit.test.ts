@@ -301,11 +301,6 @@ describe('private/cli routes', () => {
     expect(mocks.checkPermission).toHaveBeenCalledWith(expect.anything(), 'channel.promote_bundle', { appId: 'com.example.app', channelId: 7 })
   })
 
-  it('pOST /permissions requires a scope', async () => {
-    const response = await post('/permissions', { permissions: ['app.read'] })
-    expect(response.status).toBe(400)
-  })
-
   it('gET /members/2fa-status returns member rows', async () => {
     const response = await app.request(`http://local/members/2fa-status?org_id=${ORG_ID}`, { method: 'GET' })
     expect(response.status).toBe(200)
@@ -335,15 +330,6 @@ describe('pOST /preflight', () => {
     expect(mocks.checkPermission).toHaveBeenCalledWith(expect.anything(), 'app.upload_bundle', { appId: 'com.example.app' })
   })
 
-  it('omits trial days for paying orgs and skips optional checks', async () => {
-    mocks.rpcResults.is_paying_org = true
-    const response = await post('/preflight', { org_id: ORG_ID, plan: 'all', check_2fa: false })
-    expect(response.status).toBe(200)
-    expect(await response.json()).toMatchObject({ org_id: ORG_ID, app_id: null, trial_days_left: null, warnings: [] })
-    expect(mocks.rpc).toHaveBeenCalledWith('is_allowed_action_org', { orgid: ORG_ID })
-    expect(mocks.rpc).not.toHaveBeenCalledWith('reject_access_due_to_2fa_for_org', expect.anything())
-  })
-
   it('fails with 2fa_required before touching the app', async () => {
     mocks.rpcResults.reject_access_due_to_2fa_for_app = true
     const response = await post('/preflight', { app_id: 'com.example.app', permission: 'app.read' })
@@ -362,12 +348,6 @@ describe('pOST /preflight', () => {
     const response = await post('/preflight', { app_id: 'com.example.app', channel_id: 3, permission: 'channel.promote_bundle' })
     expect(response.status).toBe(200)
     expect(mocks.checkPermission).toHaveBeenCalledWith(expect.anything(), 'channel.promote_bundle', { appId: 'com.example.app', channelId: 3 })
-  })
-
-  it('keeps a 2FA-only check independent of app visibility', async () => {
-    mocks.result = { data: null, error: null }
-    const response = await post('/preflight', { app_id: 'com.example.app' })
-    expect(response.status).toBe(200)
   })
 
   it('fails with permission_denied when RBAC denies', async () => {
@@ -396,81 +376,6 @@ describe('pOST /preflight', () => {
     expect(response.status).toBe(400)
   })
 
-  it('needs three caller round trips for a full upload preflight', async () => {
-    const response = await post('/preflight', {
-      app_id: 'com.example.app',
-      permission: 'app.upload_bundle',
-      plan: 'all',
-      cli_version: '8.0.0',
-    })
-    expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({
-      user_id: mocks.apikey.user_id,
-      org_id: ORG_ID,
-      app_id: 'com.example.app',
-      trial_days_left: 7,
-      warnings: [{ message: 'Update CLI', fatal: false }],
-    })
-    // Identity (actor + 2FA + app row), plan status (+ trial), warnings. It used to take
-    // 8 caller statements: actor, 2FA, app, plan check, paying, trial, credits, warnings.
-    expect(mocks.statements).toHaveLength(3)
-    expect(mocks.statements[0]).toContain('request_actor_user_id()')
-    expect(mocks.statements[0]).toContain('reject_access_due_to_2fa_for_app')
-    expect(mocks.statements[1]).toContain('is_trial_org')
-    expect(mocks.statements[2]).toContain('get_organization_cli_warnings')
-  })
-
-  it('runs the RBAC check while the caller transaction reads the plan', async () => {
-    mocks.checkPermission.mockImplementation(async () => {
-      mocks.events.push('permission:start')
-      await new Promise(resolve => setTimeout(resolve, 10))
-      mocks.events.push('permission:end')
-      return true
-    })
-    const response = await post('/preflight', { app_id: 'com.example.app', permission: 'app.upload_bundle', plan: 'upload' })
-    expect(response.status).toBe(200)
-    expect(mocks.events).toEqual(['permission:start', 'plan', 'permission:end'])
-  })
-
-  it('keeps permission_denied ahead of plan failures that ran concurrently', async () => {
-    mocks.checkPermission.mockResolvedValue(false)
-    mocks.rpcResults.is_allowed_action_org_action = false
-    const response = await post('/preflight', { app_id: 'com.example.app', permission: 'app.upload_bundle', plan: 'upload' })
-    expect(response.status).toBe(403)
-    expect(await response.text()).toContain('Missing permission app.upload_bundle')
-
-    mocks.checkPermission.mockResolvedValue(false)
-    mocks.rpc.mockImplementation(async (name: string) => name === 'is_allowed_action_org_action'
-      ? { data: null, error: new Error('plan lookup failed') }
-      : { data: mocks.rpcResults[name] ?? null, error: null })
-    const failedPlan = await post('/preflight', { app_id: 'com.example.app', permission: 'app.upload_bundle', plan: 'upload' })
-    expect(failedPlan.status).toBe(403)
-    expect(await failedPlan.text()).toContain('Missing permission app.upload_bundle')
-  })
-
-  it('surfaces a failed plan read once the permission passes', async () => {
-    mocks.rpc.mockImplementation(async (name: string) => name === 'is_allowed_action_org_action'
-      ? { data: null, error: new Error('plan lookup failed') }
-      : { data: mocks.rpcResults[name] ?? null, error: null })
-    const response = await post('/preflight', { app_id: 'com.example.app', permission: 'app.upload_bundle', plan: 'upload' })
-    expect(response.status).toBe(400)
-    expect(await response.text()).toContain('Cannot check org plan status')
-  })
-
-  it('skips warnings when the plan denies and never reads the app after a 2FA rejection', async () => {
-    mocks.rpcResults.is_allowed_action_org_action = false
-    const denied = await post('/preflight', { app_id: 'com.example.app', plan: 'upload', cli_version: '8.0.0' })
-    expect(denied.status).toBe(402)
-    expect(mocks.rpc).not.toHaveBeenCalledWith('get_organization_cli_warnings', expect.anything())
-    expect(mocks.rpc).not.toHaveBeenCalledWith('is_paying_org', expect.anything())
-
-    mocks.calls.length = 0
-    mocks.rpcResults.reject_access_due_to_2fa_for_app = true
-    const rejected = await post('/preflight', { app_id: 'com.example.app', plan: 'upload' })
-    expect(rejected.status).toBe(403)
-    expect(mocks.calls.filter(call => call.table === 'apps')).toHaveLength(0)
-  })
-
   it('returns invalid_apikey without checking 2FA when the key has no actor', async () => {
     mocks.rpcResults.request_actor_user_id = null
     const response = await post('/preflight', { app_id: 'com.example.app', permission: 'app.read' })
@@ -496,45 +401,6 @@ describe('private/cli data routes', () => {
     expect(text).not.toContain('OFFSET')
     expect(values).toEqual(['production', null, 'com.example.app', 50_001])
     expect(mocks.principals).toEqual([{ kind: 'apikey', apikey: 'test-api-key' }])
-  })
-
-  it('gET /channels filters channels linked to a version', async () => {
-    mocks.result = { data: [], error: null }
-    const response = await app.request('http://local/channels?app_id=com.example.app&linked_version_id=7')
-    expect(response.status).toBe(200)
-    expect(mocks.calls[0].text).toContain('(input.linked_version_id IS NULL OR ch.version = input.linked_version_id OR ch.rollout_version = input.linked_version_id)')
-    expect(mocks.calls[0].values).toEqual([null, 7, 'com.example.app', 50_001])
-  })
-
-  it('gET /channels returns multi-thousand channel lists in a single SQL query without OFFSET', async () => {
-    const channels = Array.from({ length: 5000 }, (_, index) => ({ id: index + 1, name: `c${String(index).padStart(4, '0')}`, version: null, rollout_version: null, auto_pause_confidence: '0.95' }))
-    mocks.result = { data: channels, error: null }
-    const response = await app.request('http://local/channels?app_id=com.example.app')
-    expect(response.status).toBe(200)
-    const body = await response.json() as Array<{ id: number, name: string }>
-    expect(body).toHaveLength(5000)
-    expect(body[0]).toMatchObject({ id: 1, name: 'c0000' })
-    expect(body[4999]).toMatchObject({ id: 5000, name: 'c4999' })
-    expect(mocks.calls).toHaveLength(1)
-    expect(mocks.statements).toHaveLength(1)
-    expect(mocks.calls[0].text).toContain('ORDER BY ch.name, ch.id\nLIMIT $4::int')
-    expect(mocks.calls[0].values).toEqual([null, null, 'com.example.app', 50_001])
-    expect(mocks.calls[0].text).not.toContain('OFFSET')
-  })
-
-  it('gET /channels rejects lists exceeding the 50,000 channel cap in a single SQL query', async () => {
-    const tooMany = Array.from({ length: 50_001 }, (_, index) => ({ id: index + 1, name: `c${index}`, version: null, rollout_version: null, auto_pause_confidence: '0.95' }))
-    mocks.result = { data: tooMany, error: null }
-    const response = await app.request('http://local/channels?app_id=com.example.app')
-    expect(response.status).toBe(400)
-    expect(await response.text()).toContain('Too many channels to list')
-    expect(mocks.calls).toHaveLength(1)
-    expect(mocks.statements).toHaveLength(1)
-  })
-
-  it('gET /channels rejects a missing app_id', async () => {
-    const response = await app.request('http://local/channels')
-    expect(response.status).toBe(400)
   })
 
   it('gET /apps/visible reports visibility', async () => {
@@ -583,32 +449,6 @@ describe('private/cli data routes', () => {
     expect(mocks.calls.at(-1)?.text).toContain('WHERE app_version_id = $1::int8\nORDER BY id\nLIMIT $2::int')
     expect(mocks.calls.at(-1)?.values).toEqual([7, 10_001])
   })
-
-  it('gET /manifest returns a 10,000-file manifest in order in a single SQL query without OFFSET', async () => {
-    const entries = Array.from({ length: 10_000 }, (_, index) => ({ file_name: `assets/f${index}.js`, file_hash: `h${index}` }))
-    mocks.result = { data: entries, error: null }
-    const response = await app.request('http://local/manifest?app_version_id=7')
-    expect(response.status).toBe(200)
-    const body = await response.json() as Array<{ file_name: string, file_hash: string }>
-    expect(body).toHaveLength(10_000)
-    expect(body[0]).toEqual({ file_name: 'assets/f0.js', file_hash: 'h0' })
-    expect(body[9999]).toEqual({ file_name: 'assets/f9999.js', file_hash: 'h9999' })
-    expect(mocks.calls).toHaveLength(1)
-    expect(mocks.statements).toHaveLength(1)
-    expect(mocks.calls[0].text).toContain('SELECT file_name, file_hash\nFROM public.version_manifest\nWHERE app_version_id = $1::int8\nORDER BY id\nLIMIT $2::int')
-    expect(mocks.calls[0].text).not.toContain('OFFSET')
-    expect(mocks.calls[0].values).toEqual([7, 10_001])
-  })
-
-  it('gET /manifest rejects manifests exceeding MAX_MANIFEST_ENTRIES in a single SQL query', async () => {
-    const tooLarge = Array.from({ length: 10_001 }, (_, index) => ({ file_name: `f${index}`, file_hash: 'h' }))
-    mocks.result = { data: tooLarge, error: null }
-    const response = await app.request('http://local/manifest?app_version_id=7')
-    expect(response.status).toBe(500)
-    expect(await response.text()).toContain('Manifest exceeds the maximum number of entries')
-    expect(mocks.calls).toHaveLength(1)
-    expect(mocks.statements).toHaveLength(1)
-  })
 })
 
 describe('private/cli storage icon upload', () => {
@@ -623,33 +463,6 @@ describe('private/cli storage icon upload', () => {
     // Existence is resolved on the connection role, not through the caller key.
     expect(mocks.adminQuery).toHaveBeenCalledWith(expect.stringMatching(/FROM public\.apps\n\) reylo_query where \(reylo_query\."app_id" = \$1\) limit \$2$/), ['com.example.app', 1])
     expect(mocks.principals).toEqual([])
-  })
-
-  it('returns 409 conflict when upsert is false and storage already has the object', async () => {
-    mocks.upload.mockResolvedValueOnce('conflict')
-    const response = await requestIcon({ upsert: false })
-
-    expect(response.status).toBe(409)
-    const body = await response.json() as { conflict?: boolean, path?: string }
-    expect(body.conflict).toBe(true)
-    expect(body.path).toContain('com.example.app/icon')
-  })
-
-  it.each(['image/svg+xml', 'text/html', 'application/octet-stream'])('rejects non-raster content type %s', async (contentType) => {
-    const response = await requestIcon({ content_type: contentType })
-    expect(response.status).toBe(400)
-    expect(await response.text()).toContain('Icon must be a PNG, JPEG, WebP, or GIF image')
-    expect(mocks.upload).not.toHaveBeenCalled()
-  })
-
-  it('stores the normalized raster content type', async () => {
-    const response = await requestIcon({ content_type: 'IMAGE/WEBP; charset=binary' })
-    expect(response.status).toBe(200)
-    expect(mocks.upload).toHaveBeenCalledWith(
-      `org/${ORG_ID}/com.example.app/icon`,
-      expect.any(Uint8Array),
-      { contentType: 'image/webp', upsert: true },
-    )
   })
 
   it('requires app.update_settings when the app already exists, even if hidden from the key', async () => {

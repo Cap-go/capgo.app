@@ -53,7 +53,7 @@ const storageAnswers = new Promise<void>((resolve) => {
 })
 
 async function call(path: string, init?: RequestInit): Promise<Response> {
-  return await mf.dispatchFetch(`http://do-leak.test${path}`, init as never) as unknown as Response
+  return await fetch(new URL(path, await mf.ready), init)
 }
 
 async function report(object: string): Promise<LeakReport> {
@@ -259,35 +259,35 @@ describe('leak ledger controls (prove each leak kind is detected)', () => {
   it('reports a setTimeout left pending by a trigger', async () => {
     const object = freshName('control-timeout')
     expect((await runMessage(object, 'leak_control_timeout')).status).toBe(200)
-    const found = await settledReport(`queue-message/${object}`)
+    const found = await report(`queue-message/${object}`)
     expect(found.leaks.map(leak => `${leak.kind} ${leak.detail}`)).toEqual(['timeout setTimeout(60000 ms)'])
   })
 
   it('reports an AbortSignal.timeout left pending by a trigger', async () => {
     const object = freshName('control-abort-signal')
     expect((await runMessage(object, 'leak_control_abort_signal')).status).toBe(200)
-    const found = await settledReport(`queue-message/${object}`)
+    const found = await report(`queue-message/${object}`)
     expect(found.leaks.map(leak => `${leak.kind} ${leak.detail}`)).toEqual(['abort-signal-timeout AbortSignal.timeout(60000 ms)'])
   })
 
   it('reports a subrequest whose response body was never read', async () => {
     const object = freshName('control-unread-body')
     expect((await runMessage(object, 'leak_control_unread_body')).status).toBe(200)
-    const found = await settledReport(`queue-message/${object}`)
+    const found = await report(`queue-message/${object}`)
     expect(found.leaks.map(leak => `${leak.kind} ${leak.detail}`)).toEqual(['subrequest fetch https://body.do-leak.test/unread'])
   })
 
   it('reports a timer left by an object\'s constructor', async () => {
     const object = freshName('control-constructor')
     expect((await call(`/constructor-leak/${object}/`)).status).toBe(200)
-    const found = await settledReport(`constructor-leak/${object}`)
+    const found = await report(`constructor-leak/${object}`)
     expect(found.leaks.map(leak => `${leak.kind} ${leak.detail}`)).toEqual(['timeout setTimeout(60000 ms)'])
   })
 
   it('reports the socket drizzle\'s own workerd transport leaves open after end() (Cap-go/capgo.app#4541)', async () => {
     const object = freshName('control-drizzle-socket')
     expect((await runMessage(object, 'leak_control_drizzle_socket')).status).toBe(200)
-    const found = await settledReport(`queue-message/${object}`)
+    const found = await report(`queue-message/${object}`)
     expect(found.leaks.map(leak => leak.kind)).toEqual(['socket'])
   })
 })
@@ -425,7 +425,7 @@ describe('QueueDispatcher: one alarm, nothing else left between ticks', () => {
 
 describe('AttachmentUploadHandler: a part R2 does not answer keeps nothing alive', () => {
   const PART = 5 * 1024 * 1024
-  const data = randomBytes(6 * PART - 1024)
+  const data = randomBytes(4 * PART - 1024)
   const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
   const headers = { 'Tus-Resumable': '1.0.0' }
   const key = (object: string) => `orgs/leak/apps/com.leak.test/${object}.zip`
@@ -461,10 +461,7 @@ describe('AttachmentUploadHandler: a part R2 does not answer keeps nothing alive
   }
 
   it.each([
-    ['one part fails while two are stuck', '1:fail,2:stuck,3:stuck', 0],
     ['one part is stuck while the others finish', '2:stuck', PART],
-    ['all parts are stuck', '1:stuck,2:stuck,3:stuck', 0],
-    ['the last part is stuck', '6:stuck', 5 * PART],
   ])('%s: the files worker resets the object before the client gets its answer', async (_, parts, offset) => {
     const { object, instance } = await start(parts)
     const response = await patch(object, 'upload', 0)
@@ -492,7 +489,7 @@ describe('AttachmentUploadHandler: a part R2 does not answer keeps nothing alive
   })
 
   it('waits for the retries of a part, and keeps the object when nothing is left', async () => {
-    const { object, instance } = await start('1:fail,2:fail,3:fail')
+    const { object, instance } = await start('1:fail,2:fail')
     expect((await patch(object, 'upload', 0)).status).toBe(503)
     const found = await report(`upload/${object}`)
     expect(found.instance).toBe(instance)

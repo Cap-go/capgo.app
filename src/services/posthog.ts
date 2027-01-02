@@ -39,22 +39,6 @@ const POSTHOG_NESTED_URL_QUERY_PARAM_NAMES = new Set([
   'redirect_to',
 ])
 
-/** Console routes that receive auth tokens in query or hash, not in path segments. */
-export const POSTHOG_AUTH_TOKEN_ROUTES = [
-  '/login',
-  '/login-cli',
-  '/register',
-  '/forgot_password',
-  '/resend_email',
-  '/confirm-signup',
-  '/sso-callback',
-  '/invitation',
-  '/oauth/authorize',
-  '/agent/claim',
-  '/connect',
-  '/mcp',
-]
-
 function isInvitationTokenKey(value: string): boolean {
   try {
     return decodeURIComponent(value.replace(/\+/g, ' ')).toLowerCase().includes('invite_magic_string')

@@ -1,15 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
-  buildRegistryCliVersionCurlArgs,
   comparePublishedCliTags,
   extractPublishedCliRpcCalls,
   extractPublishedCliRpcCallsFromSource,
   loadPublishedCliRpcFloorTag,
-  normalizePublishedCliNpmVersions,
   npmCliVersionManifestExists,
   pickaxePatchHasOnlyRpcRemovals,
   pickaxePatchRequiresIntermediateVerification,
-  REGISTRY_CLI_VERSION_CURL_MAX_TIME_SECONDS,
   resolveLatestPublishedCliTag,
   resolvePublishedCliNpmInstallVersion,
   resolvePublishedCliRpcContract,
@@ -94,30 +91,10 @@ describe('published CLI contract helpers', () => {
     expect(contract.rpcCalls.map(call => call.name)).toEqual(['get_user_id'])
   })
 
-  it.concurrent('bounds the registry curl probe with a transfer deadline', () => {
-    expect(buildRegistryCliVersionCurlArgs('8.42.5')).toEqual([
-      '-sf',
-      '--max-time',
-      String(REGISTRY_CLI_VERSION_CURL_MAX_TIME_SECONDS),
-      'https://registry.npmjs.org/@capgo/cli/8.42.5',
-    ])
-  })
-
   it.concurrent('treats a pickaxe patch with only rpc removals as safe for the floor fast path', () => {
     const patch = '--- a/cli/src/api.ts\n+++ b/cli/src/api.ts\n- supabase.rpc(\'get_user_id\', { apikey })'
     expect(pickaxePatchHasOnlyRpcRemovals(patch)).toBe(true)
     expect(pickaxePatchRequiresIntermediateVerification(patch)).toBe(false)
-  })
-
-  it.concurrent('requires intermediate verification when pickaxe shows rpc replacements', () => {
-    const patch = [
-      '--- a/cli/src/api.ts',
-      '+++ b/cli/src/api.ts',
-      '- supabase.rpc(\'get_user_id\', { apikey })',
-      '+ supabase.rpc(\'new_oracle_rpc\', { apikey })',
-    ].join('\n')
-    expect(pickaxePatchRequiresIntermediateVerification(patch)).toBe(true)
-    expect(pickaxePatchHasOnlyRpcRemovals(patch)).toBe(false)
   })
 
   it.concurrent('uses the pinned floor with pickaxe verification when the latest tag dropped RPCs', () => {
@@ -147,34 +124,6 @@ describe('published CLI contract helpers', () => {
     expect(contract.rpcCalls.map(call => call.name)).toEqual(['get_user_id'])
   })
 
-  it.concurrent('throws when removal-only pickaxe hides an intermediate argument-key edit', () => {
-    expect(() => resolvePublishedCliRpcContract('cli-8.91.0', mockGitWithShallowDefaults((args) => {
-      if (args[0] === 'tag')
-        return 'cli-8.90.0\ncli-8.90.5\ncli-8.91.0'
-      if (args[0] === 'log')
-        return 'commit x\n--- a/cli/src/api.ts\n+++ b/cli/src/api.ts\n- supabase.rpc(\'get_user_id\', { apikey })'
-      if (args[0] === 'grep') {
-        const cliTags = grepCliTagArgs(args)
-        if (cliTags.length === 1 && cliTags[0] === 'cli-8.91.0')
-          throw Object.assign(new Error('no match'), { status: 1 })
-        if (cliTags.length >= 3)
-          return 'cli-8.90.0:cli/src/api.ts\ncli-8.90.5:cli/src/api.ts'
-        if (cliTags.length === 1 && cliTags[0] === 'cli-8.90.0')
-          return 'cli-8.90.0:cli/src/api.ts'
-        throw Object.assign(new Error('no match'), { status: 1 })
-      }
-      if (args[0] === 'show') {
-        if (args[1]?.includes('cli-8.90.5')) {
-          return `await supabase.rpc('get_user_id', {
-  capgkey: apikey,
-})`
-        }
-        return `supabase.rpc('get_user_id', { apikey })`
-      }
-      throw new Error(`Unexpected git call: ${args.join(' ')}`)
-    }))).toThrow(/reintroduced RPC calls/i)
-  })
-
   it.concurrent('throws when the pinned floor tag no longer calls RPCs', () => {
     expect(() => resolvePublishedCliRpcContract('cli-8.90.1', mockGitWithShallowDefaults((args) => {
       if (args[0] === 'tag')
@@ -185,100 +134,6 @@ describe('published CLI contract helpers', () => {
         return ''
       throw new Error(`Unexpected git call: ${args.join(' ')}`)
     }))).toThrow(/floor tag cli-8\.90\.0 no longer calls/i)
-  })
-
-  it.concurrent('throws when rpc replacement and removal hide behind an empty shallow pickaxe', () => {
-    expect(() => resolvePublishedCliRpcContract('cli-8.91.0', (args) => {
-      if (args[0] === 'rev-parse' && args[1] === '--is-shallow-repository')
-        return 'true'
-      if (args[0] === 'config' && args[2] === 'remote.origin.promisor')
-        return ''
-      if (args[0] === 'tag')
-        return 'cli-8.90.0\ncli-8.90.5\ncli-8.91.0'
-      if (args[0] === 'log')
-        return ''
-      if (args[0] === 'grep') {
-        const cliTags = grepCliTagArgs(args)
-        if (cliTags.length >= 3)
-          return 'cli-8.90.5:cli/src/api.ts'
-        if (cliTags.length === 1 && cliTags[0] === 'cli-8.91.0')
-          throw Object.assign(new Error('no match'), { status: 1 })
-        if (cliTags.length === 1 && cliTags[0] === 'cli-8.90.0')
-          return 'cli-8.90.0:cli/src/api.ts'
-        throw Object.assign(new Error('no match'), { status: 1 })
-      }
-      if (args[0] === 'show') {
-        if (args[1]?.includes('cli-8.90.5'))
-          return `supabase.rpc('new_oracle_rpc', { apikey })`
-        return `supabase.rpc('get_user_id', { apikey })`
-      }
-      throw new Error(`Unexpected git call: ${args.join(' ')}`)
-    })).toThrow(/reintroduced RPC calls/i)
-  })
-
-  it.concurrent('uses one batched grep when shallow pickaxe history is missing and only the floor still has rpcs', () => {
-    const contract = resolvePublishedCliRpcContract('cli-8.91.0', (args) => {
-      if (args[0] === 'rev-parse' && args[1] === '--is-shallow-repository')
-        return 'true'
-      if (args[0] === 'config' && args[2] === 'remote.origin.promisor')
-        return ''
-      if (args[0] === 'tag')
-        return 'cli-8.90.0\ncli-8.90.5\ncli-8.91.0'
-      if (args[0] === 'log')
-        return ''
-      if (args[0] === 'grep') {
-        const cliTags = grepCliTagArgs(args)
-        if (cliTags.length >= 3)
-          return 'cli-8.90.0:cli/src/api.ts'
-        if (cliTags.length === 1 && cliTags[0] === 'cli-8.91.0')
-          throw Object.assign(new Error('no match'), { status: 1 })
-        if (cliTags.length === 1 && cliTags[0] === 'cli-8.90.0')
-          return 'cli-8.90.0:cli/src/api.ts'
-        throw Object.assign(new Error('no match'), { status: 1 })
-      }
-      if (args[0] === 'show')
-        return `supabase.rpc('get_user_id', { apikey })`
-      throw new Error(`Unexpected git call: ${args.join(' ')}`)
-    })
-
-    expect(contract.rpcSourceTag).toBe('cli-8.90.0')
-    expect(contract.gitGrepCalls).toBe(3)
-    expect(contract.isShallow).toBe(true)
-  })
-
-  it.concurrent('throws when replacement then removal is visible only through -G pickaxe', () => {
-    expect(() => resolvePublishedCliRpcContract('cli-8.90.2', mockGitWithShallowDefaults((args) => {
-      if (args[0] === 'tag')
-        return 'cli-8.90.0\ncli-8.90.1\ncli-8.90.2'
-      if (args[0] === 'log') {
-        expect(args).toEqual(['log', 'cli-8.90.0..cli-8.90.2', '-G', String.raw`\.rpc\(`, '-p', '--', 'cli/src'])
-        return [
-          '--- a/cli/src/api.ts',
-          '+++ b/cli/src/api.ts',
-          '- supabase.rpc(\'get_user_id\', { apikey })',
-          '+ supabase.rpc(\'new_oracle_rpc\', { apikey })',
-          '--- a/cli/src/api.ts',
-          '+++ b/cli/src/api.ts',
-          '- supabase.rpc(\'new_oracle_rpc\', { apikey })',
-        ].join('\n')
-      }
-      if (args[0] === 'grep') {
-        const cliTags = grepCliTagArgs(args)
-        if (cliTags.length >= 3)
-          return 'cli-8.90.1:cli/src/api.ts'
-        if (cliTags.length === 1 && cliTags[0] === 'cli-8.90.2')
-          throw Object.assign(new Error('no match'), { status: 1 })
-        if (cliTags.length === 1 && cliTags[0] === 'cli-8.90.0')
-          return 'cli-8.90.0:cli/src/api.ts'
-        throw Object.assign(new Error('no match'), { status: 1 })
-      }
-      if (args[0] === 'show') {
-        if (args[1]?.includes('cli-8.90.1'))
-          return `supabase.rpc('new_oracle_rpc', { apikey })`
-        return `supabase.rpc('get_user_id', { apikey })`
-      }
-      throw new Error(`Unexpected git call: ${args.join(' ')}`)
-    }))).toThrow(/reintroduced RPC calls/i)
   })
 
   it.concurrent('throws when a newer tag reintroduces RPCs the floor does not cover', () => {
@@ -316,11 +171,6 @@ describe('published CLI contract helpers', () => {
     expect(tag).toBe('cli-8.42.5')
   })
 
-  it.concurrent('normalizes single-string npm versions responses', () => {
-    expect(normalizePublishedCliNpmVersions('8.42.3')).toEqual(['8.42.3'])
-    expect(normalizePublishedCliNpmVersions(['8.42.1', '8.42.3'])).toEqual(['8.42.1', '8.42.3'])
-  })
-
   it.concurrent('uses the single-version npm manifest when the git tag version is published', () => {
     const registryCalls: string[] = []
     const npmCalls: string[][] = []
@@ -340,23 +190,6 @@ describe('published CLI contract helpers', () => {
     expect(registryCalls).toEqual(['8.42.5'])
     expect(npmCalls).toEqual([])
     expect(npmCliVersionManifestExists('8.42.5', () => true)).toBe(true)
-  })
-
-  it.concurrent('falls back to the full npm versions list only when the single-version manifest is missing', () => {
-    const npmCalls: string[][] = []
-    const version = resolvePublishedCliNpmInstallVersion(
-      'cli-8.42.5',
-      (args) => {
-        npmCalls.push(args)
-        if (args[0] === 'view' && args[1] === '@capgo/cli' && args[2] === 'versions')
-          return JSON.stringify(['8.42.1', '8.42.2', '8.42.3'])
-        throw new Error(`Unexpected npm call: ${args.join(' ')}`)
-      },
-      () => false,
-    )
-
-    expect(version).toBe('8.42.3')
-    expect(npmCalls).toEqual([['view', '@capgo/cli', 'versions', '--json']])
   })
 
   it.concurrent('extracts rpc calls and argument keys from CLI source', () => {

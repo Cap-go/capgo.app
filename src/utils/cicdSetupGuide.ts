@@ -4,9 +4,9 @@
 // from the CAPGO_TOKEN environment variable (read by the CLI), never a flag.
 
 import type { CiPlatform, CiProduct } from '~/utils/cicdSetupState'
-import { CI_PLATFORMS, CI_PRODUCTS, isCiPlatform, isCiProduct } from '~/utils/cicdSetupState'
+import { CI_PLATFORMS, isCiPlatform, isCiProduct } from '~/utils/cicdSetupState'
 
-export { CI_PLATFORMS, CI_PRODUCTS, isCiPlatform, isCiProduct }
+export { CI_PLATFORMS, isCiPlatform, isCiProduct }
 export type { CiPlatform, CiProduct }
 
 export const CI_STRATEGIES = ['main', 'main_preprod', 'pull_request'] as const
@@ -20,7 +20,6 @@ export type CiKeyRole = 'app_uploader' | 'app_developer' | 'app_preview' | 'app_
 
 export const DEFAULT_PRODUCTION_BRANCH = 'main'
 export const DEFAULT_PREPROD_BRANCH = 'preprod'
-export const DEFAULT_PRODUCTION_CHANNEL = 'production'
 export const PREPROD_CHANNEL = 'preprod'
 export const PREVIEW_CHANNEL_PREFIX = 'pr-'
 export const BUILDER_PREVIEW_SCOPE = 'capgo-builder-preview'
@@ -132,11 +131,6 @@ const BRANCH_PATTERN = /^[\w.-]+(?:\/[\w.-]+)*$/
 export function normalizeCiBranch(value: string | undefined, fallback: string) {
   const branch = value?.trim() ?? ''
   return branch && branch.length <= 100 && BRANCH_PATTERN.test(branch) && !branch.includes('..') ? branch : fallback
-}
-
-/** Keeps the app's real default channel name; only a missing one falls back to production. */
-export function normalizeCiChannel(value: string | null | undefined) {
-  return value || DEFAULT_PRODUCTION_CHANNEL
 }
 
 /** Existing release targets, de-duplicated in a stable order without inventing a channel. */

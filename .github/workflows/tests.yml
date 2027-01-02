@@ -284,6 +284,8 @@ jobs:
               - 'scripts/published-cli-rpc-floor.json'
             tests_unit:
               - 'tests/*.unit.test.ts'
+              - 'tests/bun-unit.setup.ts'
+              - 'tests/fixtures/do-leak/**'
               - 'tests/happy-dom-storage.setup.ts'
               - 'tests/pglite-migrated-snapshot.ts'
               - 'tests/stubs/**'
@@ -708,8 +710,7 @@ jobs:
           restore-keys: |
             pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('backend/migrations/*.sql', 'backend/config.toml', 'bun.lock') }}-
       - name: Run unit tests
-        # vitest.config.unit.ts splits stateless Node, mocked Node, stateless Vue/DOM, and
-        # mocked Vue/DOM projects so non-mocked files skip module isolation and DOM setup.
+        # scripts/run-unit-tests.ts runs these files with bun test, each file isolated.
         env:
           CAPGO_PGLITE_CACHE_DIR: ${{ runner.temp }}/capgo-pglite-snapshots
         run: |
