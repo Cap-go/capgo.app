@@ -118,7 +118,7 @@ function isReplicaDatabaseSource(source: string): boolean {
 }
 
 /**
- * The API Worker's ENV_NAME carries no region, so the region-routed read
+ * The API Worker has no HYPERDRIVE_CAPGO_READ_EU, so the routed read
  * (`getPgClient(c, true)`) falls back to the primary there. Read the EU replica
  * binding directly when the Worker has it; otherwise (preprod, local) keep the
  * routed read, which reports `no_replica_connection` instead of failing.

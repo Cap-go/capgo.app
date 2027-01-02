@@ -58,15 +58,13 @@ vi.mock('../backend/functions/_backend/utils/utils.ts', async (importOriginal) =
     getEnv: vi.fn((_c, key: string) => {
       if (key === 'ENV_NAME')
         return 'capgo_api-eu-prod-test'
-      if (key === 'SB_REGION')
-        return 'eu-west-3'
       if (key === 'SUPABASE_DB_URL')
         return 'postgres://supabase-direct'
       if (key === 'MAIN_SUPABASE_DB_URL')
         return 'postgres://main-pooler'
       return ''
     }),
-    existInEnv: vi.fn((_c, key: string) => key === 'ENV_NAME' || key === 'SB_REGION' || key === 'MAIN_SUPABASE_DB_URL'),
+    existInEnv: vi.fn((_c, key: string) => key === 'ENV_NAME' || key === 'MAIN_SUPABASE_DB_URL'),
   }
 })
 

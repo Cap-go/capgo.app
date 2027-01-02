@@ -166,14 +166,10 @@ and this fallback still reads the EU replica (below).
 
 ## Which replica a KV request reads
 
-Every database read of a request on the KV path uses the EU replica
-(`HYPERDRIVE_CAPGO_READ_EU`), not the region's own: cold documents, misses,
-fallbacks, and the reads around them. That holds for every request of a
-worker at `on`, and for the devices inside the share of a partial rollout
-(`readsUseEUReplica` in `pluginStateSwitch.ts`). Every region reached `on`,
-and the regional replicas were retired afterwards, so the other reads (the
-database cohort of a partial rollout, a region without the KV binding) read
-the EU replica too. The regional `/latency` probe and replica-lag checks follow
+Every plugin database read uses the EU replica (`HYPERDRIVE_CAPGO_READ_EU`):
+cold documents, misses, fallbacks, and the reads around them, on and off the
+KV path. Every region reached `on`, and the regional replicas were retired
+afterwards. The regional `/latency` probe and replica-lag checks follow
 the EU replica. Restricted serving policies read it as well and fail closed
 while it lags. Cached answers are labeled with the replica they came from, so
 their TTL follows the EU replica's lag.

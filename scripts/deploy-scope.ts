@@ -55,7 +55,6 @@ const apiPluginRuntimeFiles = [
   'utils/deviceComparison.ts',
   'utils/deviceDataCollection.ts',
   'utils/discord.ts',
-  'utils/geolocation.ts',
   'utils/hono.ts',
   'utils/hyperdriveFreshRead.ts',
   'utils/legacy_channel_shutdown_contract.ts',

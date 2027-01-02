@@ -25,11 +25,6 @@ vi.mock('../backend/functions/_backend/utils/logging.ts', async (importOriginal)
   cloudlogErr: cloudlogErrMock,
 }))
 
-vi.mock('../backend/functions/_backend/utils/geolocation.ts', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../backend/functions/_backend/utils/geolocation.ts')>(),
-  getClientDbRegionSB: () => 'EU',
-}))
-
 function createContext() {
   const variables = new Map<string, unknown>([
     ['requestId', 'test-request'],
