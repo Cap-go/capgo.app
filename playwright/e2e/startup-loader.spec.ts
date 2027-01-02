@@ -29,7 +29,7 @@ test('hidden startup loader stops animating and restarts when shown again', asyn
   await expect(loader).toHaveCSS('visibility', 'hidden')
   expect(await loaderAnimations()).toBe(0)
 
-  // The style showLoader() writes (tests/startup-loader.unit.test.ts): only native builds call it.
+  // The style showLoader() writes: only native builds call it.
   await loader.evaluate(element => element.setAttribute('style', 'visibility: visible;'))
   await expect(loader).toBeVisible()
   await expect(loader).toHaveCSS('display', 'flex')
