@@ -211,7 +211,6 @@ describe('classifyConsoleQueryBilling', () => {
     'verify_getting_started',
     'accept_invitation_to_org',
     'rbac_check_permission',
-    'rbac_check_permission_direct',
     'rbac_check_permissions',
     'get_org_user_access_rbac',
     'get_app_access_rbac',
