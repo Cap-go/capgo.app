@@ -676,6 +676,12 @@ function shouldUploadFullZip(options: OptionsUpload): boolean {
   return !options.partialOnly && !options.deltaOnly
 }
 
+export function zipUploadOrder(options: OptionsUpload, pinned: boolean) {
+  if (!shouldUploadFullZip(options))
+    return 'skip'
+  return pinned ? 'manifest-first' : 'zip-first'
+}
+
 function shouldSendAppTooLargeEvent(options: OptionsUpload): boolean {
   return shouldUploadFullZip(options) || hasCompleteS3UploadConfig(options)
 }
@@ -2236,26 +2242,31 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       )
     }
 
-    // The zip and the delta files do not need each other: send them together. The zip
-    // stays in front (output, failures), exactly as if the delta files came after it.
+    // A pinned app requires the manifest. Persist it while the staged row can
+    // still be removed and before TUS recovery can cancel a concurrent upload.
+    const zipOrder = zipUploadOrder(options, !!manifestKey)
+    const { tusChunkSize } = options
     let deltaStoppedForZip = false
     let backgroundDelta: BackgroundUpload<Awaited<ReturnType<typeof uploadPartial>>> | undefined
-    if (shouldUploadFullZip(options)) {
+    const uploadZip = async () => {
       if (options.verbose)
         log.info(`[Verbose] Starting full bundle upload to Capgo Cloud...`)
+      uploadTelemetry.uploadParallel = !!backgroundDelta
+      const zipUpload = await uploadBundleToCapgoCloud(apikey, client, appid, bundle, orgId, zipped, options, tusChunkSize, backgroundDelta)
+      deltaStoppedForZip = zipUpload.deltaStopped
+      uploadTelemetry.uploadMethod = zipUpload.method
+      uploadTelemetry.uploadSeconds = zipUpload.seconds
+    }
+    if (zipOrder === 'zip-first') {
       // The plain HTTP PUT has one timeout for the whole zip, so it keeps the uplink for itself.
       // CAPGO_SEQUENTIAL_UPLOAD=1 restores the old order (zip, then delta files) if a network needs it.
       if (options.delta && manifestUploadAuthorization && (options.tus || options.multipart) && !sequentialUploadRequested()) {
         const authorization = manifestUploadAuthorization
         backgroundDelta = startBackgroundUpload(() => uploadDelta(authorization))
       }
-      uploadTelemetry.uploadParallel = !!backgroundDelta
-      const zipUpload = await uploadBundleToCapgoCloud(apikey, client, appid, bundle, orgId, zipped, options, options.tusChunkSize, backgroundDelta)
-      deltaStoppedForZip = zipUpload.deltaStopped
-      uploadTelemetry.uploadMethod = zipUpload.method
-      uploadTelemetry.uploadSeconds = zipUpload.seconds
+      await uploadZip()
     }
-    else if (options.verbose) {
+    else if (zipOrder === 'skip' && options.verbose) {
       log.info(`[Verbose] Skipping full bundle upload (delta-only mode)`)
     }
 
@@ -2278,12 +2289,23 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
           throw new DeltaStoppedForZipError()
         }
         finalManifest = await (backgroundDelta ? backgroundDelta.join() : uploadDelta(manifestUploadAuthorization))
+        if (manifestKey && !finalManifest?.length)
+          uploadFail('Cannot publish an empty ML-DSA-65 manifest')
       }
 
       if (options.verbose && finalManifest)
         log.info(`[Verbose] Delta upload complete with ${finalManifest.length} files`)
     }
     catch (err) {
+      if (manifestKey) {
+        try {
+          await deletedFailedVersion(apikey, appid, bundle, options)
+        }
+        catch (cleanupError) {
+          log.error(`Cleanup of the incomplete version failed (${formatError(cleanupError)}). Delete bundle ${bundle} manually before retrying.`)
+        }
+        throw err
+      }
       if (err instanceof ManifestUploadAbandonError) {
         const abandonScope = resolveManifestUploadAbandonScope(err, manifestUploadAutoEnabled)
         if (abandonScope === 'manifest') {
@@ -2320,10 +2342,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     finally {
       await manifestPayloadCache?.dispose()
     }
-    uploadTelemetry.uploadTotalSeconds = Number(((performance.now() - uploadStartedAt) / 1000).toFixed(2))
 
-    if (manifestKey && !finalManifest?.length)
-      uploadFail('Cannot publish an empty ML-DSA-65 manifest')
     if (finalManifest?.length) {
       if (options.verbose)
         log.info(`[Verbose] Writing ${finalManifest.length} manifest rows via set_manifest...`)
@@ -2344,6 +2363,11 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       if (options.verbose)
         log.info(`[Verbose] Manifest rows written (sizes filled by backend from R2)`)
     }
+
+    if (zipOrder === 'manifest-first')
+      await uploadZip()
+
+    uploadTelemetry.uploadTotalSeconds = Number(((performance.now() - uploadStartedAt) / 1000).toFixed(2))
 
     // Keep jsonb null — legacy CLIs still upload via app_versions.manifest.
     versionData.storage_provider = 'r2'

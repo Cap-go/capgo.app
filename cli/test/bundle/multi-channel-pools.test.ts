@@ -15,6 +15,7 @@ import {
   selectUniqueLinkedBundlesToDelete,
   shouldCheckZipChecksum,
   verifyCompatibilityForChannels,
+  zipUploadOrder,
 } from '../../src/bundle/upload'
 import { runMigrateAppflow } from '../../src/migrate/appflow'
 import { sendUpdateNotificationsForChannels } from '../../src/notifications/send-update'
@@ -518,4 +519,10 @@ describe('multi-channel CLI command pools', () => {
     expect(result.channelResults[0]).toMatchObject({ channel: 'env-0', status: 'created' })
     expect(result.channelResults[14]).toMatchObject({ channel: 'env-14', status: 'created' })
   })
+})
+
+it('keeps required manifests out of cancellable ZIP recovery', () => {
+  expect(zipUploadOrder({ tus: true } as OptionsUpload, true)).toBe('manifest-first')
+  expect(zipUploadOrder({ tus: true } as OptionsUpload, false)).toBe('zip-first')
+  expect(zipUploadOrder({ deltaOnly: true } as OptionsUpload, true)).toBe('skip')
 })
