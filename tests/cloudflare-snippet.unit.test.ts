@@ -5,6 +5,7 @@ import { pluginStateBucket } from '../backend/functions/_backend/plugin_runtime/
 import { PROVIDER_INFRA_ASNS } from '../backend/functions/_backend/plugin_runtime/utils/providerAsns.ts'
 import { snippetDeviceHash } from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { decodeSnippetEdgeStat } from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { updatesCacheTagForScope } from '../backend/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
 import { updatesEdgeCacheBucket } from '../backend/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts'
 import { fixSemver } from '../backend/functions/_backend/plugin_runtime/utils/utils.ts'
 
@@ -1417,6 +1418,33 @@ describe('cloudflare snippet on-prem fallback', () => {
     // Shared authoritative KV answers honor the worker's Cache-Control TTL rather than clamping to 30 s.
     const ttls = [...cache.store.values()].map(response => response.headers.get('Cache-Control') ?? '')
     expect(ttls).toContain(cacheControl)
+  })
+
+  it.each([
+    ['on_premise_app', 'app-onprem-v2'],
+    ['need_plan_upgrade', 'app-plan-v2'],
+  ])('drops a late database-backed %s answer on the queued app re-purge', async (error, prefix) => {
+    const appId = 'com.example.late'
+    const purge = (tag: string) => {
+      for (const [key, response] of cache.store) {
+        if ((response.headers.get('Cache-Tag') ?? '').split(',').includes(tag))
+          cache.store.delete(key)
+      }
+    }
+    const fetchMock = vi.fn(async () => Response.json(NO_NEW_BODY))
+    // The payment purge runs while a pre-payment answer is still in flight.
+    fetchMock.mockImplementationOnce(async () => {
+      purge(`${prefix}:${appId}`)
+      return Response.json({ error }, { status: 429, headers: { 'Cache-Control': 'public, max-age=3600' } })
+    })
+    installFetch(fetchMock)
+    expect((await snippet.fetch(onPremRequest({ app_id: appId }))).status).toBe(429)
+    expect((await snippet.fetch(onPremRequest({ app_id: appId }))).status).toBe(429)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    purge(updatesCacheTagForScope(appId, 'app'))
+    expect((await snippet.fetch(onPremRequest({ app_id: appId }))).status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('passes upstream 5xx through without caching', async () => {
